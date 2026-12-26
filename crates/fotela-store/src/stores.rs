@@ -7,13 +7,14 @@ use crate::vectors::Tables;
 use crate::{
     BlobRead, BlobStat, BlobStore, Capabilities, Committed, DerivedStore, DocScope, Durability, ExternalStore, Fence,
     JournalEntry, JournalInfo, Keys, Known, MetaStore, Moved, NameHint, PlainStore, Result, SealedStore, SearchFolder,
-    SegmentText, SessionsFile, Staged, StoreError, UploadArea, UploadId,
+    SegmentText, SessionsFile, Staged, StoreError, UploadArea, UploadId, Waiting,
 };
 use crate::{FsChecks, ProbeOps, probe_dir};
 use fotela_protocol::{AssetId, ContentHash, LibraryDoc, LibraryId, Locator, SidecarKey};
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use zeroize::Zeroizing;
 
 /// A store of the data directory's own files, plain or encrypted. The whole directory is one or
@@ -328,6 +329,41 @@ impl Stores {
     /// See [`SealedStore::let_go`].
     pub fn let_go(&self, lib: &LibraryId, loc: &Locator) -> Result<()> {
         self.storing(lib)?.let_go(lib, loc)
+    }
+
+    /// For the mover: a store of its own that may write as long as this one may; none where there
+    /// is no storage.
+    pub fn moving(&self) -> Result<Option<Self>> {
+        self.stored().map(|_| self.again()).transpose()
+    }
+
+    /// See [`Storage::stir`].
+    pub fn stir_mover(&self) {
+        if let Some(storage) = self.stored().and_then(SealedStore::storage) {
+            storage.stir();
+        }
+    }
+
+    /// See [`Storage::wait`].
+    pub fn wait_for_mover(&self, most: Duration) {
+        if let Some(storage) = self.stored().and_then(SealedStore::storage) {
+            storage.wait(most);
+        }
+    }
+
+    /// See [`SealedStore::send_anew`].
+    pub fn send_anew(&self, lib: &LibraryId, loc: &Locator) -> Result<()> {
+        self.storing(lib)?.send_anew(lib, loc)
+    }
+
+    /// See [`SealedStore::waiting`].
+    pub fn waiting(&self, lib: &LibraryId) -> Result<Vec<Waiting>> {
+        self.storing(lib)?.waiting(lib)
+    }
+
+    /// See [`SealedStore::give_up_parts`].
+    pub fn give_up_parts(&self, libraries: &[LibraryId]) -> Result<()> {
+        libraries.iter().try_for_each(|lib| self.storing(lib)?.give_up_parts(lib))
     }
 
     /// See [`SealedStore::lengths`].

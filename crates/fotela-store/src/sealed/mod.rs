@@ -13,8 +13,9 @@ use std::fs;
 use std::io::{self, Cursor, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::SystemTime;
 
-use fotela_protocol::{AssetId, BACKUP_DOC, ContentHash, LibraryDoc, LibraryId, Locator, SidecarKey};
+use fotela_protocol::{AssetId, BACKUP_DOC, ContentHash, LibraryDoc, LibraryId, Locator, SidecarKey, Timestamp};
 use fotela_seal::{ContainerReader, ContainerWriter, Kind, Scope, SealError, plain_len};
 
 use crate::fsutil::{
@@ -32,6 +33,16 @@ use crate::{
 use folder::Folder;
 pub use keys::{KEYRING, Keys};
 pub use originals::{Known, Moved, Storage};
+
+/// An original that was not moved to the storage yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Waiting {
+    pub original: Locator,
+    /// Of the file as it lies there.
+    pub bytes: u64,
+    pub since: Option<Timestamp>,
+}
+
 use originals::{Opened, Originals};
 
 const LOCATOR_PREFIX: &str = "e:";
@@ -169,7 +180,9 @@ impl SealedStore {
     pub fn move_original(&self, lib: &LibraryId, loc: &Locator) -> Result<Moved> {
         self.fence.check()?;
         let library = self.library(lib)?;
-        library.originals.move_out(&library.scope, blob_id(loc)?)
+        library
+            .originals
+            .move_out(&library.scope, blob_id(loc)?, self.flush, &self.fence)
     }
 
     /// The originals whose files in the storage have to go: they were purged, or put back.
@@ -184,7 +197,32 @@ impl SealedStore {
     /// Deletes in the storage what [`leaving`](Self::leaving) named. Waits for the network.
     pub fn let_go(&self, lib: &LibraryId, loc: &Locator) -> Result<()> {
         self.fence.check()?;
-        self.library(lib)?.originals.carry_out(blob_id(loc)?)
+        self.library(lib)?.originals.carry_out(blob_id(loc)?, self.flush)
+    }
+
+    /// Has a damaged file in the storage deleted, and the original here sent in its place.
+    pub fn send_anew(&self, lib: &LibraryId, loc: &Locator) -> Result<()> {
+        self.fence.check()?;
+        self.library(lib)?.originals.send_anew(blob_id(loc)?, self.flush)
+    }
+
+    /// The originals that were not moved yet.
+    pub fn waiting(&self, lib: &LibraryId) -> Result<Vec<Waiting>> {
+        let waiting = self.library(lib)?.originals.waiting()?.into_iter();
+        let seconds = |t: SystemTime| t.duration_since(SystemTime::UNIX_EPOCH).ok().map(|d| d.as_secs() as i64);
+        Ok(waiting
+            .map(|(id, bytes, since)| Waiting {
+                original: Locator::from_raw(format!("{LOCATOR_PREFIX}{id}")),
+                bytes,
+                since: since.and_then(seconds).map(Timestamp::from_unix_seconds),
+            })
+            .collect())
+    }
+
+    /// Removes the parts in the storage that an earlier run left unfinished.
+    pub fn give_up_parts(&self, lib: &LibraryId) -> Result<()> {
+        self.fence.check()?;
+        self.library(lib)?.originals.give_up_parts()
     }
 
     /// What can be said of an original at once.
@@ -448,7 +486,7 @@ impl BlobStore for SealedStore {
         if !already_present {
             let sealed = self.seal_original(&library, &staged, &id)?;
             library.originals.local.put(&id, &sealed.0)?;
-            library.originals.at_once(&library.scope, &id);
+            library.originals.for_the_mover(&library.scope, &id, self.flush, &self.fence);
         }
         Ok(Committed {
             locator,
@@ -461,7 +499,7 @@ impl BlobStore for SealedStore {
         let (library, id) = (self.library(lib)?, blob_id(loc)?);
         let sealed = self.seal_original(&library, &staged, id)?;
         library.originals.replace(id, &sealed.0, self.flush)?;
-        library.originals.at_once(&library.scope, id);
+        library.originals.for_the_mover(&library.scope, id, self.flush, &self.fence);
         Ok(())
     }
 
@@ -488,7 +526,7 @@ impl BlobStore for SealedStore {
         self.fence.check()?;
         let (library, id) = (self.library(lib)?, blob_id(loc)?);
         library.originals.delete(id)?;
-        library.originals.at_once(&library.scope, id);
+        library.originals.for_the_mover(&library.scope, id, self.flush, &self.fence);
         Ok(())
     }
 

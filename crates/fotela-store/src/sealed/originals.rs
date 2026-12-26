@@ -10,14 +10,15 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, SystemTime};
 
 use fotela_seal::{ContainerReader, Kind, Scope};
 
 use super::folder::{Folder, names};
 use crate::fsutil::{io_err, remove_optional, sync_dir};
 use crate::s3::{Client, Fault, Put, RemoteFile, fault_in};
-use crate::{BlobRead, Result, StoreError, is_damage};
+use crate::{BlobRead, Fence, Result, StoreError, is_damage};
 
 /// The notes of what is to be deleted in the storage.
 const LEAVING: &str = ".leaving";
@@ -29,6 +30,8 @@ pub struct Storage {
     changing: Mutex<()>,
     /// `<library>/<name>` of the originals that were found missing or damaged there since the start.
     doubtful: Mutex<HashSet<String>>,
+    /// Whether there may be something for the mover to do, and what wakes it.
+    stirred: (Mutex<bool>, Condvar),
     at_once: bool,
 }
 
@@ -39,8 +42,22 @@ impl Storage {
             client: Arc::new(client),
             changing: Mutex::default(),
             doubtful: Mutex::default(),
+            stirred: Default::default(),
             at_once: false,
         })
+    }
+
+    /// Wakes the mover.
+    pub fn stir(&self) {
+        *self.stirred.0.lock().unwrap() = true;
+        self.stirred.1.notify_all();
+    }
+
+    /// For the mover: until somebody stirs it, or `most` has passed.
+    pub fn wait(&self, most: Duration) {
+        let stirred = self.stirred.0.lock().unwrap();
+        let (mut stirred, _) = self.stirred.1.wait_timeout_while(stirred, most, |stirred| !*stirred).unwrap();
+        *stirred = false;
     }
 
     /// For tests: every original is moved, and every note carried out, before the call that wrote
@@ -357,13 +374,15 @@ impl Originals {
 
     /// Deletes the file `id` in the storage and then removes the note that asks for it. Waits for
     /// the network.
-    pub fn carry_out(&self, id: &str) -> Result<()> {
+    pub fn carry_out(&self, id: &str, flush: bool) -> Result<()> {
         let there = self.storage_or_none()?;
         there.client().delete(&there.name(id)).map_err(unreachable)?;
         let _changing = there.storage.changing.lock().unwrap();
         let path = self.leaving().join(id);
-        if remove_optional(&path)? {
-            self.local.changed(&self.leaving());
+        // For good before anything is sent: a note that comes back after a power cut would delete the
+        // original that was put back.
+        if remove_optional(&path)? && flush {
+            sync_dir(&self.leaving())?;
         }
         Ok(())
     }
@@ -372,22 +391,67 @@ impl Originals {
         (self.there.as_ref()).ok_or(StoreError::Unsupported("moving originals: there is no storage"))
     }
 
-    /// See [`Storage::moving_at_once`]. What fails stays as it would for the next try.
-    pub fn at_once(&self, scope: &Scope, id: &str) {
-        if self.there.as_ref().is_some_and(|there| there.storage.at_once) {
+    /// There is something for the mover to do, which [`Storage::moving_at_once`] does here. What
+    /// fails stays for the next try.
+    pub fn for_the_mover(&self, scope: &Scope, id: &str, flush: bool, fence: &Fence) {
+        let Some(there) = &self.there else { return };
+        there.storage.stir();
+        if there.storage.at_once {
             // On a thread of its own, as this one may be the writer's.
             std::thread::scope(|threads| {
-                threads.spawn(|| self.carry_out(id).and_then(|()| self.move_out(scope, id)));
+                threads.spawn(|| {
+                    self.carry_out(id, flush)
+                        .and_then(|()| self.move_out(scope, id, flush, fence))
+                });
             });
         }
     }
 
+    /// Has the file `id` in the storage replaced by the one here, which is whole.
+    pub fn send_anew(&self, id: &str, flush: bool) -> Result<()> {
+        let there = self.storage_or_none()?;
+        let _changing = there.storage.changing.lock().unwrap();
+        self.note(id)?;
+        if flush {
+            sync_dir(&self.leaving())?;
+            sync_dir(self.local.root())?;
+        }
+        Ok(())
+    }
+
+    /// Those that are here alone, each with its length as it lies there and since when.
+    pub fn waiting(&self) -> Result<Vec<(String, u64, Option<SystemTime>)>> {
+        let mut out = Vec::new();
+        for id in self.local.list()? {
+            let id = id?;
+            let path = self.local.path(&id)?;
+            match fs::symlink_metadata(&path) {
+                Ok(meta) => out.push((id, meta.len(), meta.modified().ok())),
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(io_err(&path)(e)),
+            }
+        }
+        Ok(out)
+    }
+
+    /// Removes the parts of this library's originals that no run will finish.
+    pub fn give_up_parts(&self) -> Result<()> {
+        let there = self.storage_or_none()?;
+        let prefix = format!("{}/", there.library);
+        for (name, upload) in there.client().unfinished().map_err(unreachable)? {
+            if name.starts_with(&prefix) {
+                there.client().give_up_parts(&name, &upload).map_err(unreachable)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Sends the original `id` to the storage and removes it here once it is known to be there.
     /// Done again after any failure it comes to the same end. Waits for the network.
-    pub fn move_out(&self, scope: &Scope, id: &str) -> Result<Moved> {
+    pub fn move_out(&self, scope: &Scope, id: &str, flush: bool, fence: &Fence) -> Result<Moved> {
         let there = self.storage_or_none()?;
         if self.is_noted(id)? {
-            self.carry_out(id)?;
+            self.carry_out(id, flush)?;
         }
         let mut file = match self.local.open(id) {
             Err(e) if is_missing(&e) => return Ok(Moved::NothingHere),
@@ -410,6 +474,8 @@ impl Originals {
         };
         // On Windows a file that is open is not removed.
         drop(file);
+        // It took a while.
+        fence.check()?;
         let _changing = there.storage.changing.lock().unwrap();
         // What was sent may be no longer what is here.
         if self.is_noted(id)? {

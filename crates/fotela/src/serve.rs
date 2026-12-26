@@ -2299,6 +2299,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
         .map_err(std::io::Error::other)?;
     upload::say_sweep(&swept);
     let watch = fotela_core::watch::run::WatchHandle::start(writer.clone()).map_err(std::io::Error::other)?;
+    let _mover = fotela_core::mover::MoverHandle::start(&writer).map_err(std::io::Error::other)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_io()
         .enable_time()

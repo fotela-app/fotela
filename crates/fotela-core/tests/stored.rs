@@ -6,7 +6,7 @@ use crate::common;
 use common::*;
 use fotela_core::watch::config::Named;
 use fotela_core::watch::run::run_once;
-use fotela_core::{Instance, Resolved, VerifyOptions, VerifyReport, Writer, trash};
+use fotela_core::{Instance, OriginalsChoice, Resolved, VerifyOptions, VerifyReport, Writer, trash};
 use fotela_protocol::Op;
 use fotela_store::s3::pretend::{Pretend, Trouble};
 use std::fs;
@@ -171,19 +171,22 @@ fn a_file_stays_in_a_watched_folder_when_its_original_in_the_storage_is_damaged(
 }
 
 /// Why a data directory with this `[originals]` table is not opened.
-fn refusal(encrypted: bool, taken: bool) -> String {
+fn refusal(encrypted: bool, taken: OriginalsChoice) -> String {
     let sb = Sandbox::with(encrypted);
     let config = sb.data().join("config.toml");
     let table = "[originals]\nendpoint = \"https://s3.invalid\"\nbucket = \"b\"\nkey_file = \"/nowhere\"\n";
     fs::write(config, table).unwrap();
     let mut env = env(7);
-    env.storage.originals_at_once = taken;
+    env.storage.originals = taken;
     Instance::open(&sb.data(), env).err().unwrap().to_string()
 }
 
 #[test]
 fn originals_go_to_a_storage_only_from_an_encrypted_library_and_not_in_this_version_yet() {
-    assert!(refusal(false, true).contains("only an encrypted data directory"));
-    assert!(refusal(true, false).contains("cannot keep originals in a storage yet"));
-    assert!(refusal(true, true).contains("/nowhere"), "its key is looked for");
+    assert!(refusal(false, OriginalsChoice::Moved).contains("only an encrypted data directory"));
+    assert!(refusal(true, OriginalsChoice::Refused).contains("cannot keep originals in a storage yet"));
+    assert!(
+        refusal(true, OriginalsChoice::Moved).contains("/nowhere"),
+        "its key is looked for"
+    );
 }

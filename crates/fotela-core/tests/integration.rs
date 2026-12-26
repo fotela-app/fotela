@@ -36,6 +36,7 @@ mod lock_modes;
 mod look_only;
 mod made_elsewhere;
 mod merge;
+mod mover;
 mod moving_from_takeout;
 mod pair;
 mod reextract;

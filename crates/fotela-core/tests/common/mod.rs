@@ -2,7 +2,9 @@
 //! data directory and a source directory.
 #![allow(dead_code, reason = "each test program uses a part of it")]
 
-use fotela_core::{Clock, Env, ExternalFolder, IdSource, Instance, RecoveryCode, Resolved, StorageOptions, Tuning, Typed};
+use fotela_core::{
+    Clock, Env, ExternalFolder, IdSource, Instance, OriginalsChoice, RecoveryCode, Resolved, StorageOptions, Tuning, Typed,
+};
 use fotela_index::IndexFile;
 use fotela_media::testkit::{JpegSpec, MovSpec, jpeg, mov, png};
 use fotela_protocol::{ContentHash, LibraryId, Locator, SidecarKey, Timestamp};
@@ -75,7 +77,7 @@ pub fn env(salt: u128) -> Env {
             ..Tuning::default()
         },
         storage: StorageOptions {
-            originals_at_once: true,
+            originals: OriginalsChoice::AtOnce,
             ..Default::default()
         },
         passphrase: Some(Box::new(|| Ok(Typed::new(PASSPHRASE)))),

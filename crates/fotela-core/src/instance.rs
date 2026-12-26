@@ -2,6 +2,7 @@
 
 use crate::config::{CONFIG, DEFAULT_CONFIG, originals_settings_at};
 use crate::dirlock::{DirLock, LockMode};
+use crate::env::OriginalsChoice;
 use crate::lease::PreviousIndex;
 use crate::rebuild::{self, PurgeFiles};
 use crate::{Env, Error, Result, io_err};
@@ -325,7 +326,7 @@ fn open_storage(root: &Path, encrypted: bool, env: &Env) -> Result<Option<Arc<St
             "only an encrypted data directory keeps its originals in a storage".into(),
         ));
     }
-    if !env.storage.originals_at_once {
+    if env.storage.originals == OriginalsChoice::Refused {
         return Err(refused(
             "this version of fotela cannot keep originals in a storage yet".into(),
         ));
@@ -340,7 +341,10 @@ fn open_storage(root: &Path, encrypted: bool, env: &Env) -> Result<Option<Arc<St
         secret,
     };
     let client = Client::new(access, Patience::default()).map_err(refused)?;
-    Ok(Some(Storage::moving_at_once(client)))
+    Ok(Some(match env.storage.originals {
+        OriginalsChoice::AtOnce => Storage::moving_at_once(client),
+        _ => Storage::new(client),
+    }))
 }
 
 /// The index in `cache_dir`, encrypted when the data directory is.

@@ -26,6 +26,7 @@ mod instance;
 mod lease;
 pub mod links;
 mod merge;
+pub mod mover;
 mod ops;
 mod pair;
 pub mod photo;
@@ -50,7 +51,7 @@ pub use config::{
     WorkerSettings, operator_settings_at, set_aside,
 };
 pub use detail::{AlbumFile, AssetDetail};
-pub use env::{AskPassphrase, Clock, Env, IdSource, LockChoice, StorageOptions, SystemClock, SystemIds, Tuning};
+pub use env::{AskPassphrase, Clock, Env, IdSource, LockChoice, OriginalsChoice, StorageOptions, SystemClock, SystemIds, Tuning};
 pub use fotela_index::{CollectRow, GuestAsset};
 pub use fotela_media::{THUMB_VERSION, can_thumbnail, remote, worker};
 pub use fotela_store::{BlobRead, Passphrase, RecoveryCode, Typed};

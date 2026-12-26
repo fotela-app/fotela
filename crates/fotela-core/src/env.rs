@@ -109,6 +109,9 @@ pub struct Tuning {
     /// A complete upload changed less than this long ago is left to the
     /// request that completed it, except by the sweep at start.
     pub upload_recent_ms: u64,
+    /// How long the mover pauses once a storage failed three times in a row; then twice as long
+    /// each time, up to an hour.
+    pub originals_pause_ms: u64,
     /// A collect link takes at most this many files ...
     pub guest_files_per_link: u64,
     /// ... and this many bytes.
@@ -173,6 +176,7 @@ impl Default for Tuning {
             upload_abandon_ms: 7 * 24 * 3600 * 1000,
             upload_sweep_every_ms: 3600 * 1000,
             upload_recent_ms: 60_000,
+            originals_pause_ms: 60_000,
             guest_files_per_link: 500,
             guest_bytes_per_link: 20 * 1000 * 1000 * 1000,
             guest_floor_bytes: 10 * 1000 * 1000 * 1000,
@@ -201,6 +205,17 @@ pub enum LockChoice {
 }
 
 /// Where things live and how opening checks them. Filled in by the command line.
+/// Until originals in a storage are whole, only the tests have them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum OriginalsChoice {
+    #[default]
+    Refused,
+    /// `on`: the mover of `serve` moves them.
+    Moved,
+    /// `at_once`: each is moved before the call that wrote it returns.
+    AtOnce,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct StorageOptions {
     pub lock: LockChoice,
@@ -223,9 +238,8 @@ pub struct StorageOptions {
     /// `FOTELA_MEMORY_DIR`: where the decoders of an encrypted data directory get their files, on
     /// Linux; when unset, `/dev/shm`.
     pub memory_dir: Option<PathBuf>,
-    /// `FOTELA_DEBUG_ORIGINALS=at_once`, for tests: `[originals]` of `config.toml` is taken, and
-    /// each original is moved to the storage at once. Without it the table is refused for now.
-    pub originals_at_once: bool,
+    /// `FOTELA_DEBUG_ORIGINALS`, for tests: what is done with `[originals]` of `config.toml`.
+    pub originals: OriginalsChoice,
 }
 
 pub struct Env {
