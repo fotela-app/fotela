@@ -76,6 +76,11 @@ pub enum StoreError {
 }
 
 impl StoreError {
+    /// `Unreachable`, when an open original could not be read because its storage did not answer.
+    pub fn away(e: &std::io::Error) -> Option<Self> {
+        s3::fault_in(e).map(|fault| StoreError::Unreachable(fault.to_string()))
+    }
+
     /// A sealed file is there and does not open. In a plaintext library the same damage shows only
     /// when the bytes are parsed, so whoever goes on past a file that does not parse asks this too.
     pub fn is_damage(&self) -> bool {

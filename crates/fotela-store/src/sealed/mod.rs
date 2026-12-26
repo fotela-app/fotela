@@ -195,6 +195,15 @@ impl SealedStore {
         Ok(self.stat(lib, loc)?.map_or(Known::Lost, |stat| Known::Here(stat.len)))
     }
 
+    /// Every original with the length of its content, none for a file whose length no encrypted
+    /// file has. In few requests, where asking for each would take one apiece.
+    pub fn lengths(&self, lib: &LibraryId) -> Result<HashMap<Locator, Option<u64>>> {
+        let sealed = self.library(lib)?.originals.lengths()?;
+        sealed
+            .map(|entry| entry.map(|(id, len)| (Locator::from_raw(format!("{LOCATOR_PREFIX}{id}")), plain_len(len).ok())))
+            .collect()
+    }
+
     /// Remembers that an original in the storage is not what it should be.
     pub fn doubt(&self, lib: &LibraryId, loc: &Locator) -> Result<()> {
         self.library(lib)?.originals.doubt(blob_id(loc)?);
@@ -439,6 +448,7 @@ impl BlobStore for SealedStore {
         if !already_present {
             let sealed = self.seal_original(&library, &staged, &id)?;
             library.originals.local.put(&id, &sealed.0)?;
+            library.originals.at_once(&library.scope, &id);
         }
         Ok(Committed {
             locator,
@@ -450,7 +460,9 @@ impl BlobStore for SealedStore {
         self.fence.check()?;
         let (library, id) = (self.library(lib)?, blob_id(loc)?);
         let sealed = self.seal_original(&library, &staged, id)?;
-        library.originals.replace(id, &sealed.0, self.flush)
+        library.originals.replace(id, &sealed.0, self.flush)?;
+        library.originals.at_once(&library.scope, id);
+        Ok(())
     }
 
     fn discard(&self, staged: Staged) -> Result<()> {
@@ -474,7 +486,10 @@ impl BlobStore for SealedStore {
 
     fn delete(&self, lib: &LibraryId, loc: &Locator) -> Result<()> {
         self.fence.check()?;
-        self.library(lib)?.originals.delete(blob_id(loc)?)
+        let (library, id) = (self.library(lib)?, blob_id(loc)?);
+        library.originals.delete(id)?;
+        library.originals.at_once(&library.scope, id);
+        Ok(())
     }
 
     fn list(&self, lib: &LibraryId) -> Result<Box<dyn Iterator<Item = Result<Locator>> + '_>> {

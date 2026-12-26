@@ -330,6 +330,11 @@ impl Stores {
         self.storing(lib)?.let_go(lib, loc)
     }
 
+    /// See [`SealedStore::lengths`].
+    pub fn lengths(&self, lib: &LibraryId) -> Result<HashMap<Locator, Option<u64>>> {
+        self.storing(lib)?.lengths(lib)
+    }
+
     /// What can be said of an original without waiting for the network.
     pub fn known(&self, lib: &LibraryId, loc: &Locator) -> Result<Known> {
         match self.has_storage(lib) {

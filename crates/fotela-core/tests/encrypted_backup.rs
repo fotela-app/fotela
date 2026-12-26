@@ -75,7 +75,7 @@ impl World {
         Env {
             storage: StorageOptions {
                 backup_tool: self.tool_dir.clone(),
-                ..Default::default()
+                ..env(0).storage
             },
             passphrase: Some(Box::new(move || Ok(Typed::new(passphrase)))),
             ..env(self.opens.get())

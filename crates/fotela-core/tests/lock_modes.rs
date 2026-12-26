@@ -19,7 +19,7 @@ fn on(fstype: &str, lock: LockChoice, cache: &Path, n: u128) -> (Env, Warnings) 
             lock,
             cache_root: Some(cache.to_owned()),
             fstype_data: Some(fstype.to_owned()),
-            ..StorageOptions::default()
+            ..env(0).storage
         },
         warn: Box::new(move |m| into.lock().unwrap().push(m.to_owned())),
         ..env(n)
@@ -31,10 +31,7 @@ fn locking(lock: LockChoice, n: u128) -> (Env, Warnings) {
     let sink: Warnings = Arc::default();
     let into = sink.clone();
     let env = Env {
-        storage: StorageOptions {
-            lock,
-            ..StorageOptions::default()
-        },
+        storage: StorageOptions { lock, ..env(0).storage },
         warn: Box::new(move |m| into.lock().unwrap().push(m.to_owned())),
         ..env(n)
     };

@@ -57,6 +57,7 @@ const WORKERS: &str = "workers";
 const FIXED: &str = "fixed";
 const OPERATOR: &str = "operator";
 const SIGN_IN: &str = "sign_in";
+const ORIGINALS: &str = "originals";
 /// In `[fixed] settings`: every name, also those a later version adds.
 const ALL: &str = "all";
 /// The most connections to one worker.
@@ -402,6 +403,51 @@ fn sign_in_of(table: &toml::Table) -> Result<Option<SignInSettings>> {
     }))
 }
 
+/// The `[originals]` table: the folder in S3-compatible storage where the originals of an encrypted
+/// data directory go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OriginalsSettings {
+    /// `https://` and a name.
+    pub endpoint: String,
+    pub region: String,
+    pub bucket: String,
+    /// The folder in the bucket.
+    pub folder: String,
+    /// The file its key is in, not in `config.toml`, which goes into backups: the key's id on the
+    /// first line and its secret on the second.
+    pub key_file: PathBuf,
+}
+
+/// The `[originals]` table of `table`, when there is one. A key it does not know is an error, as for
+/// `[operator]`: originals would go somewhere else than somebody meant.
+fn originals_of(table: &toml::Table) -> Result<Option<OriginalsSettings>> {
+    let Some(value) = table.get(ORIGINALS) else {
+        return Ok(None);
+    };
+    let known = ["endpoint", "region", "bucket", "folder", "key_file"];
+    let originals = value.as_table().ok_or_else(|| damaged("[originals] is not a table"))?;
+    if let Some(key) = originals.keys().find(|key| !known.contains(&key.as_str())) {
+        return Err(damaged(format!("[originals] has {key:?}, which this version does not know")));
+    }
+    let text = |key: &str, unset: Option<&str>| match (originals.get(key), unset) {
+        (Some(toml::Value::String(text)), _) => Ok(text.clone()),
+        (Some(_), _) => Err(damaged(format!("[originals] {key} is not a string"))),
+        (None, Some(unset)) => Ok(unset.to_owned()),
+        (None, None) => Err(damaged(format!("[originals] has no {key}"))),
+    };
+    let key_file = PathBuf::from(text("key_file", None)?);
+    if !key_file.is_absolute() {
+        return Err(damaged("[originals] key_file is not an absolute path"));
+    }
+    Ok(Some(OriginalsSettings {
+        endpoint: text("endpoint", None)?,
+        region: text("region", Some("auto"))?,
+        bucket: text("bucket", None)?,
+        folder: text("folder", Some("fotela"))?,
+        key_file,
+    }))
+}
+
 /// What `table` fixes: its `[fixed]` table, and with `[operator]` also where `serve` listens. That is
 /// the only thing `serve` saves in this file, which is then its operator's alone to write.
 fn fixed_of(table: &toml::Table) -> Result<FixedSettings> {
@@ -522,10 +568,19 @@ pub fn set_aside(bytes: &[u8]) -> Option<SetAside> {
 /// The `[operator]` table of the data directory at `data_dir`, read without opening it: whoever asks
 /// a server something does so while it holds the directory.
 pub fn operator_settings_at(data_dir: &Path) -> Result<Option<OperatorSettings>> {
+    found_at(data_dir, OPERATOR, operator_of)
+}
+
+/// The `[originals]` table of the data directory at `data_dir`, read before its store is opened.
+pub(crate) fn originals_settings_at(data_dir: &Path) -> Result<Option<OriginalsSettings>> {
+    found_at(data_dir, ORIGINALS, originals_of)
+}
+
+fn found_at<T: Default>(data_dir: &Path, key: &str, read: impl FnOnce(&toml::Table) -> Result<T>) -> Result<T> {
     let path = data_dir.join(CONFIG);
     match std::fs::read(&path) {
-        Ok(bytes) => found_in(&bytes, OPERATOR, operator_of),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Ok(bytes) => found_in(&bytes, key, read),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
         Err(e) => Err(Error::Environment(format!("{}: {e}", path.display()))),
     }
 }
@@ -927,6 +982,25 @@ mod tests {
             names(&format!("[fixed]\nsettings = [\"backup\"]\n{operator}")),
             ["listen", "backup"]
         );
+    }
+
+    #[test]
+    fn originals_are_read_whole_and_what_is_not_known_or_missing_is_an_error() {
+        let read = |text: &str| found_in(text.as_bytes(), ORIGINALS, originals_of);
+        let whole = "[originals]\nendpoint = \"https://s3.example\"\nbucket = \"photos\"\nkey_file = \"/etc/key\"\n";
+        assert_eq!(read("").unwrap(), None);
+        let found = read(whole).unwrap().unwrap();
+        assert_eq!((found.region.as_str(), found.folder.as_str()), ("auto", "fotela"));
+        for (text, why) in [
+            (format!("{whole}buckets = \"x\"\n"), "buckets"),
+            (whole.replace("bucket = \"photos\"\n", ""), "has no bucket"),
+            (whole.replace("/etc/key", "key"), "not an absolute path"),
+            (whole.replace("\"photos\"", "7"), "bucket is not a string"),
+            (whole.replace("[originals]", "[originals"), "cannot be read"),
+        ] {
+            let said = read(&text).unwrap_err().to_string();
+            assert!(said.contains(why), "{text}: {said}");
+        }
     }
 
     const SIGN_IN_TABLE: &str = "[sign_in]\nname = \"Example sign-in\"\nissuer = \"https://id.example\"\nauthorize = \"https://id.example/authorize\"\nclient_id = \"https://photos.example\"\njwks = \"{}\"\n";

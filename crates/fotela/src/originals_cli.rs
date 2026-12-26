@@ -60,10 +60,7 @@ fn word(grade: Grade) -> &'static str {
 /// `false`: originals cannot be kept there.
 pub fn run(command: OriginalsCommand, json: bool) -> Result<bool, Failure> {
     let OriginalsCommand::Check(args) = command;
-    let shown = args.key_file.display();
-    let text = std::fs::read_to_string(&args.key_file).map_err(|e| Failure::Usage(format!("{shown}: {e}")))?;
-    let (key_id, secret) = Access::parse_key(&text)
-        .ok_or_else(|| Failure::Usage(format!("{shown}: it has to have two lines, the key's id and its secret")))?;
+    let (key_id, secret) = Access::read_key(&args.key_file).map_err(Failure::Usage)?;
     let access = Access {
         endpoint: args.endpoint,
         region: args.region,

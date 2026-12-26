@@ -33,6 +33,7 @@ ulid.workspace = true
 walkdir.workspace = true
 
 [dev-dependencies]
+fotela-store = { workspace = true, features = ["conformance"] }
 rusqlite.workspace = true
 fotela-media = { workspace = true, features = ["testkit"] }
 tempfile.workspace = true

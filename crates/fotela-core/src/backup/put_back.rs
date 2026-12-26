@@ -28,11 +28,11 @@ use crate::{Error, Instance, Result, Writer, failpoint};
 use fotela_index as index;
 use fotela_protocol::sidecar::{SIDECAR_VERSION, role};
 use fotela_protocol::{
-    AssetId, BlobEntry, ContentHash, EXTRACTOR_VERSION, LibraryDoc, LibraryId, Locator, Sidecar, SidecarFile, SidecarKey, Source,
-    Stub, Timestamp,
+    AssetId, BlobEntry, ContentHash, EXTRACTOR_VERSION, Exif, LibraryDoc, LibraryId, Locator, Sidecar, SidecarFile, SidecarKey,
+    Source, Stub, Timestamp,
 };
 use fotela_store::backup::{Candidate, PutBackSource, Repo, Scratch, ToolError};
-use fotela_store::{DocScope, Staged};
+use fotela_store::{DocScope, Staged, StoreError};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
@@ -249,9 +249,24 @@ impl Instance {
         Ok(())
     }
 
+    /// The original [`Instance::remake`] wants read; none for a merged asset or an unknown one.
+    fn photo_of(&self, lib: &LibraryId, asset_id: &str) -> Result<Option<Locator>> {
+        let conn = self.index().conn();
+        let (Some(files), Some(row)) = (
+            index::asset_files(conn, lib, asset_id)?,
+            index::asset_detail(conn, lib, asset_id)?,
+        ) else {
+            return Ok(None);
+        };
+        let primary = row.files.iter().find(|f| f.role == role::PRIMARY);
+        let at = primary.and_then(|p| files.blobs.iter().find(|(hash, _)| hash.as_str() == p.content_hash));
+        Ok(at.filter(|_| files.asset_id == asset_id).map(|(_, locator)| locator.clone()))
+    }
+
     /// The sidecar of an asset the index knows, made again from its rows and
-    /// its photo: the same id, so what was decided about it stays.
-    fn remake(&self, lib: &LibraryId, key: &SidecarKey, asset_id: &str) -> Result<bool> {
+    /// its photo: the same id, so what was decided about it stays. `read_now`:
+    /// what the photo says of itself, read beside the writer.
+    fn remake(&self, lib: &LibraryId, key: &SidecarKey, asset_id: &str, read_now: Option<(String, Exif)>) -> Result<bool> {
         let conn = self.index().conn();
         if self.meta().get_sidecar(lib, key)?.is_some() {
             return Ok(false);
@@ -288,15 +303,14 @@ impl Instance {
                     original_name: f.original_name,
                 });
             }
-            let primary = (blobs.iter())
-                .find(|b| b.role == role::PRIMARY)
-                .ok_or_else(|| rejected("its photo is not known"))?;
+            if !blobs.iter().any(|b| b.role == role::PRIMARY) {
+                return Err(rejected("its photo is not known"));
+            }
             let Some(mut exif) = index::sidecar_facts(conn, asset_id)? else {
                 return Ok(false);
             };
             // The facts stay as they were, also where this version reads the photo otherwise: such
             // a sidecar says the first extractor wrote it, and `reextract` then decides.
-            let read_now = examine(self.blobs(), lib, primary.locator.clone())?.media;
             if let (Some(gps), Some((_, now))) = (&mut exif.gps, &read_now)
                 && let Some(now) = now.gps
                 && (now.lat, now.lon) == (gps.lat, gps.lon)
@@ -658,20 +672,28 @@ fn wrong(
 ) -> Result<Option<&'static str>> {
     let stat = match source.stat(lib, locator) {
         // Of a length no encrypted file has.
-        Err(e) if e.is_damage() => return Ok(Some("damaged")),
+        Err(e) if e.is_damage() => {
+            source.doubt(lib, locator)?;
+            return Ok(Some("damaged"));
+        }
         stat => stat?,
     };
-    Ok(match stat {
+    let wrong = match stat {
         None => Some("missing"),
         Some(stat) if stat.len != size => Some("damaged"),
         Some(_) if full => match source.hash(lib, locator, stop) {
             Ok(None) => return Err(stopped()),
             Ok(Some(found)) if &found == hash => None,
+            Err(e @ StoreError::Unreachable(_)) => return Err(e.into()),
             // Read or not, these are not its bytes.
             Ok(Some(_)) | Err(_) => Some("damaged"),
         },
         Some(_) => None,
-    })
+    };
+    if wrong.is_some() {
+        source.doubt(lib, locator)?;
+    }
+    Ok(wrong)
 }
 
 /// Finds, backup by backup, the sidecars neither the data directory nor the
@@ -974,7 +996,21 @@ impl Look {
             }
             let What::Sidecar { key, asset_id } = w.what else { continue };
             let library = w.library;
-            match one(writer, move |inst| inst.remake(&library, &key, &asset_id))? {
+            let photo = one(writer, {
+                let (library, asset_id) = (library.clone(), asset_id.clone());
+                move |inst| inst.photo_of(&library, &asset_id)
+            })?;
+            let read = photo.and_then(|at| {
+                at.map_or(Ok(None), |at| {
+                    let read = examine(self.source.blobs(), &library, at);
+                    read.map(|photo| photo.media).map_err(|e| e.to_string())
+                })
+            });
+            let made = match read {
+                Ok(read) => one(writer, move |inst| inst.remake(&library, &key, &asset_id, read))?,
+                Err(why) => Err(why),
+            };
+            match made {
                 Ok(true) => report.done += 1,
                 Ok(false) => {}
                 Err(why) => report.left.push(left(&w.slug, &w.at, &why)),

@@ -12,7 +12,7 @@ fn with_cache(cache: &Path, n: u128) -> Env {
     Env {
         storage: StorageOptions {
             cache_root: Some(cache.to_owned()),
-            ..StorageOptions::default()
+            ..env(0).storage
         },
         ..env(n)
     }

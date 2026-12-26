@@ -3,7 +3,9 @@
 
 use fotela_media::testkit::{JpegSpec, MovSpec, jpeg, mov, png};
 use fotela_protocol::LibraryId;
-use fotela_store::{BlobStore, DocScope, Durability, Fence, Keys, MetaStore, SealedStore, Stores, Typed};
+use fotela_store::s3::pretend::Pretend;
+use fotela_store::s3::{Client, Patience};
+use fotela_store::{BlobStore, DocScope, Durability, Fence, Keys, MetaStore, SealedStore, Storage, Stores, Typed};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -12,6 +14,8 @@ use std::process::{Child, Command, Output};
 pub struct Cli {
     pub dir: tempfile::TempDir,
     encrypted: bool,
+    /// Where its originals are, with `FOTELA_TEST_ORIGINALS=1`.
+    storage: Option<Pretend>,
 }
 
 pub struct Run {
@@ -35,6 +39,11 @@ fn encrypted() -> bool {
     std::env::var_os("FOTELA_TEST_ENCRYPTED").is_some_and(|v| v == "1")
 }
 
+/// With `FOTELA_TEST_ORIGINALS=1` too, all originals of an encrypted [`Cli`] are in a storage.
+fn stored() -> bool {
+    std::env::var_os("FOTELA_TEST_ORIGINALS").is_some_and(|v| v == "1")
+}
+
 pub const PASSPHRASE: &str = "seven brown owls danced";
 
 impl Cli {
@@ -50,15 +59,22 @@ impl Cli {
     }
 
     pub fn empty_in(dir: tempfile::TempDir) -> Self {
-        Self { dir, encrypted: false }
+        Self {
+            dir,
+            encrypted: false,
+            storage: None,
+        }
     }
 
     pub fn with(encrypted: bool) -> Self {
-        let this = Self {
+        let mut this = Self {
             encrypted,
             ..Self::empty()
         };
         this.init(&this.data());
+        if encrypted && stored() {
+            this.store_originals();
+        }
         this.run(&["library", "create", "family"]).ok();
         for n in 0..10u32 {
             let date = format!("2019:06:{:02} 08:00:{n:02}", 1 + n);
@@ -98,6 +114,20 @@ impl Cli {
         }
         self.run(&args).ok();
     }
+    /// Has the data directory keep its originals in a new storage.
+    fn store_originals(&mut self) {
+        let storage = Pretend::start();
+        let (access, key) = (storage.access("photos"), self.dir.path().join("storage-key"));
+        std::fs::write(&key, format!("{}\n{}\n", access.key_id, *access.secret)).unwrap();
+        let table = format!(
+            "\n[originals]\nendpoint = {:?}\nbucket = {:?}\nfolder = {:?}\nkey_file = {key:?}\n",
+            access.endpoint, access.bucket, access.folder
+        );
+        let config = self.data().join("config.toml");
+        let text = std::fs::read_to_string(&config).unwrap() + &table;
+        std::fs::write(config, text).unwrap();
+        self.storage = Some(storage);
+    }
     /// What is typed first at every command, when the data directory is encrypted.
     fn typed(&self) -> PathBuf {
         self.dir.path().join("typed")
@@ -125,6 +155,7 @@ impl Cli {
                 "FOTELA_DEBUG_TUNING",
                 "batch_files=4,durable=0,segment_max_records=3,password_memory_kib=64,password_passes=1",
             )
+            .env("FOTELA_DEBUG_ORIGINALS", "at_once")
             .env_remove("FOTELA_FAILPOINT");
         if self.encrypted {
             cmd.stdin(std::fs::File::open(self.typed()).unwrap());
@@ -323,15 +354,22 @@ impl Cli {
         if !self.encrypted {
             return None;
         }
-        let stores = Stores::sealed(sealed_store(&self.data())).unwrap();
+        let stores = Stores::sealed(self.sealed_store(&self.data())).unwrap();
         let libraries = stores.libraries().unwrap();
         let library = libraries.iter().find(|l| l.slug.as_str() == slug).unwrap();
         Some((stores, library.library_id.clone()))
     }
+    fn sealed_store(&self, data: &Path) -> SealedStore {
+        let keys = Keys::unlock(data, &Typed::new(PASSPHRASE)).unwrap();
+        let client = |s: &Pretend| Storage::new(Client::new(s.access("photos"), Patience::default()).unwrap());
+        SealedStore::open(data, data, Durability::Skip, Fence::new(), keys)
+            .and_then(|store| store.with_storage(self.storage.as_ref().map(client)))
+            .unwrap()
+    }
     /// What a document of the data directory at `data` says.
     pub fn document(&self, data: &Path, scope: DocScope, name: &str) -> String {
         let bytes = match (self.encrypted, &scope) {
-            (true, _) => sealed_store(data).get_doc(&scope, name).unwrap().unwrap(),
+            (true, _) => self.sealed_store(data).get_doc(&scope, name).unwrap().unwrap(),
             (false, DocScope::System) => std::fs::read(data.join("meta/system").join(name)).unwrap(),
             (false, _) => std::fs::read(data.join(name)).unwrap(),
         };
@@ -349,11 +387,6 @@ impl Cli {
             })
             .collect()
     }
-}
-
-fn sealed_store(data: &Path) -> SealedStore {
-    let keys = Keys::unlock(data, &Typed::new(PASSPHRASE)).unwrap();
-    SealedStore::open(data, data, Durability::Skip, Fence::new(), keys).unwrap()
 }
 
 /// Relative paths of all regular files below `root` (hidden ones too), sorted.

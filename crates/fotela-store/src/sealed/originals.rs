@@ -6,7 +6,7 @@
 //! calls them. Everybody else leaves a note: an empty file with the original's name in `.leaving/`,
 //! which says that the file of this name in the storage has to go.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
 use std::path::PathBuf;
@@ -29,6 +29,7 @@ pub struct Storage {
     changing: Mutex<()>,
     /// `<library>/<name>` of the originals that were found missing or damaged there since the start.
     doubtful: Mutex<HashSet<String>>,
+    at_once: bool,
 }
 
 impl Storage {
@@ -38,7 +39,16 @@ impl Storage {
             client: Arc::new(client),
             changing: Mutex::default(),
             doubtful: Mutex::default(),
+            at_once: false,
         })
+    }
+
+    /// For tests: every original is moved, and every note carried out, before the call that wrote
+    /// it returns. So whoever forgot that an original may be elsewhere is found.
+    pub fn moving_at_once(client: Client) -> Arc<Self> {
+        let mut storage = Self::new(client);
+        Arc::get_mut(&mut storage).expect("nobody else has it yet").at_once = true;
+        storage
     }
 }
 
@@ -308,25 +318,41 @@ impl Originals {
 
     /// Every name, each once. Some storages list late: one that was just moved may be missing.
     pub fn list(&self) -> Result<Box<dyn Iterator<Item = Result<String>> + 'static>> {
-        let Some(there) = &self.there else {
-            return Ok(Box::new(self.local.list()?));
-        };
+        match &self.there {
+            None => Ok(Box::new(self.local.list()?)),
+            Some(there) => Ok(Box::new(self.list_both(there)?.map(|entry| entry.map(|(id, _)| id)))),
+        }
+    }
+
+    /// The same with how long each file is, sealed as it lies there. Only where there is a storage.
+    pub fn lengths(&self) -> Result<impl Iterator<Item = Result<(String, u64)>> + 'static> {
+        self.list_both(self.storage_or_none()?)
+    }
+
+    fn list_both(&self, there: &There) -> Result<impl Iterator<Item = Result<(String, u64)>> + 'static> {
         // Before the storage is asked, so that none is missed that moves meanwhile.
-        let here = self.local.list()?.collect::<Result<BTreeSet<String>>>()?;
-        let mut known = here.clone();
+        let mut here = BTreeMap::new();
+        for id in self.local.list()? {
+            let id = id?;
+            // None for one that was just moved: the storage lists it.
+            if let Some(len) = self.local.len(&id)? {
+                here.insert(id, len);
+            }
+        }
+        let mut known: BTreeSet<String> = here.keys().cloned().collect();
         known.extend(self.notes()?);
         let (local, prefix) = (self.local.clone(), format!("{}/", there.library));
         let listed = there.client().list(Some(&there.library));
         let listed = listed.filter_map(move |entry| {
-            let entry = match entry {
-                Ok((name, _)) => name,
+            let (name, len) = match entry {
+                Ok(entry) => entry,
                 Err(fault) => return Some(Err(unreachable(fault))),
             };
-            let (shard, id) = entry.strip_prefix(&prefix)?.split_once('/')?;
+            let (shard, id) = name.strip_prefix(&prefix)?.split_once('/')?;
             let is_one = local.path(id).is_ok() && id.starts_with(shard) && !known.contains(id);
-            is_one.then(|| Ok(id.to_owned()))
+            is_one.then(|| Ok((id.to_owned(), len)))
         });
-        Ok(Box::new(here.into_iter().map(Ok).chain(listed)))
+        Ok(here.into_iter().map(Ok).chain(listed))
     }
 
     /// Deletes the file `id` in the storage and then removes the note that asks for it. Waits for
@@ -344,6 +370,16 @@ impl Originals {
 
     fn storage_or_none(&self) -> Result<&There> {
         (self.there.as_ref()).ok_or(StoreError::Unsupported("moving originals: there is no storage"))
+    }
+
+    /// See [`Storage::moving_at_once`]. What fails stays as it would for the next try.
+    pub fn at_once(&self, scope: &Scope, id: &str) {
+        if self.there.as_ref().is_some_and(|there| there.storage.at_once) {
+            // On a thread of its own, as this one may be the writer's.
+            std::thread::scope(|threads| {
+                threads.spawn(|| self.carry_out(id).and_then(|()| self.move_out(scope, id)));
+            });
+        }
     }
 
     /// Sends the original `id` to the storage and removes it here once it is known to be there.

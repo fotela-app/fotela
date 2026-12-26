@@ -223,6 +223,9 @@ pub struct StorageOptions {
     /// `FOTELA_MEMORY_DIR`: where the decoders of an encrypted data directory get their files, on
     /// Linux; when unset, `/dev/shm`.
     pub memory_dir: Option<PathBuf>,
+    /// `FOTELA_DEBUG_ORIGINALS=at_once`, for tests: `[originals]` of `config.toml` is taken, and
+    /// each original is moved to the storage at once. Without it the table is refused for now.
+    pub originals_at_once: bool,
 }
 
 pub struct Env {

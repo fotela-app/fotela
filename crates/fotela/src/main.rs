@@ -672,6 +672,7 @@ fn env() -> Result<Env, Failure> {
         let path = std::path::absolute(&value).map_err(|e| Failure::Usage(format!("FOTELA_MEMORY_DIR: {e}")))?;
         env.storage.memory_dir = Some(path);
     }
+    env.storage.originals_at_once = set("FOTELA_DEBUG_ORIGINALS").is_some_and(|v| v == "at_once");
     if let Some(value) = set("FOTELA_FS_CHECKS") {
         env.storage.fs_checks = match value.as_str() {
             "warn" => FsChecks::Warn,

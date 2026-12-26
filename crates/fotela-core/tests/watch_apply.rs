@@ -396,8 +396,10 @@ fn with_the_switch_a_newly_seen_file_restores_its_asset_and_is_removed() {
     inst.import("family", &sb.src()).unwrap();
     trash_all(&sb, &inst);
     put(&dir, "p.jpg", &photo(1));
+    let phone = folder(&inst, &dir, true);
     let report = inst
-        .watch_import_as(&folder(&inst, &dir, true), &singles(&dir, &["p.jpg"]), true)
+        .watch_import_as(&phone, &singles(&dir, &["p.jpg"]), true)
+        .and_then(|report| inst.watch_prove(&phone, report))
         .unwrap();
     assert_eq!(report.removed, ["p.jpg"], "{report:?}");
     assert!(!dir.join("p.jpg").exists());

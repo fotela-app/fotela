@@ -37,7 +37,7 @@ fn env_with(salt: u128, tool: &Option<PathBuf>) -> Env {
     Env {
         storage: StorageOptions {
             backup_tool: tool.clone(),
-            ..StorageOptions::default()
+            ..env(0).storage
         },
         ..env(salt)
     }

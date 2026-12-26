@@ -65,6 +65,14 @@ pub struct Access {
 }
 
 impl Access {
+    /// The key in the file at `path`: its id on the first line and its secret on the second.
+    pub fn read_key(path: &std::path::Path) -> std::result::Result<(String, Zeroizing<String>), String> {
+        let shown = path.display();
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{shown}: {e}"))?;
+        Self::parse_key(&Zeroizing::new(text))
+            .ok_or_else(|| format!("{shown}: it has to have two lines, the key's id and its secret"))
+    }
+
     /// The key's id and its secret from the two lines of a key file.
     pub fn parse_key(text: &str) -> Option<(String, Zeroizing<String>)> {
         let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());

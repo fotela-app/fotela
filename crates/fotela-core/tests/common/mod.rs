@@ -2,11 +2,13 @@
 //! data directory and a source directory.
 #![allow(dead_code, reason = "each test program uses a part of it")]
 
-use fotela_core::{Clock, Env, ExternalFolder, IdSource, Instance, RecoveryCode, Resolved, Tuning, Typed};
+use fotela_core::{Clock, Env, ExternalFolder, IdSource, Instance, RecoveryCode, Resolved, StorageOptions, Tuning, Typed};
 use fotela_index::IndexFile;
 use fotela_media::testkit::{JpegSpec, MovSpec, jpeg, mov, png};
-use fotela_protocol::{LibraryId, Locator, SidecarKey, Timestamp};
-use fotela_store::{BlobStore, DocScope, Durability, Fence, Keys, MetaStore, SealedStore, Stores};
+use fotela_protocol::{ContentHash, LibraryId, Locator, SidecarKey, Timestamp};
+use fotela_store::s3::pretend::Pretend;
+use fotela_store::s3::{Client, Patience};
+use fotela_store::{BlobStore, DocScope, Durability, Fence, Keys, MetaStore, SealedStore, Storage, Stores};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -35,6 +37,26 @@ pub fn encrypted() -> bool {
     std::env::var_os("FOTELA_TEST_ENCRYPTED").is_some_and(|v| v == "1")
 }
 
+/// With `FOTELA_TEST_ORIGINALS=1` too, all originals of such a [`Sandbox`] are in a storage.
+fn stored() -> bool {
+    std::env::var_os("FOTELA_TEST_ORIGINALS").is_some_and(|v| v == "1")
+}
+
+/// Has the data directory at `data` keep its originals in a new storage.
+fn store_originals(data: &Path, beside: &Path) -> Pretend {
+    let storage = Pretend::start();
+    let (access, key) = (storage.access("photos"), beside.join("storage-key"));
+    std::fs::write(&key, format!("{}\n{}\n", access.key_id, *access.secret)).unwrap();
+    let config = data.join("config.toml");
+    let table = format!(
+        "\n[originals]\nendpoint = {:?}\nbucket = {:?}\nfolder = {:?}\nkey_file = {key:?}\n",
+        access.endpoint, access.bucket, access.folder
+    );
+    let text = std::fs::read_to_string(&config).unwrap() + &table;
+    std::fs::write(config, text).unwrap();
+    storage
+}
+
 pub const PASSPHRASE: &str = "seven brown owls danced";
 
 /// A deterministic environment. `salt` keeps ids of different instances apart.
@@ -52,6 +74,10 @@ pub fn env(salt: u128) -> Env {
             password_passes: 1,
             ..Tuning::default()
         },
+        storage: StorageOptions {
+            originals_at_once: true,
+            ..Default::default()
+        },
         passphrase: Some(Box::new(|| Ok(Typed::new(PASSPHRASE)))),
         ..Env::default()
     }
@@ -67,6 +93,8 @@ pub struct Sandbox {
     opens: std::cell::Cell<u128>,
     encrypted: bool,
     keys: std::cell::OnceCell<Keys>,
+    /// Where the originals are, if not in the data directory.
+    pub storage: Option<Pretend>,
 }
 
 impl Sandbox {
@@ -76,15 +104,26 @@ impl Sandbox {
     }
 
     pub fn with(encrypted: bool) -> Self {
+        Self::made(encrypted, encrypted && stored())
+    }
+
+    /// An encrypted one with every original in a storage.
+    pub fn stored() -> Self {
+        Self::made(true, true)
+    }
+
+    fn made(encrypted: bool, stored: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let this = Self {
+        let mut this = Self {
             dir,
             opens: std::cell::Cell::new(1),
             encrypted,
             keys: Default::default(),
+            storage: None,
         };
         if encrypted {
             init_encrypted(&this.data());
+            this.storage = stored.then(|| store_originals(&this.data(), this.dir.path()));
         } else {
             Instance::init(&this.data(), &env(0)).unwrap();
         }
@@ -220,6 +259,16 @@ impl Sandbox {
         let name = file.strip_prefix(self.data()).unwrap().to_string_lossy().replace('\\', "/");
         self.truth().into_iter().find(|(n, _)| *n == name).unwrap().1
     }
+    /// Where the sidecars say the original with this content is.
+    pub fn locator_of(&self, hash: &ContentHash) -> Locator {
+        let sidecars = self.sidecars();
+        let blobs = sidecars.iter().flat_map(|name| {
+            let sidecar: serde_json::Value = serde_json::from_str(&self.sidecar(name)).unwrap();
+            sidecar["blobs"].as_array().cloned().unwrap_or_default()
+        });
+        let mut found = blobs.filter(|blob| blob["content_hash"] == hash.as_str());
+        Locator::from_raw(found.next().unwrap()["locator"].as_str().unwrap())
+    }
     /// The original whose sidecar is `name`, where it lies.
     pub fn original_of(&self, name: &str) -> PathBuf {
         let folder = self.data().join("originals").join(self.family_folder());
@@ -288,7 +337,11 @@ impl Sandbox {
             .keys
             .get_or_init(|| Keys::unlock(&self.data(), &Typed::new(PASSPHRASE)).unwrap());
         let (data, skip) = (self.data(), Durability::Skip);
-        let stores = Stores::sealed(SealedStore::open(&data, &data, skip, Fence::new(), keys.clone()).unwrap()).unwrap();
+        let client = |s: &Pretend| Storage::new(Client::new(s.access("photos"), Patience::default()).unwrap());
+        let stores = SealedStore::open(&data, &data, skip, Fence::new(), keys.clone())
+            .and_then(|store| store.with_storage(self.storage.as_ref().map(client)))
+            .and_then(Stores::sealed)
+            .unwrap();
         let libraries = stores.libraries().unwrap();
         let library = libraries.iter().find(|l| l.slug.as_str() == slug).unwrap();
         Some((stores, library.library_id.clone()))
