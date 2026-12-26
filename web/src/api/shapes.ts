@@ -554,6 +554,7 @@ export const serverState = object({
   folder_dialog: bool,
   /** What whoever runs the server has fixed, by name: a change to it is refused with the code `fixed`. */
   fixed: list(str),
+  "originals?": object({ waiting: num, waiting_bytes: num, "oldest?": str, late: bool, to_delete: num, stuck: bool }),
 });
 export type ServerState = Infer<typeof serverState>;
 

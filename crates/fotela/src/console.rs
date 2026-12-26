@@ -21,6 +21,7 @@ use axum::response::{IntoResponse, Response};
 use fotela_protocol::{Mode, Timestamp};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 /// At most this many of what a job found are answered; its summary counts all.
 pub(crate) const MAX_FINDINGS: usize = 100;
@@ -299,6 +300,48 @@ pub(crate) struct Started {
     pub(crate) recovery: Vec<String>,
 }
 
+/// How long an original may be the only copy before that is worth a warning.
+const LATE_AFTER: Duration = Duration::from_secs(3600);
+
+/// What waits for the storage of the originals. Also told to whoever runs the server: no word of it
+/// may be from a library.
+#[derive(serde::Serialize)]
+pub(crate) struct StorageState {
+    /// Originals whose only copy is in the data directory, and their bytes there.
+    waiting: u64,
+    waiting_bytes: u64,
+    /// Since when the first of them waits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    oldest: Option<Timestamp>,
+    /// That is more than an hour.
+    late: bool,
+    /// Deleted here, and not yet in the storage.
+    to_delete: u64,
+    /// The storage failed again and again and is left alone for a while; the log says why.
+    stuck: bool,
+}
+
+/// None where the originals stay in the data directory.
+pub(crate) async fn storage_state(app: &Arc<App>) -> Result<Option<StorageState>, Failure> {
+    let app = app.clone();
+    blocking(&app.clone(), move |_| {
+        let Some(mover) = &app.mover else { return Ok(None) };
+        let status = mover.status()?;
+        let waits = status.waits;
+        let oldest = waits.oldest;
+        let since = oldest.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+        Ok(Some(StorageState {
+            waiting: waits.originals,
+            waiting_bytes: waits.bytes,
+            oldest: since.map(|t| Timestamp::from_unix_seconds(t.as_secs() as i64)),
+            late: oldest.is_some_and(|t| t.elapsed().is_ok_and(|age| age > LATE_AFTER)),
+            to_delete: waits.leaving,
+            stuck: status.problem.is_some(),
+        }))
+    })
+    .await
+}
+
 /// `GET /api/admin/server`: the server's state, from what `serve` holds. It
 /// opens nothing again; the counts come from the index through the viewer,
 /// `resources` and `uptime_seconds` are those of `GET /api/v1/server`.
@@ -309,7 +352,8 @@ pub(crate) struct Started {
 /// keep it. `folder_dialog`: whether this page may open the system's folder
 /// dialog (`POST /api/admin/folder-dialog`): it is on this computer, and the
 /// system has one. `fixed`: the names of what whoever runs the server has
-/// fixed; with `computer` among them `data_dir` is null.
+/// fixed; with `computer` among them `data_dir` is null. `originals`: a [`StorageState`],
+/// left out where they stay in the data directory.
 pub(crate) async fn server(
     State(app): State<Arc<App>>,
     ConnectInfo(Peer { addr, local, .. }): ConnectInfo<Peer>,
@@ -374,6 +418,9 @@ pub(crate) async fn server(
         "fixed": app.fixed.names(),
         "folder_dialog": crate::folder_dialog::available() && crate::auth::on_this_computer(addr.ip(), &headers),
     });
+    if let Some(originals) = storage_state(&app).await? {
+        body["originals"] = serde_json::json!(originals);
+    }
     if let Some(pending) = &now.pending {
         let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
         let after = &pending.after.setting;

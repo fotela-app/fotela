@@ -143,6 +143,8 @@ pub(crate) struct App {
     /// Imports from the watched folders; it runs with none as well, lives as
     /// long as the server, and reads `watch.json` again on `reload`.
     pub(crate) watch: fotela_core::watch::run::WatchHandle,
+    /// Where the originals go to a storage.
+    pub(crate) mover: Option<fotela_core::mover::MoverHandle>,
     /// Decoding a photo takes a core and tens of megabytes; a grid asks for
     /// dozens at once.
     pub(crate) decoders: Semaphore,
@@ -2300,7 +2302,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
         .map_err(std::io::Error::other)?;
     upload::say_sweep(&swept);
     let watch = fotela_core::watch::run::WatchHandle::start(writer.clone()).map_err(std::io::Error::other)?;
-    let _mover = fotela_core::mover::MoverHandle::start(&writer).map_err(std::io::Error::other)?;
+    let mover = fotela_core::mover::MoverHandle::start(&writer).map_err(std::io::Error::other)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_io()
         .enable_time()
@@ -2353,6 +2355,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             viewer,
             writer,
             watch,
+            mover,
             decoders: Semaphore::new(cores.min(8)),
             reach: reach.clone(),
             listeners: Listeners::new(Duration::from_millis(listen_keep_ms)),
@@ -2763,6 +2766,7 @@ pub(crate) mod tests {
                 viewer,
                 writer,
                 watch,
+                mover: None,
                 decoders: Semaphore::new(2),
                 reach: reach.clone(),
                 listeners: Listeners::new(Duration::from_secs(120)),

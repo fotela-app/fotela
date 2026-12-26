@@ -4,7 +4,7 @@
 import type { ReactNode } from "react";
 import { useServerState } from "../../api/queries";
 import type { Resources, ServerState } from "../../api/shapes";
-import { formatBytes, formatMemory, formatPercent, t } from "../../i18n";
+import { formatBytes, formatInstant, formatMemory, formatPercent, t } from "../../i18n";
 import { useAdministrator } from "../../shell/SettingsFrame";
 import {
   AlertIcon,
@@ -208,10 +208,35 @@ function Kept({ state }: { state: ServerState }) {
             <Said className="break-all">{state.data_dir}</Said>
           </Row>
         )}
+        {state.originals === undefined ? null : <FarStorage originals={state.originals} />}
         <Row icon={<LockIcon />} label={t("server.lock")} hint={lockText(state.lock)} />
         <Row icon={<TrashIcon />} label={t("server.emptyTrash")} hint={state.empty_trash ? t("server.emptyTrashOn") : t("server.emptyTrashOff")} />
       </Rows>
     </Group>
+  );
+}
+
+/** What the storage has yet to take. Late, or failing, it asks for attention: until then there is one copy. */
+function FarStorage({ originals }: { originals: NonNullable<ServerState["originals"]> }) {
+  const { waiting, waiting_bytes, oldest, late, stuck } = originals;
+  const attention = late || stuck;
+  return (
+    <Row
+      icon={attention ? <AlertIcon /> : <DriveIcon />}
+      label={t("server.farStorage")}
+      hint={
+        <>
+          {waiting === 0 || oldest === undefined ? (
+            t("server.farAll")
+          ) : (
+            <span data-format>{t("server.farWaiting", { count: waiting, size: formatBytes(waiting_bytes), date: formatInstant(oldest) })}</span>
+          )}
+          {stuck ? <> {t("server.farStuck")}</> : null}
+        </>
+      }
+    >
+      {attention ? <Pill tone="attention">{t("server.farBehind")}</Pill> : null}
+    </Row>
   );
 }
 

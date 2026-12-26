@@ -37,6 +37,7 @@ for you: it reads only `config.toml` and does not open the data directory.
 | `look_only` | whether nothing in a library can be changed (below) |
 | `fixed` | the names an administrator cannot change ([fixed settings](fixed-settings.md)) |
 | `photo_bytes` | the originals in the data directory, those in the trash too; an external library's are not |
+| `originals`? | where the originals go to a storage: `waiting` and `waiting_bytes` (those whose only copy is on the server), `oldest`? (since when the first waits), `late` (that is more than an hour), `to_delete`, `stuck` (the storage failed again and again and is left alone for a while) |
 | `backup` | `set_up`, `running`, `bytes`? (the room all backups take), `last_good`? (when the newest complete one was begun), `last_try`? `{"time", "result"}`: `complete`, `incomplete` or `failed` |
 | `last_failure`? | `{"job", "time"}`: the newest failure among how the last job of each kind ended |
 

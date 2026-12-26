@@ -31,6 +31,14 @@ fn send(server: &Server, n: u32) -> Reply {
     server.post_bytes(UPLOADS, &large(n), &headers)
 }
 
+fn wait_for(what: &str, done: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(30);
+    while !done() {
+        assert!(Instant::now() < end, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 #[test]
 fn a_full_waiting_area_asks_a_phone_to_come_back_and_everything_else_goes_on() {
     let cli = Cli::with_storage();
@@ -49,6 +57,17 @@ fn a_full_waiting_area_asks_a_phone_to_come_back_and_everything_else_goes_on() {
     assert!(refused.header("retry-after").is_some());
     assert_eq!(refused.json()["code"], "busy");
 
+    let shown = || server.get("/api/admin/server").json()["originals"].clone();
+    let stuck = || shown()["stuck"] == true;
+    wait_for("the storage to be given up for now", stuck);
+    let mut state = shown();
+    assert!(state["oldest"].take().is_string());
+    assert!(state["waiting_bytes"].take().as_u64() > Some(50_000));
+    let rest = json!({
+        "waiting": 2, "waiting_bytes": null, "oldest": null, "late": false, "to_delete": 0, "stuck": true,
+    });
+    assert_eq!(state, rest);
+
     let asset = item_named(&server, "large0.jpg")["id"].clone();
     let op = json!({
         "op_id": "01JDXN00000000000000000901",
@@ -59,15 +78,15 @@ fn a_full_waiting_area_asks_a_phone_to_come_back_and_everything_else_goes_on() {
     assert_eq!(done.status, 200, "{:?}", String::from_utf8_lossy(&done.body));
 
     storage.trouble(Trouble::default());
-    let end = Instant::now() + Duration::from_secs(30);
-    let sent = loop {
-        let sent = send(&server, 2);
-        if sent.status != 503 {
-            break sent;
-        }
-        assert!(Instant::now() < end, "never taken in");
-        std::thread::sleep(Duration::from_millis(100));
-    };
+    let sent = std::cell::RefCell::new(None);
+    wait_for("the third photo to be taken in", || {
+        let answer = send(&server, 2);
+        let taken = answer.status != 503;
+        sent.replace(Some(answer));
+        taken
+    });
+    let sent = sent.take().unwrap();
     assert_eq!((sent.status, sent.header("fotela-outcome")), (201, Some("imported")));
     item_named(&server, "large2.jpg");
+    wait_for("nothing to wait", || shown()["waiting"] == 0 && !stuck());
 }

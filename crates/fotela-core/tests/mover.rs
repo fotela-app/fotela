@@ -63,7 +63,7 @@ fn family(inst: &Instance) -> LibraryId {
 fn wait_until(mover: &MoverHandle, what: &str, done: impl Fn(&MoverStatus) -> bool) -> MoverStatus {
     let end = Instant::now() + Duration::from_secs(20);
     loop {
-        let status = mover.status();
+        let status = mover.status().unwrap();
         if done(&status) {
             return status;
         }
@@ -156,7 +156,7 @@ fn a_storage_that_takes_nothing_is_left_alone_for_longer_each_time_and_used_when
             .unwrap()
             .starts_with("originals cannot be moved to the storage")
     );
-    assert_eq!((status.waiting, status.oldest.is_some()), (2, true));
+    assert_eq!((status.waits.originals, status.waits.oldest.is_some()), (2, true));
     storage(&sb).asked();
     std::thread::sleep(Duration::from_millis(PAUSE_MS / 2));
     assert_eq!(storage(&sb).asked(), Vec::<String>::new(), "nothing is asked during a pause");
@@ -205,7 +205,7 @@ fn what_was_purged_is_deleted_in_the_storage_once_that_answers() {
         })
         .unwrap();
     let status = wait_until(&mover, "a problem", |s| s.problem.is_some());
-    assert_eq!((status.waiting, status.leaving), (0, 2), "{status:?}");
+    assert_eq!((status.waits.originals, status.waits.leaving), (0, 2), "{status:?}");
     storage(&sb).trouble(Trouble::default());
     wait_until(&mover, "no notes", |s| *s == MoverStatus::default());
     assert_eq!(storage(&sb).names(), Vec::<String>::new());
@@ -229,7 +229,7 @@ fn an_original_no_sidecar_names_is_not_sent() {
     let writer = Writer::start(inst);
     let mover = MoverHandle::start(&writer).unwrap().unwrap();
     wait_for("the photo", || storage(&sb).names().len() == 1);
-    let status = wait_until(&mover, "a look", |s| s.waiting == 1);
+    let status = wait_until(&mover, "a look", |s| s.waits.originals == 1);
     assert_eq!(status.problem, None);
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(storage(&sb).names().len(), 1);

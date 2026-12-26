@@ -34,6 +34,18 @@ use folder::Folder;
 pub use keys::{KEYRING, Keys};
 pub use originals::{Known, Moved, Promised, Storage};
 
+/// What the storage has yet to do.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Waits {
+    /// Originals whose only copy is in the data directory, and how much room they take there.
+    pub originals: u64,
+    pub bytes: u64,
+    /// Since when the first of them waits.
+    pub oldest: Option<SystemTime>,
+    /// Files in the storage that are still to be deleted.
+    pub leaving: u64,
+}
+
 /// An original that was not moved to the storage yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Waiting {
@@ -219,20 +231,31 @@ impl SealedStore {
             .collect())
     }
 
+    /// What the storage has yet to take and to delete, over all libraries.
+    pub fn waits(&self) -> Result<Waits> {
+        let libraries: Vec<Library> = self.libs.read().unwrap().values().cloned().collect();
+        let mut sum = Waits::default();
+        for library in libraries {
+            for (_, bytes, since) in library.originals.waiting()? {
+                sum.originals += 1;
+                sum.bytes += bytes;
+                sum.oldest = [sum.oldest, since].into_iter().flatten().min();
+            }
+            sum.leaving += library.originals.notes()?.len() as u64;
+        }
+        Ok(sum)
+    }
+
     /// See [`Storage::promise`].
     pub fn promise(&self, bytes: u64) -> Result<Option<Promised>> {
         let Some(storage) = &self.storage else {
             return Ok(Some(Promised::default()));
         };
-        let waiting = || {
-            let libraries: Vec<Library> = self.libs.read().unwrap().values().cloned().collect();
-            let mut sum = 0;
-            for library in libraries {
-                sum += library.originals.waiting()?.iter().map(|(_, bytes, _)| bytes).sum::<u64>();
-            }
-            Ok(sum)
-        };
-        storage.promise(bytes, waiting, || Ok(space_at(&self.root)?.map(|(free, _)| free)))
+        storage.promise(
+            bytes,
+            || Ok(self.waits()?.bytes),
+            || Ok(space_at(&self.root)?.map(|(free, _)| free)),
+        )
     }
 
     /// Removes the parts in the storage that an earlier run left unfinished.

@@ -8,11 +8,12 @@
 use crate::watch::remove::{ReadBack, read_back};
 use crate::{Error, Instance, Result, Writer};
 use fotela_index as index;
-use fotela_protocol::{ContentHash, LibraryDoc, LibraryId, Locator, Timestamp};
-use fotela_store::{Moved, StoreError, Stores, Waiting};
+use fotela_protocol::{ContentHash, LibraryDoc, LibraryId, Locator};
+use fotela_store::{Moved, StoreError, Stores, Waiting, Waits};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// Originals sent before the notes and the waiting area are looked at again.
@@ -24,17 +25,10 @@ const TRIES: u32 = 3;
 /// A look without anybody having asked for one.
 const LOOK_EVERY: Duration = Duration::from_secs(60);
 
-/// What waits, as of the last look.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+/// What waits for the storage.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MoverStatus {
-    /// Originals whose only copy is in the data directory.
-    pub waiting: u64,
-    /// How much room they take there.
-    pub bytes: u64,
-    /// Since when the first of them waits.
-    pub oldest: Option<Timestamp>,
-    /// Files in the storage that are still to be deleted.
-    pub leaving: u64,
+    pub waits: Waits,
     /// Why nothing is sent or deleted at the moment, in words.
     pub problem: Option<String>,
 }
@@ -43,8 +37,9 @@ pub struct MoverStatus {
 /// middle of a long video, and may be stopped anywhere.
 pub struct MoverHandle {
     stop: Arc<AtomicBool>,
-    shown: Arc<Mutex<MoverStatus>>,
-    stores: Stores,
+    problem: Arc<Mutex<Option<String>>>,
+    stores: Arc<Stores>,
+    thread: JoinHandle<()>,
 }
 
 impl MoverHandle {
@@ -53,34 +48,47 @@ impl MoverHandle {
         let made = writer.run(|inst| {
             let pause = Duration::from_millis(inst.tuning().originals_pause_ms);
             if inst.stores().moves_at_once() {
-                return Ok(((None, None), pause));
+                return Ok((None, pause));
             }
-            let two = (inst.stores().moving()?, inst.stores().moving()?);
-            Ok((two, pause))
+            Ok((inst.stores().moving()?, pause))
         })?;
-        let ((Some(stores), Some(own)), pause) = made else {
+        let (Some(stores), pause) = made else {
             return Ok(None);
         };
-        let (stop, shown) = (Arc::<AtomicBool>::default(), Arc::<Mutex<MoverStatus>>::default());
+        let (stop, problem) = (Arc::<AtomicBool>::default(), Arc::<Mutex<Option<String>>>::default());
+        let stores = Arc::new(stores);
         let mover = Mover {
             writer: writer.clone(),
-            stores: own,
+            stores: stores.clone(),
             stop: stop.clone(),
-            shown: shown.clone(),
+            problem: problem.clone(),
             sending: Pace::new(pause),
             deleting: Pace::new(pause),
             tidied: false,
             failed: HashMap::new(),
         };
-        std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("fotela-mover".into())
             .spawn(move || mover.run())
             .map_err(|e| Error::Environment(format!("cannot start the mover: {e}")))?;
-        Ok(Some(Self { stop, shown, stores }))
+        Ok(Some(Self {
+            stop,
+            problem,
+            stores,
+            thread,
+        }))
     }
 
-    pub fn status(&self) -> MoverStatus {
-        self.shown.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    /// Counts what waits now: the mover may stand in one long video.
+    pub fn status(&self) -> Result<MoverStatus> {
+        let problem = match self.thread.is_finished() {
+            true => Some("the mover has ended; start the server again".into()),
+            false => self.problem.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+        };
+        Ok(MoverStatus {
+            waits: self.stores.waits()?,
+            problem,
+        })
     }
 }
 
@@ -141,9 +149,9 @@ struct Ended;
 
 struct Mover {
     writer: Writer,
-    stores: Stores,
+    stores: Arc<Stores>,
     stop: Arc<AtomicBool>,
-    shown: Arc<Mutex<MoverStatus>>,
+    problem: Arc<Mutex<Option<String>>>,
     sending: Pace,
     deleting: Pace,
     /// The parts an earlier run left in the storage are gone.
@@ -175,12 +183,12 @@ impl Mover {
             let libraries = self.writer.run(|inst| Ok(own_libraries(inst))).map_err(|_| Ended)?;
             // One of them may be new since these stores were opened.
             for library in &libraries {
-                self.stores.open_library(library);
+                self.stores.open_own_library(library);
             }
             let libraries: Vec<LibraryId> = libraries.into_iter().map(|l| l.library_id).collect();
             self.delete(&libraries)?;
             let more = self.send(&libraries)?;
-            self.publish(&libraries);
+            self.publish();
             if !more {
                 return Ok(());
             }
@@ -294,13 +302,8 @@ impl Mover {
         Ok(all)
     }
 
-    fn publish(&self, libraries: &[LibraryId]) {
-        let Ok(waiting) = self.waiting(libraries) else { return };
-        let leaving = libraries
-            .iter()
-            .filter_map(|lib| self.stores.leaving(lib).ok())
-            .map(|notes| notes.len() as u64)
-            .sum();
+    /// Says why nothing goes on, once each time that begins.
+    fn publish(&self) {
         let stuck = [
             (&self.sending, "originals cannot be moved to the storage"),
             (&self.deleting, "nothing can be deleted in the storage"),
@@ -308,13 +311,15 @@ impl Mover {
         let problem = (stuck.into_iter())
             .find(|(pace, _)| pace.given_up_for_now())
             .map(|(pace, what)| format!("{what}: {}", pace.why));
-        *self.shown.lock().unwrap_or_else(|e| e.into_inner()) = MoverStatus {
-            waiting: waiting.len() as u64,
-            bytes: waiting.iter().map(|(_, w)| w.bytes).sum(),
-            oldest: waiting.iter().filter_map(|(_, w)| w.since).min(),
-            leaving,
-            problem,
-        };
+        let before = std::mem::replace(&mut *self.problem.lock().unwrap_or_else(|e| e.into_inner()), problem.clone());
+        let _ = self.writer.run(move |inst| {
+            match (before, problem) {
+                (None, Some(problem)) => (inst.env.warn)(&format!("{problem}; it is tried again")),
+                (Some(_), None) => (inst.env.notice)("the storage of the originals works again"),
+                _ => {}
+            }
+            Ok(())
+        });
     }
 }
 

@@ -42,6 +42,25 @@ describe("the server section", () => {
     expect(section.getByRole("meter", { name: "Memory in use" }).getAttribute("aria-valuetext")).toBe("10 GB used of 16 GB");
   });
 
+  it("says what waits for the storage of the originals, and nothing of one where there is none", async () => {
+    const { world, client } = openAt(PATH, { "GET /api/admin/server": { body: serverState() } });
+    await screen.findByRole("heading", { name: "What fotela keeps" });
+    expect(screen.queryByText("Storage of the originals")).toBeNull();
+    const show = async (originals: unknown) => {
+      world.routes["GET /api/admin/server"] = { body: serverState({ originals }) };
+      await act(async () => {
+        await client.refetchQueries({ queryKey: ["admin", "server"] });
+      });
+    };
+    await show({ waiting: 0, waiting_bytes: 0, late: false, to_delete: 0, stuck: false });
+    expect(await screen.findByText("Every original is there.")).toBeTruthy();
+    expect(screen.queryByText("Behind")).toBeNull();
+    await show({ waiting: 3, waiting_bytes: 12_000_000, oldest: "2026-12-26T10:00:00Z", late: true, to_delete: 0, stuck: true });
+    expect(await screen.findByText(/^3 originals \(12 MB\) are still to be moved there/)).toBeTruthy();
+    expect(screen.getByText(/It fails again and again/)).toBeTruthy();
+    expect(screen.getByText("Behind")).toBeTruthy();
+  });
+
   it("shows what fotela keeps, and a size not measured yet as being measured", async () => {
     const { world, client } = openAt(PATH, { "GET /api/admin/server": { body: serverState() } });
     const storage = () => within(screen.getByRole("heading", { name: "What fotela keeps" }).closest("section")!);

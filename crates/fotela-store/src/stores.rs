@@ -7,7 +7,7 @@ use crate::vectors::Tables;
 use crate::{
     BlobRead, BlobStat, BlobStore, Capabilities, Committed, DerivedStore, DocScope, Durability, ExternalStore, Fence,
     JournalEntry, JournalInfo, Keys, Known, MetaStore, Moved, NameHint, PlainStore, Promised, Result, SealedStore, SearchFolder,
-    SegmentText, SessionsFile, Staged, StoreError, UploadArea, UploadId, Waiting,
+    SegmentText, SessionsFile, Staged, StoreError, UploadArea, UploadId, Waiting, Waits,
 };
 use crate::{FsChecks, ProbeOps, probe_dir};
 use fotela_protocol::{AssetId, ContentHash, LibraryDoc, LibraryId, Locator, SidecarKey};
@@ -368,6 +368,16 @@ impl Stores {
             Some(store) if self.has_storage(lib) => store.promise(bytes),
             _ => Ok(Some(Promised::default())),
         }
+    }
+
+    /// See [`SealedStore::waits`].
+    pub fn waits(&self) -> Result<Waits> {
+        self.stored().map_or(Ok(Waits::default()), SealedStore::waits)
+    }
+
+    /// The same as [`open_library`](Self::open_library) for a library that is not external.
+    pub fn open_own_library(&self, doc: &LibraryDoc) {
+        self.own().open_library(doc);
     }
 
     /// See [`SealedStore::give_up_parts`].

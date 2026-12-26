@@ -89,6 +89,17 @@ pub(crate) fn say_state(state: &Value) {
         println!("{LOOK_ONLY}");
     }
     println!("photos take {}", human_bytes(state["photo_bytes"].as_u64().unwrap_or(0)));
+    let originals = &state["originals"];
+    if let Some(waiting) = originals["waiting"].as_u64().filter(|n| *n > 0) {
+        let bytes = human_bytes(originals["waiting_bytes"].as_u64().unwrap_or(0));
+        println!(
+            "{waiting} originals ({bytes}) wait to be moved to the storage, the first since {}",
+            text(&originals["oldest"])
+        );
+    }
+    if originals["late"] == true || originals["stuck"] == true {
+        println!("the storage of the originals does not keep up: until they are there, the server has the only copy");
+    }
     let backup = &state["backup"];
     if backup["set_up"] == true {
         match backup["last_good"].as_str() {
