@@ -421,6 +421,8 @@ fn a_video_is_decoded_in_a_folder_that_is_kept_in_memory() {
         let (decoder, temporary) = (cli.dir.path().join("decoder"), cli.dir.path().join("temporary"));
         watching_decoder(&decoder);
         std::fs::create_dir(&temporary).unwrap();
+        // One with an index, so that parts of it are written.
+        cli.write("clip.mov", fotela_media::video::KNOWN_CLIP);
         cli.import().ok();
         let env = [("FOTELA_VIDEO_DIR", decoder.as_os_str()), ("TMPDIR", temporary.as_os_str())];
         let (server, _) = Server::start_plain(&cli, &env);
@@ -441,6 +443,8 @@ fn a_video_is_decoded_in_a_folder_that_is_kept_in_memory() {
             (encrypted, encrypted),
             "{asked}{on_disk}"
         );
+        // fotela's own check has another name.
+        assert_eq!(asked.contains("/in.video"), encrypted, "{asked}");
     }
 }
 
