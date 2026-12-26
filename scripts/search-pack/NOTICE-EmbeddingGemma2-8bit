@@ -1,0 +1,17 @@
+EmbeddingGemma 2 (google/embeddinggemma-2), by Google, with its weights
+changed to 8 bits by fotela.
+
+Licensed under the Apache License, Version 2.0 (LICENSE-EmbeddingGemma2 in
+this folder). Its use is also subject to the Gemma Prohibited Use Policy:
+https://ai.google.dev/gemma/prohibited_use_policy
+
+Changed by fotela:
+- backbone.q8.nnef.tar is the language model without its token table
+  (scripts/search-pack/export_eg2.py), and vision.q8.nnef.tar is Google's
+  published photo encoder (onnx-community/embeddinggemma-2-ONNX). In both the
+  weights of the matrix products are rounded to 8 bits (Q8_0), and the model
+  is written in the NNEF form of the tract library
+  (crates/fotela-search/examples/quantise_pack.rs).
+- words.f32 is the token table, each row as the model's embed_tokens gives
+  it, not rounded.
+tokenizer.json is the model's own, unchanged.

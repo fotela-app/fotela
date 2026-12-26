@@ -47,6 +47,9 @@ pub struct Known {
     pub licence: &'static str,
     pub files: &'static [KnownFile],
     pub eg2: Option<Eg2Params>,
+    /// The pack that took its place: not offered any more where it is not installed.
+    #[serde(skip)]
+    pub replaced_by: Option<&'static str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -89,82 +92,143 @@ pub struct Eg2Params {
     pub image_end: u32,
 }
 
-/// One file of the EmbeddingGemma 2 pack, published as a release of fotela
-/// (`PACK_RELEASE` in `scripts/search-pack/pins.sh`).
+/// One file of an EmbeddingGemma 2 pack, published in a release of fotela (`PACK_RELEASE` and
+/// `Q8_PACK_RELEASE` in `scripts/search-pack/pins.sh`).
 macro_rules! eg2_file {
-    ($name:literal, $sha256:literal, $size:literal) => {
+    ($release:literal, $name:literal, $sha256:literal, $size:literal) => {
         KnownFile {
             name: $name,
             sha256: $sha256,
             size: $size,
-            url: concat!("https://github.com/fotela-app/fotela/releases/download/search-eg2-1/", $name),
+            url: concat!(
+                "https://github.com/fotela-app/fotela/releases/download/",
+                $release,
+                "/",
+                $name
+            ),
         }
     };
 }
 
+/// The token table, the tokenizer and the licence: the same files in both packs.
+const EG2_WORDS: KnownFile = eg2_file!(
+    "search-eg2-1",
+    "words.f32",
+    "8939336f0b95ffdb32aac7076458f94833a82e2cd951efc82a1d9536c8c98631",
+    536870912
+);
+const EG2_TOKENIZER: KnownFile = eg2_file!(
+    "search-eg2-1",
+    "tokenizer.json",
+    "4d777ef5bdc1aa36227abdfb77c3e49e7b9c892d16e1b6bda41c393504828be4",
+    32170510
+);
+const EG2_LICENCE: KnownFile = eg2_file!(
+    "search-eg2-1",
+    "LICENSE-EmbeddingGemma2",
+    "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    11358
+);
+
+const EG2: Eg2Params = Eg2Params {
+    vision_encoder: "vision_encoder.onnx",
+    backbone: "backbone.onnx",
+    words: "words.f32",
+    tokenizer: "tokenizer.json",
+    query_prompt: "task: search result | query: ",
+    width: 512,
+    vocabulary: 262144,
+    output: 768,
+    patch: 16,
+    pool: 3,
+    soft_tokens: 70,
+    max_text_tokens: 256,
+    bos: 2,
+    eos: 1,
+    image_start: 255999,
+    image_end: 258882,
+};
+
+const EG2_POLICY: &str = "Apache-2.0, with the Gemma Prohibited Use Policy";
+
 /// Every pack this helper knows; the hashes are `scripts/search-pack/pins.sh`'s.
-pub const KNOWN: &[Known] = &[Known {
-    id: "eg2",
-    name: "EmbeddingGemma 2",
-    family: "eg2",
-    dim: 512,
-    licence: "Apache-2.0, with the Gemma Prohibited Use Policy",
-    files: &[
-        eg2_file!(
-            "vision_encoder.onnx",
-            "a3fb44f8b5b152cfee6afe16e2cd69e774b7e1d3b822d1db1190ddf7b08b575e",
-            121253
-        ),
-        eg2_file!(
-            "vision_encoder.onnx_data",
-            "ca8d28c99feb8129618f141978a27adae25090e0dadb68a30c235e191c01e37e",
-            671026176
-        ),
-        eg2_file!(
-            "backbone.onnx",
-            "d2e320325621cfd72d3bb5d36fa2d6789541eaf1b1b3a8bd25cd43b17fabef14",
-            547347360
-        ),
-        eg2_file!(
-            "words.f32",
-            "8939336f0b95ffdb32aac7076458f94833a82e2cd951efc82a1d9536c8c98631",
-            536870912
-        ),
-        eg2_file!(
-            "tokenizer.json",
-            "4d777ef5bdc1aa36227abdfb77c3e49e7b9c892d16e1b6bda41c393504828be4",
-            32170510
-        ),
-        eg2_file!(
-            "LICENSE-EmbeddingGemma2",
-            "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-            11358
-        ),
-        eg2_file!(
-            "NOTICE-EmbeddingGemma2",
-            "7f6b0dacdc7c118113e44d869db06d60bbfdd1c54a7c8b3c1b207613bbf5d722",
-            653
-        ),
-    ],
-    eg2: Some(Eg2Params {
-        vision_encoder: "vision_encoder.onnx",
-        backbone: "backbone.onnx",
-        words: "words.f32",
-        tokenizer: "tokenizer.json",
-        query_prompt: "task: search result | query: ",
-        width: 512,
-        vocabulary: 262144,
-        output: 768,
-        patch: 16,
-        pool: 3,
-        soft_tokens: 70,
-        max_text_tokens: 256,
-        bos: 2,
-        eos: 1,
-        image_start: 255999,
-        image_end: 258882,
-    }),
-}];
+pub const KNOWN: &[Known] = &[
+    // EmbeddingGemma 2 with its weights in 8 bits.
+    Known {
+        id: "eg2q8",
+        name: "EmbeddingGemma 2 (8-bit)",
+        family: "eg2",
+        dim: 512,
+        licence: EG2_POLICY,
+        files: &[
+            eg2_file!(
+                "search-eg2q8-1",
+                "vision.q8.nnef.tar",
+                "e73d3ce8908ac22d68976b690312c7156638eeb127a18e565122fb6689731b67",
+                226876928
+            ),
+            eg2_file!(
+                "search-eg2q8-1",
+                "backbone.q8.nnef.tar",
+                "2c534abe1bf31faccfd1f8487d17f4703626e2c000fbac6baa8a70fca7ea935e",
+                146164736
+            ),
+            EG2_WORDS,
+            EG2_TOKENIZER,
+            EG2_LICENCE,
+            eg2_file!(
+                "search-eg2q8-1",
+                "NOTICE-EmbeddingGemma2-8bit",
+                "5477c90fe2fc9b382dac806eff29b390a7bc6624ceed2f51c9700471eddecba9",
+                862
+            ),
+        ],
+        eg2: Some(Eg2Params {
+            vision_encoder: "vision.q8.nnef.tar",
+            backbone: "backbone.q8.nnef.tar",
+            ..EG2
+        }),
+        replaced_by: None,
+    },
+    Known {
+        id: "eg2",
+        name: "EmbeddingGemma 2",
+        family: "eg2",
+        dim: 512,
+        licence: EG2_POLICY,
+        files: &[
+            eg2_file!(
+                "search-eg2-1",
+                "vision_encoder.onnx",
+                "a3fb44f8b5b152cfee6afe16e2cd69e774b7e1d3b822d1db1190ddf7b08b575e",
+                121253
+            ),
+            eg2_file!(
+                "search-eg2-1",
+                "vision_encoder.onnx_data",
+                "ca8d28c99feb8129618f141978a27adae25090e0dadb68a30c235e191c01e37e",
+                671026176
+            ),
+            eg2_file!(
+                "search-eg2-1",
+                "backbone.onnx",
+                "d2e320325621cfd72d3bb5d36fa2d6789541eaf1b1b3a8bd25cd43b17fabef14",
+                547347360
+            ),
+            EG2_WORDS,
+            EG2_TOKENIZER,
+            EG2_LICENCE,
+            eg2_file!(
+                "search-eg2-1",
+                "NOTICE-EmbeddingGemma2",
+                "7f6b0dacdc7c118113e44d869db06d60bbfdd1c54a7c8b3c1b207613bbf5d722",
+                653
+            ),
+        ],
+        eg2: Some(EG2),
+        replaced_by: Some("eg2q8"),
+    },
+];
 
 impl Known {
     pub fn find(id: &str) -> Result<&'static Known, String> {
@@ -420,6 +484,7 @@ mod tests {
             url: "",
         }],
         eg2: None,
+        replaced_by: None,
     };
 
     #[test]
@@ -466,13 +531,18 @@ mod tests {
     fn eg2s_identity_is_fixed() {
         // A change here makes every library index its photos again: make it
         // only with the pack or the pipeline.
-        let identity = Known::find("eg2").unwrap().identity();
-        assert_eq!(identity, "eg2-6fdcc303");
-        // fotela uses a pack only with the vectors its known photos must give
-        // under this identity.
-        let known = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../fotela-media/assets/search/{identity}.json"));
-        assert!(known.is_file(), "{} is missing", known.display());
+        for (id, fixed) in [("eg2", "eg2-6fdcc303"), ("eg2q8", "eg2q8-86e5e51a")] {
+            let identity = Known::find(id).unwrap().identity();
+            assert_eq!(identity, fixed);
+            // fotela uses a pack only with the vectors its known photos must give
+            // under this identity.
+            let known = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../fotela-media/assets/search/{identity}.json"));
+            assert!(known.is_file(), "{} is missing", known.display());
+        }
         assert!(KNOWN.iter().all(|k| k.files.iter().all(|f| f.url.ends_with(f.name))));
+        for replaced in KNOWN.iter().filter_map(|k| k.replaced_by) {
+            assert!(Known::find(replaced).unwrap().replaced_by.is_none());
+        }
     }
 
     #[test]

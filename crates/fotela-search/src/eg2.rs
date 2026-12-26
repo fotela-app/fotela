@@ -14,7 +14,7 @@ use crate::resize::resize_rgb8;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use tract_onnx::prelude::*;
-use tract_onnx::tract_core::internal::format_err;
+use tract_transformers::WithTractTransformers;
 
 type Plan = Arc<TypedSimplePlan>;
 
@@ -32,6 +32,16 @@ fn tract(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
+/// The model of a file ending in `.nnef.tar`, tract's own form, which carries 8-bit weights and its
+/// inputs' shapes (`examples/quantise_pack.rs` made it); nothing of any other file, an ONNX one.
+/// The ending tells, not a field of [`Eg2Params`]: a field would change `eg2`'s identity.
+fn nnef(path: &std::path::Path) -> Option<TractResult<Plan>> {
+    path.to_str().is_some_and(|p| p.ends_with(".nnef.tar")).then(|| {
+        let reader = tract_nnef::nnef().with_onnx().with_tract_transformers();
+        reader.model_for_path(path)?.into_optimized()?.into_runnable()
+    })
+}
+
 impl Eg2 {
     /// `texts_only` leaves the photo encoder out: about 0.7 GB less memory.
     pub fn open(pack: &Pack, texts_only: bool) -> Result<Eg2, String> {
@@ -45,30 +55,38 @@ impl Eg2 {
         let vision = if texts_only {
             None
         } else {
-            let plan = tract_onnx::onnx()
-                .with_ignore_output_shapes(true)
-                .with_ignore_value_info(true)
-                .model_for_path(pack.file(p.vision_encoder)?)
-                .and_then(|m| m.with_input_fact(0, f32::fact([1, patches, patch_len]).into()))
-                .and_then(|m| m.with_input_fact(1, i64::fact([1, patches, 2]).into()))
-                .and_then(|m| m.into_optimized())
-                .and_then(|m| m.into_runnable())
+            let path = pack.file(p.vision_encoder)?;
+            let onnx = || {
+                tract_onnx::onnx()
+                    .with_ignore_output_shapes(true)
+                    .with_ignore_value_info(true)
+                    .model_for_path(&path)?
+                    .with_input_fact(0, f32::fact([1, patches, patch_len]).into())?
+                    .with_input_fact(1, i64::fact([1, patches, 2]).into())?
+                    .into_optimized()?
+                    .into_runnable()
+            };
+            let plan = nnef(&path)
+                .unwrap_or_else(onnx)
                 .map_err(|e| format!("the photo encoder cannot be run: {}", tract(e)))?;
             Some(plan)
         };
         // The backbone's own shape information is needed to analyse its
         // symbolic length: it is not ignored, as the photo encoder's is. The
         // length is a symbol of the model's own scope.
-        let backbone = (|| {
-            let model = tract_onnx::onnx().model_for_path(pack.file(p.backbone).map_err(|e| format_err!("{e}"))?)?;
+        let path = pack.file(p.backbone)?;
+        let onnx = || {
+            let model = tract_onnx::onnx().model_for_path(&path)?;
             let length = model.symbols.sym("S");
             model
                 .with_input_fact(0, f32::fact([1.to_dim(), length.to_dim(), p.width.to_dim()]).into())?
                 .with_input_fact(1, i64::fact([1.to_dim(), length.to_dim()]).into())?
                 .into_optimized()?
                 .into_runnable()
-        })()
-        .map_err(|e| format!("the backbone cannot be run: {}", tract(e)))?;
+        };
+        let backbone = nnef(&path)
+            .unwrap_or_else(onnx)
+            .map_err(|e| format!("the backbone cannot be run: {}", tract(e)))?;
         let words_path = pack.file(p.words)?;
         let words = File::open(&words_path).map_err(|e| format!("cannot open {}: {e}", words_path.display()))?;
         let want = u64::from(p.vocabulary) * p.width as u64 * 4;

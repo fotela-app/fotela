@@ -328,6 +328,7 @@ mod tests {
             licence: "MIT",
             files,
             eg2: None::<Eg2Params>,
+            replaced_by: None,
         }))
     }
 
@@ -491,6 +492,7 @@ mod tests {
             licence: "Apache-2.0",
             files,
             eg2: None,
+            replaced_by: None,
         }));
         let models = tempfile::tempdir().unwrap();
         download(models.path(), known, &Source::system().unwrap(), &mut |_, _| Ok(())).unwrap();

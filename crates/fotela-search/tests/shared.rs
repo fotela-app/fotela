@@ -131,53 +131,62 @@ fn each_household_has_a_code_of_its_own_and_the_helpers_own_token_opens_nothing(
     assert!(two.remove("eg2").unwrap_err().message.contains("search texts only"));
 }
 
-/// The pack's folder when it is there; `None`, said, when it is not and was not promised.
-fn pack() -> Option<PathBuf> {
+/// The folders of the packs installed in `FOTELA_SEARCH_MODELS`; none, said, when there are none
+/// and they were not promised.
+fn packs() -> Vec<PathBuf> {
     let promised = std::env::var("FOTELA_TEST_SEARCH").is_ok_and(|v| v == "works");
-    let found = std::env::var_os("FOTELA_SEARCH_MODELS").map(|m| Path::new(&m).join("eg2"));
-    match found.filter(|p| p.is_dir()) {
-        Some(pack) => Some(pack),
-        None => {
-            assert!(
-                !promised,
-                "FOTELA_TEST_SEARCH says the helper works, but there is no eg2 in FOTELA_SEARCH_MODELS"
-            );
-            eprintln!("fotela-search --shared: NOT TESTED (no eg2 in FOTELA_SEARCH_MODELS)");
-            None
-        }
+    let models = std::env::var_os("FOTELA_SEARCH_MODELS").map(PathBuf::from);
+    let found: Vec<PathBuf> = (models.iter().flat_map(|m| ["eg2q8", "eg2"].map(|id| m.join(id))))
+        .filter(|p| p.is_dir())
+        .collect();
+    if found.is_empty() {
+        assert!(
+            !promised,
+            "FOTELA_TEST_SEARCH says the helper works, but there is no pack in FOTELA_SEARCH_MODELS"
+        );
+        eprintln!("fotela-search --shared: NOT TESTED (no pack in FOTELA_SEARCH_MODELS)");
     }
+    found
+}
+
+fn id_of(pack: &Path) -> &str {
+    pack.file_name().unwrap().to_str().unwrap()
 }
 
 fn front_with(pack: &Path) -> Front {
     let models = tempfile::tempdir().unwrap();
-    std::os::unix::fs::symlink(pack, models.path().join("eg2")).unwrap();
+    std::os::unix::fs::symlink(pack, models.path().join(id_of(pack))).unwrap();
     Front::with(models)
 }
 
 #[test]
 fn a_text_gets_the_same_vector_without_the_photo_encoder() {
-    let Some(pack) = pack() else { return };
-    let local = SearchHelper::stand_in(Path::new(PROGRAM), &[], pack.parent().unwrap())
-        .works("eg2")
-        .unwrap();
-    let front = front_with(&pack);
-    let shared = front.household("one").works("eg2").unwrap();
-    assert!(shared.texts_only());
-    assert_eq!(shared.identity(), local.identity());
-    let long = "狗在雪地里奔跑".repeat(20).chars().take(100).collect::<String>();
-    for text in KNOWN.iter().map(|k| k.text).chain(["一只猫", "a dog 🐕 in the snow", &long]) {
-        assert_eq!(shared.text(text).unwrap(), local.text(text).unwrap(), "{text}");
+    for pack in packs() {
+        let local = SearchHelper::stand_in(Path::new(PROGRAM), &[], pack.parent().unwrap())
+            .works(id_of(&pack))
+            .unwrap();
+        let front = front_with(&pack);
+        let shared = front.household("one").works(id_of(&pack)).unwrap();
+        assert!(shared.texts_only());
+        assert_eq!(shared.identity(), local.identity());
+        let long = "狗在雪地里奔跑".repeat(20).chars().take(100).collect::<String>();
+        for text in KNOWN.iter().map(|k| k.text).chain(["一只猫", "a dog 🐕 in the snow", &long]) {
+            assert_eq!(shared.text(text).unwrap(), local.text(text).unwrap(), "{text}");
+        }
+        let picture = image::load_from_memory(KNOWN[0].jpeg).unwrap().into_rgb8();
+        assert!(shared.photo(&picture).unwrap_err().message.contains("takes no photos"));
+        assert!(shared.text("three men").is_ok(), "the connection goes on");
     }
-    let picture = image::load_from_memory(KNOWN[0].jpeg).unwrap().into_rgb8();
-    assert!(shared.photo(&picture).unwrap_err().message.contains("takes no photos"));
-    assert!(shared.text("three men").is_ok(), "the connection goes on");
 }
 
 #[test]
 fn many_households_each_get_the_vectors_of_their_own_texts_from_one_model() {
-    let Some(pack) = pack() else { return };
+    let Some(pack) = packs().into_iter().next() else {
+        return;
+    };
+    let id = id_of(&pack);
     let local = SearchHelper::stand_in(Path::new(PROGRAM), &[], pack.parent().unwrap())
-        .works("eg2")
+        .works(id)
         .unwrap();
     let texts: Vec<Vec<String>> = (0..5)
         .map(|h| (0..6).map(|i| format!("household {h} looks for picture {i}")).collect())
@@ -191,7 +200,7 @@ fn many_households_each_get_the_vectors_of_their_own_texts_from_one_model() {
         for (h, helper) in helpers.iter().enumerate() {
             let (texts, right) = (&texts[h], &right[h]);
             s.spawn(move || {
-                let engine = helper.works("eg2").unwrap();
+                let engine = helper.works(id).unwrap();
                 for _ in 0..2 {
                     for (text, right) in texts.iter().zip(right) {
                         assert_eq!(&engine.text(text).unwrap(), right, "{text}");
@@ -202,23 +211,28 @@ fn many_households_each_get_the_vectors_of_their_own_texts_from_one_model() {
     });
 
     // One removed while its connection is open: fotela is told that it is not paired any more.
-    let engines = [&helpers[0], &helpers[1]].map(|h| h.works("eg2").unwrap());
+    let engines = [&helpers[0], &helpers[1]].map(|h| h.works(id).unwrap());
     assert!(front.command(&["household", "remove", "h0"]).0);
     assert_eq!(engines[0].text("a dog").unwrap_err().trouble, Some(Trouble::NotPaired));
     assert!(engines[1].text("a dog").is_ok());
 }
 
-/// The model process of `front`: the program's one child.
+/// The model process of `front`, the program's one child, when it runs now.
+fn model_process_now(front: &Front) -> Option<String> {
+    let found = Command::new("pgrep")
+        .args(["-P", &front.child.id().to_string()])
+        .output()
+        .unwrap();
+    let found = String::from_utf8(found.stdout).unwrap();
+    found.lines().next().map(str::to_owned)
+}
+
+/// The same, waited for.
 fn model_process(front: &Front) -> String {
     let began = Instant::now();
     loop {
-        let found = Command::new("pgrep")
-            .args(["-P", &front.child.id().to_string()])
-            .output()
-            .unwrap();
-        let found = String::from_utf8(found.stdout).unwrap();
-        if let Some(pid) = found.lines().next() {
-            return pid.to_owned();
+        if let Some(pid) = model_process_now(front) {
+            return pid;
         }
         assert!(began.elapsed() < Duration::from_secs(20), "no model process");
         std::thread::sleep(Duration::from_millis(20));
@@ -228,22 +242,36 @@ fn model_process(front: &Front) -> String {
 #[test]
 fn a_marked_text_is_in_no_output_and_no_file() {
     const MARK: &str = "zebrafinch";
-    let front = match pack() {
-        Some(pack) => front_with(&pack),
+    let pack = packs().into_iter().next();
+    let id = pack.as_deref().map_or("eg2q8", id_of);
+    let front = match &pack {
+        Some(pack) => front_with(pack),
         // Refusals only.
         None => Front::with(tempfile::tempdir().unwrap()),
     };
     let helper = front.household("one");
     let mut said = String::new();
-    match helper.works("eg2") {
+    match helper.works(id) {
         Ok(engine) => {
             // One that succeeds, one while the model process is ended again and again, one refused.
             engine.text(&format!("{MARK} on a branch")).unwrap();
+            let signal = |what: &str, pid: &str| {
+                let _ = Command::new("kill").args([what, pid]).status();
+            };
+            // Held first, so that the text is waiting when its process ends, however fast it is.
+            let held = model_process(&front);
+            signal("-STOP", &held);
             let ended = std::thread::scope(|s| {
                 let asked = s.spawn(|| engine.text(&format!("{MARK} once more")));
-                for _ in 0..3 {
-                    let _ = Command::new("kill").args(["-9", &model_process(&front)]).status();
+                std::thread::sleep(Duration::from_millis(300));
+                signal("-9", &held);
+                for _ in 0..2 {
                     std::thread::sleep(Duration::from_millis(100));
+                    // None when it ended while it was started with nobody waiting: the next search
+                    // starts it.
+                    if let Some(pid) = model_process_now(&front) {
+                        signal("-9", &pid);
+                    }
                 }
                 asked.join().unwrap()
             });
@@ -326,7 +354,9 @@ fn an_answer_that_comes_late_is_not_given_to_the_next_search() {
 /// Its requests come over a pipe: once that closes, the process has nothing to wait for.
 #[test]
 fn a_front_ended_ends_its_model_process() {
-    let Some(pack) = pack() else { return };
+    let Some(pack) = packs().into_iter().next() else {
+        return;
+    };
     let mut front = front_with(&pack);
     let pid = model_process(&front);
     front.child.kill().unwrap();
@@ -338,7 +368,9 @@ fn a_front_ended_ends_its_model_process() {
         .status()
         .is_ok_and(|s| s.success())
     {
-        assert!(began.elapsed() < Duration::from_secs(20), "the model process still runs");
+        // It sees that the front is gone once the model is loaded: ten seconds in a debug build, and
+        // more beside other tests.
+        assert!(began.elapsed() < Duration::from_secs(90), "the model process still runs");
         std::thread::sleep(Duration::from_millis(50));
     }
 }
