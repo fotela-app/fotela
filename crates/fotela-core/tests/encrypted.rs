@@ -103,12 +103,24 @@ fn nothing_a_person_told_fotela_can_be_read_from_the_files() {
     assert_eq!(with_word(&sealed.data(), WORD.as_bytes()), Vec::<String>::new());
     drop(inst);
     assert_eq!(with_word(&sealed.data(), WORD.as_bytes()), Vec::<String>::new());
-    for shape in [&b"\xFF\xD8\xFF"[..], b"SQLite format 3", b"asset_id", b"family", b"tag.add"] {
+    // Each long enough that random bytes do not hold it: the three that begin a JPEG were there once in fifty runs.
+    for shape in [
+        &b"Exif\0\0"[..],
+        b"\0\x10JFIF\0",
+        b"SQLite format 3",
+        b"asset_id",
+        b"family",
+        b"tag.add",
+    ] {
+        assert!(!with_word(&plain.data(), shape).is_empty(), "{shape:?} is in no plain file");
         assert_eq!(with_word(&sealed.data(), shape), Vec::<String>::new());
     }
-    for (name, ..) in folder_snapshot(&sealed.data()) {
-        assert!(!name.contains("2019"), "the date a photo was taken is in {name}");
-    }
+    let dated = |sb: &Sandbox| {
+        let names = folder_snapshot(&sb.data()).into_iter().map(|(name, ..)| name);
+        names.filter(|name| name.contains("20190614")).collect::<Vec<_>>()
+    };
+    assert!(!dated(&plain).is_empty());
+    assert_eq!(dated(&sealed), Vec::<String>::new(), "the date a photo was taken");
 }
 
 #[test]
