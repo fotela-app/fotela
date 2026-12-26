@@ -228,9 +228,16 @@ fn an_external_library_leaves_no_word_of_its_folder_and_its_folder_stays_as_it_i
         ..Default::default()
     };
     let clip = fotela_media::testkit::CLIP_QUARTERS_SIDEWAYS;
-    let mut shown = 1;
+    let mut shown = 3;
     fs::write(folder.join(format!("{WORD}.jpg")), photo_jpeg(&spec, 320, 200)).unwrap();
     fs::write(folder.join(WORD).join("gone.jpg"), photo(7)).unwrap();
+    for name in ["lake", "hill"] {
+        let spec = JpegSpec {
+            payload: name.as_bytes(),
+            ..Default::default()
+        };
+        fs::write(folder.join(WORD).join(name).with_extension("jpg"), photo_jpeg(&spec, 64, 48)).unwrap();
+    }
     fs::write(folder.join(WORD).join("no-photo.txt"), WORD).unwrap();
     if decodes("image/heic", "FOTELA_TEST_HEIF") {
         fs::write(folder.join(format!("{WORD}.heic")), display_p3_heic()).unwrap();

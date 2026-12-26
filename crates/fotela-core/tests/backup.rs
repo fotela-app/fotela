@@ -259,9 +259,8 @@ fn a_sidecar_removed_outside_is_named_until_the_photo_is_back_or_it_is_accepted(
     let name = path
         .strip_prefix(w.sb.data().join("meta"))
         .unwrap()
-        .to_str()
-        .unwrap()
-        .to_owned();
+        .to_string_lossy()
+        .replace('\\', "/");
     let sidecar = fs::read(&path).unwrap();
     fs::remove_file(&path).unwrap();
 
