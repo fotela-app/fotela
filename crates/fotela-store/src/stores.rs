@@ -6,8 +6,8 @@ use crate::upload::Area;
 use crate::vectors::Tables;
 use crate::{
     BlobRead, BlobStat, BlobStore, Capabilities, Committed, DerivedStore, DocScope, Durability, ExternalStore, Fence,
-    JournalEntry, JournalInfo, Keys, MetaStore, Moved, NameHint, PlainStore, Result, SealedStore, SearchFolder, SegmentText,
-    SessionsFile, Staged, StoreError, UploadArea, UploadId,
+    JournalEntry, JournalInfo, Keys, Known, MetaStore, Moved, NameHint, PlainStore, Result, SealedStore, SearchFolder,
+    SegmentText, SessionsFile, Staged, StoreError, UploadArea, UploadId,
 };
 use crate::{FsChecks, ProbeOps, probe_dir};
 use fotela_protocol::{AssetId, ContentHash, LibraryDoc, LibraryId, Locator, SidecarKey};
@@ -296,16 +296,54 @@ impl Stores {
         self.own().find_original(lib, hash, purged, near)
     }
 
-    /// Moves an original of an encrypted data directory to its storage, see
-    /// [`SealedStore::move_original`]. Refused for an external library, whose files stay where
-    /// they are.
-    pub fn move_original(&self, lib: &LibraryId, loc: &Locator) -> Result<Moved> {
-        self.refuse_external(lib)?;
+    /// The encrypted store of a data directory whose originals go to a storage.
+    fn stored(&self) -> Option<&SealedStore> {
         match &self.mode {
-            Mode::Plain(_) => Err(StoreError::Unsupported(
-                "moving originals of a data directory that is not encrypted",
-            )),
-            Mode::Sealed(store) => store.move_original(lib, loc),
+            Mode::Sealed(store) if store.storage().is_some() => Some(store),
+            _ => None,
+        }
+    }
+
+    /// Whether the originals of `lib` go to a storage. Those of an external library never do.
+    pub fn has_storage(&self, lib: &LibraryId) -> bool {
+        self.stored().is_some() && !self.external.contains_key(lib)
+    }
+
+    fn storing(&self, lib: &LibraryId) -> Result<&SealedStore> {
+        self.refuse_external(lib)?;
+        self.stored()
+            .ok_or(StoreError::Unsupported("moving originals: there is no storage"))
+    }
+
+    /// See [`SealedStore::move_original`].
+    pub fn move_original(&self, lib: &LibraryId, loc: &Locator) -> Result<Moved> {
+        self.storing(lib)?.move_original(lib, loc)
+    }
+
+    /// See [`SealedStore::leaving`].
+    pub fn leaving(&self, lib: &LibraryId) -> Result<Vec<Locator>> {
+        self.storing(lib)?.leaving(lib)
+    }
+
+    /// See [`SealedStore::let_go`].
+    pub fn let_go(&self, lib: &LibraryId, loc: &Locator) -> Result<()> {
+        self.storing(lib)?.let_go(lib, loc)
+    }
+
+    /// What can be said of an original without waiting for the network.
+    pub fn known(&self, lib: &LibraryId, loc: &Locator) -> Result<Known> {
+        match self.has_storage(lib) {
+            true => self.storing(lib)?.known(lib, loc),
+            false => Ok(self.stat(lib, loc)?.map_or(Known::Lost, |stat| Known::Here(stat.len))),
+        }
+    }
+
+    /// Remembers that an original was found missing, or with other bytes than it should have. On a
+    /// disk that is seen again at once, and nothing is remembered.
+    pub fn doubt(&self, lib: &LibraryId, loc: &Locator) -> Result<()> {
+        match self.has_storage(lib) {
+            true => self.storing(lib)?.doubt(lib, loc),
+            false => Ok(()),
         }
     }
 

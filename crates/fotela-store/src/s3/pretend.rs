@@ -29,6 +29,8 @@ pub struct Trouble {
     pub away: bool,
     /// Requests are read and never answered.
     pub silent: bool,
+    /// A write is done, and answered only after this long.
+    pub slow_answers: Option<Duration>,
     /// It has room for so many bytes. A body that does not fit breaks the connection part way.
     pub room: Option<u64>,
     /// A file is sent only up to this many bytes, and then the connection is closed.
@@ -351,6 +353,12 @@ fn serve(stream: TcpStream, state: &Mutex<State>, stop: &AtomicBool) -> io::Resu
                 *lost -= 1;
                 return Ok(());
             }
+        }
+        if let Some(slow) = trouble
+            .slow_answers
+            .filter(|_| asked.method != "GET" && asked.method != "HEAD")
+        {
+            std::thread::sleep(slow);
         }
         let bodyless = asked.method == "HEAD" || answer.status == 204;
         let mut head = format!("HTTP/1.1 {} As told\r\n", answer.status);

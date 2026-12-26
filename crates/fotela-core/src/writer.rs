@@ -87,6 +87,7 @@ impl Writer {
             .name("fotela-writer".into())
             .spawn(move || {
                 let _guard = PanicGuard(thread_shared.clone());
+                fotela_store::s3::forbid_on_this_thread();
                 serve(instance, rx, &thread_shared);
             })
             .expect("start the writer thread");

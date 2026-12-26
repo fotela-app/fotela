@@ -3,13 +3,12 @@
 
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
-use std::sync::Arc;
 use std::time::Duration;
 
 use fotela_protocol::Locator;
 use fotela_store::s3::pretend::{Pretend, Trouble};
 use fotela_store::s3::{Access, Client, Patience};
-use fotela_store::{BlobStore, Durability, Fence, Moved, SealedStore, StoreError, Stores};
+use fotela_store::{BlobStore, Durability, Fence, Known, Moved, SealedStore, Storage, StoreError, Stores};
 
 use crate::sealed::{Disk, put, read};
 
@@ -23,7 +22,7 @@ const PATIENCE: Patience = Patience {
 fn open(disk: &Disk, access: Access) -> Stores {
     let client = Client::new(access, PATIENCE).unwrap();
     SealedStore::open(disk.root(), disk.root(), Durability::Flush, Fence::new(), disk.keys.clone())
-        .and_then(|store| store.with_storage(Some(Arc::new(client))))
+        .and_then(|store| store.with_storage(Some(Storage::new(client))))
         .and_then(Stores::sealed)
         .unwrap()
 }
@@ -199,7 +198,6 @@ fn a_storage_that_does_not_answer_is_neither_a_missing_original_nor_a_damaged_on
         assert!(unreachable(
             stores.list(&disk.lib).unwrap().collect::<fotela_store::Result<Vec<_>>>()
         ));
-        assert!(unreachable(stores.delete(&disk.lib, &loc)));
     }
 }
 
@@ -215,9 +213,144 @@ fn a_missing_original_and_a_damaged_one_are_told_as_on_a_disk() {
     assert!(stores.open(&disk.lib, &loc).map(|_| ()).unwrap_err().is_damage());
 
     storage.trouble(Trouble::default());
-    stores.delete(&disk.lib, &loc).unwrap();
-    assert_eq!(storage.names(), Vec::<String>::new());
+    storage.set_file(&there(&disk, &loc), None);
     assert_eq!(stores.stat(&disk.lib, &loc).unwrap(), None);
     let gone = stores.open(&disk.lib, &loc).map(|_| ()).unwrap_err();
     assert!(matches!(gone, StoreError::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound));
+}
+
+fn restore(stores: &Stores, disk: &Disk, loc: &Locator, bytes: &[u8]) {
+    let staged = stores.stage(&disk.lib, &mut &bytes[..]).unwrap();
+    stores.restore(&disk.lib, staged, loc).unwrap();
+    stores.sync_dirs(&disk.lib).unwrap();
+}
+
+#[test]
+fn a_deleted_original_is_gone_at_once_and_leaves_the_storage_later_also_after_a_restart() {
+    let (storage, disk, stores) = begin();
+    let moved = put(&stores, &disk.lib, b"moved", 0).locator;
+    stores.move_original(&disk.lib, &moved).unwrap();
+    let here = put(&stores, &disk.lib, b"still here", 0).locator;
+    storage.trouble(Trouble {
+        away: true,
+        ..Default::default()
+    });
+    storage.asked();
+    for loc in [&moved, &here] {
+        stores.delete(&disk.lib, loc).unwrap();
+    }
+    stores.sync_dirs(&disk.lib).unwrap();
+    assert_eq!(storage.asked(), Vec::<String>::new());
+    assert!(storage.file(&there(&disk, &moved)).is_some());
+
+    let again = open(&disk, storage.access("photos"));
+    let noted = again.leaving(&disk.lib).unwrap();
+    assert_eq!(noted.len(), 2);
+    for loc in &noted {
+        assert_eq!(again.stat(&disk.lib, loc).unwrap(), None);
+        assert!(again.open(&disk.lib, loc).is_err());
+        assert!(unreachable(again.let_go(&disk.lib, loc)));
+    }
+    assert_eq!(again.leaving(&disk.lib).unwrap(), noted, "the notes stay until it is done");
+
+    storage.trouble(Trouble::default());
+    assert_eq!(again.list(&disk.lib).unwrap().count(), 0);
+    for loc in &noted {
+        again.let_go(&disk.lib, loc).unwrap();
+    }
+    assert_eq!(again.leaving(&disk.lib).unwrap(), []);
+    assert_eq!(storage.names(), Vec::<String>::new());
+}
+
+/// Runs `meanwhile` after the storage has the original, before its answer arrives.
+fn while_it_moves(storage: &Pretend, stores: &Stores, disk: &Disk, loc: &Locator, meanwhile: impl FnOnce()) -> Moved {
+    storage.trouble(Trouble {
+        slow_answers: Some(Duration::from_millis(400)),
+        ..Default::default()
+    });
+    let moved = std::thread::scope(|threads| {
+        let moving = threads.spawn(|| stores.move_original(&disk.lib, loc).unwrap());
+        while storage.file(&there(disk, loc)).is_none() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        meanwhile();
+        moving.join().unwrap()
+    });
+    storage.trouble(Trouble::default());
+    moved
+}
+
+#[test]
+fn an_original_purged_while_it_is_sent_leaves_the_storage_too() {
+    let (storage, disk, stores) = begin();
+    let loc = put(&stores, &disk.lib, b"a photo", 0).locator;
+    let moved = while_it_moves(&storage, &stores, &disk, &loc, || {
+        stores.delete(&disk.lib, &loc).unwrap();
+    });
+    assert_eq!(moved, Moved::Overtaken);
+    assert_eq!(stores.leaving(&disk.lib).unwrap(), std::slice::from_ref(&loc));
+    stores.let_go(&disk.lib, &loc).unwrap();
+    assert_eq!(storage.names(), Vec::<String>::new());
+}
+
+#[test]
+fn an_original_put_back_while_a_damaged_one_is_sent_is_the_one_that_stays() {
+    let (storage, disk, stores) = begin();
+    let bytes = photo(3 << 20);
+    let loc = put(&stores, &disk.lib, &bytes, 0).locator;
+    let mut damaged = fs::read(disk.original(&loc)).unwrap();
+    damaged[1_500_000] ^= 1;
+    fs::write(disk.original(&loc), &damaged).unwrap();
+
+    let moved = while_it_moves(&storage, &stores, &disk, &loc, || restore(&stores, &disk, &loc, &bytes));
+    assert_eq!(moved, Moved::Overtaken);
+    assert!(read(&stores, &disk.lib, &loc).unwrap() == bytes);
+    assert_eq!(stores.move_original(&disk.lib, &loc).unwrap(), Moved::Done);
+    assert!(!disk.original(&loc).exists());
+    assert!(read(&stores, &disk.lib, &loc).unwrap() == bytes);
+}
+
+#[test]
+fn an_original_damaged_in_the_middle_is_doubted_once_it_was_read_and_can_be_put_back() {
+    let (storage, disk, stores) = begin();
+    let bytes = photo(3 << 20);
+    let loc = put(&stores, &disk.lib, &bytes, 0).locator;
+    stores.move_original(&disk.lib, &loc).unwrap();
+    assert_eq!(stores.known(&disk.lib, &loc).unwrap(), Known::There);
+    let mut damaged = storage.file(&there(&disk, &loc)).unwrap();
+    damaged[1_500_000] ^= 1;
+    storage.set_file(&there(&disk, &loc), Some(&damaged));
+
+    assert!(read(&stores, &disk.lib, &loc).is_err());
+    storage.asked();
+    assert_eq!(stores.known(&disk.lib, &loc).unwrap(), Known::Lost);
+    let beside = stores.beside(disk.root(), disk.root(), Durability::Skip).unwrap();
+    assert_eq!(beside.known(&disk.lib, &loc).unwrap(), Known::Lost, "every store knows");
+    restore(&stores, &disk, &loc, &bytes);
+    assert_eq!(stores.known(&disk.lib, &loc).unwrap(), Known::Here(bytes.len() as u64));
+    assert_eq!(storage.asked(), Vec::<String>::new());
+
+    assert_eq!(stores.move_original(&disk.lib, &loc).unwrap(), Moved::Done);
+    assert!(read(&stores, &disk.lib, &loc).unwrap() == bytes);
+    assert_eq!(stores.known(&disk.lib, &loc).unwrap(), Known::There);
+    assert_eq!(stores.leaving(&disk.lib).unwrap(), []);
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn a_thread_that_may_not_wait_for_a_storage_panics_when_it_asks() {
+    let (storage, disk, stores) = begin();
+    let loc = put(&stores, &disk.lib, b"a photo", 0).locator;
+    stores.move_original(&disk.lib, &loc).unwrap();
+    storage.asked();
+    let asked = std::thread::scope(|threads| {
+        let asking = threads.spawn(|| {
+            fotela_store::s3::forbid_on_this_thread();
+            stores.known(&disk.lib, &loc).unwrap();
+            stores.stat(&disk.lib, &loc)
+        });
+        asking.join().is_ok()
+    });
+    assert!(!asked);
+    assert_eq!(storage.asked(), Vec::<String>::new());
 }

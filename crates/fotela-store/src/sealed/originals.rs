@@ -1,31 +1,70 @@
 //! Where the originals of one library lie: in a folder of the data directory, and where a storage
 //! is set up, there once they were moved. A move changes no locator: whoever reads looks in the
 //! folder first and in the storage second.
+//!
+//! Only [`Originals::move_out`] and [`Originals::carry_out`] change the storage, and one thread
+//! calls them. Everybody else leaves a note: an empty file with the original's name in `.leaving/`,
+//! which says that the file of this name in the storage has to go.
 
-use std::collections::BTreeSet;
-use std::fs::File;
+use std::collections::{BTreeSet, HashSet};
+use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use fotela_seal::{ContainerReader, Kind, Scope};
 
-use super::folder::Folder;
-use crate::fsutil::io_err;
+use super::folder::{Folder, names};
+use crate::fsutil::{io_err, remove_optional, sync_dir};
 use crate::s3::{Client, Fault, Put, RemoteFile, fault_in};
-use crate::{BlobRead, Result, StoreError};
+use crate::{BlobRead, Result, StoreError, is_damage};
+
+/// The notes of what is to be deleted in the storage.
+const LEAVING: &str = ".leaving";
+
+/// A storage for originals, shared by every store of one data directory.
+pub struct Storage {
+    client: Arc<Client>,
+    /// Held while a local file and its note change together. Never while the network is waited for.
+    changing: Mutex<()>,
+    /// `<library>/<name>` of the originals that were found missing or damaged there since the start.
+    doubtful: Mutex<HashSet<String>>,
+}
+
+impl Storage {
+    /// Below `client`'s folder. Connects to nothing yet.
+    pub fn new(client: Client) -> Arc<Self> {
+        Arc::new(Self {
+            client: Arc::new(client),
+            changing: Mutex::default(),
+            doubtful: Mutex::default(),
+        })
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct Originals {
     /// All of them, or with a storage those that were not moved yet.
     pub local: Folder,
-    storage: Option<Storage>,
+    there: Option<There>,
 }
 
 /// The library's own folder in the storage.
 #[derive(Clone)]
-struct Storage {
-    client: Arc<Client>,
+struct There {
+    storage: Arc<Storage>,
     library: String,
+}
+
+/// What can be said of an original without asking its storage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Known {
+    /// It lies in the data directory with this length of content.
+    Here(u64),
+    /// It is in its storage, as far as anybody has seen since the start.
+    There,
+    /// It is in neither place, or was found missing or damaged.
+    Lost,
 }
 
 /// What became of an original that was to be moved to the storage.
@@ -37,6 +76,9 @@ pub enum Moved {
     NothingHere,
     /// Another file has its name there, or a damaged one. The one here stays.
     Differs,
+    /// It was purged or put back meanwhile, and its note says what comes next. The one here was
+    /// not touched.
+    Overtaken,
 }
 
 /// A sealed original, wherever it lies.
@@ -63,8 +105,33 @@ impl Seek for SealedFile {
     }
 }
 
+/// An original that is being read. Damage that shows on the way is remembered.
+pub(super) struct Opened {
+    reader: ContainerReader<SealedFile>,
+    /// Where it is remembered, for one that lies in the storage.
+    there: Option<(There, String)>,
+}
+
+impl Read for Opened {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.reader.read(buf).inspect_err(|e| {
+            if let Some((there, id)) = &self.there
+                && is_damage(e)
+            {
+                there.doubt(id);
+            }
+        })
+    }
+}
+
+impl Seek for Opened {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.reader.seek(to)
+    }
+}
+
 /// The file of an encrypted original is never lent: its bytes are not the original's.
-impl BlobRead for ContainerReader<SealedFile> {}
+impl BlobRead for Opened {}
 
 fn unreachable(fault: Fault) -> StoreError {
     StoreError::Unreachable(fault.to_string())
@@ -74,69 +141,183 @@ fn is_missing(e: &StoreError) -> bool {
     matches!(e, StoreError::Io { source, .. } if source.kind() == ErrorKind::NotFound)
 }
 
-impl Storage {
+impl There {
     fn name(&self, id: &str) -> String {
         format!("{}/{}/{id}", self.library, &id[..2])
+    }
+
+    fn client(&self) -> &Arc<Client> {
+        &self.storage.client
+    }
+
+    fn mark(&self, id: &str) -> String {
+        format!("{}/{id}", self.library)
+    }
+
+    fn doubt(&self, id: &str) {
+        self.storage.doubtful.lock().unwrap().insert(self.mark(id));
+    }
+
+    fn trust(&self, id: &str) {
+        self.storage.doubtful.lock().unwrap().remove(&self.mark(id));
     }
 }
 
 impl Originals {
-    pub fn new(local: Folder, library: &str, client: Option<Arc<Client>>) -> Self {
-        let storage = client.map(|client| Storage {
-            client,
+    pub fn new(local: Folder, library: &str, storage: Option<Arc<Storage>>) -> Self {
+        let there = storage.map(|storage| There {
+            storage,
             library: library.to_owned(),
         });
-        Self { local, storage }
+        Self { local, there }
+    }
+
+    fn leaving(&self) -> PathBuf {
+        self.local.root().join(LEAVING)
+    }
+
+    /// Leaves the note that the file `id` in the storage has to go.
+    fn note(&self, id: &str) -> Result<()> {
+        let dir = self.leaving();
+        fs::create_dir_all(&dir).map_err(io_err(&dir))?;
+        let path = dir.join(id);
+        File::create(&path).map_err(io_err(&path))?;
+        self.local.changed(&dir);
+        Ok(())
+    }
+
+    fn is_noted(&self, id: &str) -> Result<bool> {
+        let path = self.leaving().join(id);
+        path.try_exists().map_err(io_err(&path))
+    }
+
+    /// Every note there is.
+    pub fn notes(&self) -> Result<Vec<String>> {
+        let notes = names(&self.leaving(), |t| t.is_file())?;
+        Ok(notes.into_iter().filter(|id| self.local.path(id).is_ok()).collect())
+    }
+
+    /// The storage's folder, when the original `id` can only be there.
+    fn only_there(&self, id: &str) -> Result<Option<&There>> {
+        match &self.there {
+            Some(there) if self.local.len(id)?.is_none() && !self.is_noted(id)? => Ok(Some(there)),
+            _ => Ok(None),
+        }
     }
 
     /// Opens the original `id`: its first and its last piece are looked at.
-    pub fn open(&self, scope: &Scope, id: &str) -> Result<ContainerReader<SealedFile>> {
+    pub fn open(&self, scope: &Scope, id: &str) -> Result<Opened> {
         let path = self.local.path(id)?;
-        let open = |file| {
-            ContainerReader::open(scope, Kind::Original, id, file).map_err(|e| match fault_in(&e) {
-                Some(fault) => StoreError::Unreachable(fault.to_string()),
-                None => io_err(&path)(e),
-            })
+        let here = match self.local.open(id) {
+            Ok(file) => {
+                let reader = ContainerReader::open(scope, Kind::Original, id, SealedFile::Here(file));
+                return Ok(Opened {
+                    reader: reader.map_err(io_err(&path))?,
+                    there: None,
+                });
+            }
+            Err(e) if is_missing(&e) => e,
+            Err(e) => return Err(e),
         };
-        let here = match (self.local.open(id), &self.storage) {
-            (Err(e), Some(_)) if is_missing(&e) => e,
-            (file, _) => return open(SealedFile::Here(file?)),
+        let Some(there) = self.only_there(id)? else {
+            return Err(here);
         };
-        let storage = self.storage.as_ref().expect("matched above");
-        match RemoteFile::open(storage.client.clone(), storage.name(id)) {
-            Ok(file) => open(SealedFile::There(Box::new(file))),
-            Err(Fault::Missing) => Err(here),
-            Err(fault) => Err(unreachable(fault)),
+        let file = match RemoteFile::open(there.client().clone(), there.name(id)) {
+            Ok(file) => SealedFile::There(Box::new(file)),
+            Err(Fault::Missing) => {
+                there.doubt(id);
+                return Err(here);
+            }
+            Err(fault) => return Err(unreachable(fault)),
+        };
+        match ContainerReader::open(scope, Kind::Original, id, file) {
+            Ok(reader) => Ok(Opened {
+                reader,
+                there: Some((there.clone(), id.to_owned())),
+            }),
+            Err(e) => match fault_in(&e) {
+                Some(fault) => Err(StoreError::Unreachable(fault.to_string())),
+                None => {
+                    there.doubt(id);
+                    Err(io_err(&path)(e))
+                }
+            },
         }
     }
 
     /// How long the file is, sealed as it lies there.
     pub fn len(&self, id: &str) -> Result<Option<u64>> {
-        match (self.local.len(id)?, &self.storage) {
-            (None, Some(storage)) => storage.client.len(&storage.name(id)).map_err(unreachable),
-            (len, _) => Ok(len),
+        let Some(there) = self.only_there(id)? else {
+            return self.local.len(id);
+        };
+        let len = there.client().len(&there.name(id)).map_err(unreachable)?;
+        if len.is_none() {
+            there.doubt(id);
+        }
+        Ok(len)
+    }
+
+    /// Whether the original is in the storage, without asking it; none when it is not there alone.
+    pub fn known_there(&self, id: &str) -> Result<Option<Known>> {
+        Ok(self.only_there(id)?.map(
+            |there| match there.storage.doubtful.lock().unwrap().contains(&there.mark(id)) {
+                true => Known::Lost,
+                false => Known::There,
+            },
+        ))
+    }
+
+    /// Remembers that something is wrong with the original `id` in the storage.
+    pub fn doubt(&self, id: &str) {
+        if let Some(there) = &self.there {
+            there.doubt(id);
         }
     }
 
-    /// From both places. Afterwards it is in neither.
+    /// Removes the original here, and leaves the note for one in the storage. Afterwards nobody
+    /// finds it. Lasting once [`Folder::sync`] was called.
     pub fn delete(&self, id: &str) -> Result<()> {
+        let Some(there) = &self.there else {
+            return self.local.delete(id).map(|_| ());
+        };
+        self.local.path(id)?;
+        let _changing = there.storage.changing.lock().unwrap();
+        self.note(id)?;
         self.local.delete(id)?;
-        match &self.storage {
-            None => Ok(()),
-            Some(storage) => storage.client.delete(&storage.name(id)).map_err(unreachable),
+        Ok(())
+    }
+
+    /// Puts `file`, whose content is flushed, in the place of the original `id`, which is missing
+    /// or damaged.
+    pub fn replace(&self, id: &str, file: &std::path::Path, flush: bool) -> Result<()> {
+        let Some(there) = &self.there else {
+            return self.local.put(id, file);
+        };
+        self.local.path(id)?;
+        let _changing = there.storage.changing.lock().unwrap();
+        self.note(id)?;
+        // The note first: without it a damaged file there would pass for this one.
+        if flush {
+            sync_dir(&self.leaving())?;
+            sync_dir(self.local.root())?;
         }
+        self.local.put(id, file)?;
+        there.trust(id);
+        Ok(())
     }
 
     /// Every name, each once. Some storages list late: one that was just moved may be missing.
     pub fn list(&self) -> Result<Box<dyn Iterator<Item = Result<String>> + 'static>> {
-        let Some(storage) = &self.storage else {
+        let Some(there) = &self.there else {
             return Ok(Box::new(self.local.list()?));
         };
         // Before the storage is asked, so that none is missed that moves meanwhile.
         let here = self.local.list()?.collect::<Result<BTreeSet<String>>>()?;
-        let (known, local) = (here.clone(), self.local.clone());
-        let prefix = format!("{}/", storage.library);
-        let there = storage.client.list(Some(&storage.library)).filter_map(move |entry| {
+        let mut known = here.clone();
+        known.extend(self.notes()?);
+        let (local, prefix) = (self.local.clone(), format!("{}/", there.library));
+        let listed = there.client().list(Some(&there.library));
+        let listed = listed.filter_map(move |entry| {
             let entry = match entry {
                 Ok((name, _)) => name,
                 Err(fault) => return Some(Err(unreachable(fault))),
@@ -145,25 +326,45 @@ impl Originals {
             let is_one = local.path(id).is_ok() && id.starts_with(shard) && !known.contains(id);
             is_one.then(|| Ok(id.to_owned()))
         });
-        Ok(Box::new(here.into_iter().map(Ok).chain(there)))
+        Ok(Box::new(here.into_iter().map(Ok).chain(listed)))
+    }
+
+    /// Deletes the file `id` in the storage and then removes the note that asks for it. Waits for
+    /// the network.
+    pub fn carry_out(&self, id: &str) -> Result<()> {
+        let there = self.storage_or_none()?;
+        there.client().delete(&there.name(id)).map_err(unreachable)?;
+        let _changing = there.storage.changing.lock().unwrap();
+        let path = self.leaving().join(id);
+        if remove_optional(&path)? {
+            self.local.changed(&self.leaving());
+        }
+        Ok(())
+    }
+
+    fn storage_or_none(&self) -> Result<&There> {
+        (self.there.as_ref()).ok_or(StoreError::Unsupported("moving originals: there is no storage"))
     }
 
     /// Sends the original `id` to the storage and removes it here once it is known to be there.
-    /// Done again after any failure it comes to the same end.
+    /// Done again after any failure it comes to the same end. Waits for the network.
     pub fn move_out(&self, scope: &Scope, id: &str) -> Result<Moved> {
-        let storage = (self.storage.as_ref()).ok_or(StoreError::Unsupported("moving originals: there is no storage"))?;
+        let there = self.storage_or_none()?;
+        if self.is_noted(id)? {
+            self.carry_out(id)?;
+        }
         let mut file = match self.local.open(id) {
             Err(e) if is_missing(&e) => return Ok(Moved::NothingHere),
             file => file?,
         };
-        let is_there = match storage.client.put_new(&storage.name(id), &mut file) {
+        let is_there = match there.client().put_new(&there.name(id), &mut file) {
             Ok(Put::Made) => true,
-            Ok(Put::AlreadyThere) => match self.holds(storage, scope, id)? {
+            Ok(Put::AlreadyThere) => match self.holds(there, scope, id)? {
                 Some(right) => right,
                 None => return Err(StoreError::Unreachable("it has a file and does not have it".into())),
             },
             // The answer may be all that was lost.
-            Err(fault @ Fault::Unreachable(_)) => match self.holds(storage, scope, id) {
+            Err(fault @ Fault::Unreachable(_)) => match self.holds(there, scope, id) {
                 Ok(Some(right)) => right,
                 Ok(None) | Err(StoreError::Unreachable(_)) => return Err(unreachable(fault)),
                 Err(e) => return Err(e),
@@ -171,25 +372,34 @@ impl Originals {
             Err(Fault::Local(e)) => return Err(io_err(&self.local.path(id)?)(e)),
             Err(fault) => return Err(unreachable(fault)),
         };
+        // On Windows a file that is open is not removed.
+        drop(file);
+        let _changing = there.storage.changing.lock().unwrap();
+        // What was sent may be no longer what is here.
+        if self.is_noted(id)? {
+            return Ok(Moved::Overtaken);
+        }
         if !is_there {
             return Ok(Moved::Differs);
         }
         self.local.delete(id)?;
+        there.trust(id);
         Ok(Moved::Done)
     }
 
-    /// Whether the file in the storage is this original, by its length and its first and last piece;
-    /// none when there is no file.
-    fn holds(&self, storage: &Storage, scope: &Scope, id: &str) -> Result<Option<bool>> {
-        let there = match RemoteFile::open(storage.client.clone(), storage.name(id)) {
+    /// Whether the file in the storage is this original, by its length and its first and last
+    /// piece; none when there is no file. Damage between them is not seen, which is why an original
+    /// that is put back leaves a note.
+    fn holds(&self, there: &There, scope: &Scope, id: &str) -> Result<Option<bool>> {
+        let file = match RemoteFile::open(there.client().clone(), there.name(id)) {
             Ok(file) => file,
             Err(Fault::Missing) => return Ok(None),
             Err(fault) => return Err(unreachable(fault)),
         };
-        if Some(there.len()) != self.local.len(id)? {
+        if Some(file.len()) != self.local.len(id)? {
             return Ok(Some(false));
         }
-        let first = ContainerReader::open(scope, Kind::Original, id, there).and_then(|mut r| r.read(&mut [0]));
+        let first = ContainerReader::open(scope, Kind::Original, id, file).and_then(|mut r| r.read(&mut [0]));
         match first {
             Ok(_) => Ok(Some(true)),
             Err(e) => match fault_in(&e) {

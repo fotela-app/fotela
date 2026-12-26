@@ -9,8 +9,8 @@ use fotela_index::{self as index, Index, IndexFile};
 use fotela_protocol::{FORMAT_VERSION, InstanceDoc, InstanceId, LibraryDoc, LibraryId, Locator, Mode, Slug};
 use fotela_store::lock_state::{cache_epoch_path, data_epoch_path, lease_epoch_path, read_epoch, record_epoch};
 use fotela_store::{
-    BlobStore, DocScope, Durability, Fence, FsFamily, FsKind, Keys, MetaStore, Passphrase, RealOps, RecoveryCode, SealedStore,
-    Stores, Typed, fs_kind,
+    BlobStore, DocScope, Durability, Fence, FsFamily, FsKind, Keys, Known, MetaStore, Passphrase, RealOps, RecoveryCode,
+    SealedStore, Stores, Typed, fs_kind,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -722,12 +722,17 @@ impl Instance {
         }
     }
 
-    /// Whether an original is there with content of `size` bytes.
+    /// Whether an original is there with content of `size` bytes, as far as can be said at once:
+    /// one in a storage is, unless somebody found that it is not.
     pub(crate) fn has_length(&self, lib: &LibraryId, locator: &Locator, size: u64) -> Result<bool> {
-        match self.blobs().stat(lib, locator) {
+        match self.stores().known(lib, locator) {
             // Of a length no encrypted file has.
             Err(e) if e.is_damage() => Ok(false),
-            stat => Ok(stat?.is_some_and(|stat| stat.len == size)),
+            known => Ok(match known? {
+                Known::Here(len) => len == size,
+                Known::There => true,
+                Known::Lost => false,
+            }),
         }
     }
 

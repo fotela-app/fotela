@@ -22,7 +22,6 @@ use crate::fsutil::{
     sync_dir, unique_name, valid_kind,
 };
 use crate::plain::{EXTERNAL_LOCATOR_PREFIX, LIBRARY_DOC, STAGING};
-use crate::s3::Client;
 use crate::stores::Own;
 use crate::upload::Area;
 use crate::waiting::stage_in;
@@ -32,8 +31,8 @@ use crate::{
 };
 use folder::Folder;
 pub use keys::{KEYRING, Keys};
-pub use originals::Moved;
-use originals::{Originals, SealedFile};
+pub use originals::{Known, Moved, Storage};
+use originals::{Opened, Originals};
 
 const LOCATOR_PREFIX: &str = "e:";
 
@@ -44,7 +43,7 @@ pub struct SealedStore {
     fence: Fence,
     keys: Keys,
     /// Where originals are moved to, when that is set up.
-    storage: Option<Arc<Client>>,
+    storage: Option<Arc<Storage>>,
     libs: RwLock<HashMap<LibraryId, Library>>,
     journal: Mutex<HashMap<LibraryId, journal::Tail>>,
     vector_tables: crate::vectors::Tables,
@@ -154,15 +153,15 @@ impl SealedStore {
         Ok(store)
     }
 
-    /// Has the originals in this storage too, below `client`'s folder.
-    pub fn with_storage(mut self, client: Option<Arc<Client>>) -> Result<Self> {
-        self.storage = client;
+    /// Has the originals in this storage too.
+    pub fn with_storage(mut self, storage: Option<Arc<Storage>>) -> Result<Self> {
+        self.storage = storage;
         let known: Vec<_> = self.libs.read().unwrap().keys().cloned().collect();
         known.iter().try_for_each(|id| self.know(id))?;
         Ok(self)
     }
 
-    pub(crate) fn storage(&self) -> Option<Arc<Client>> {
+    pub(crate) fn storage(&self) -> Option<Arc<Storage>> {
         self.storage.clone()
     }
 
@@ -171,6 +170,35 @@ impl SealedStore {
         self.fence.check()?;
         let library = self.library(lib)?;
         library.originals.move_out(&library.scope, blob_id(loc)?)
+    }
+
+    /// The originals whose files in the storage have to go: they were purged, or put back.
+    pub fn leaving(&self, lib: &LibraryId) -> Result<Vec<Locator>> {
+        let notes = self.library(lib)?.originals.notes()?;
+        Ok(notes
+            .into_iter()
+            .map(|id| Locator::from_raw(format!("{LOCATOR_PREFIX}{id}")))
+            .collect())
+    }
+
+    /// Deletes in the storage what [`leaving`](Self::leaving) named. Waits for the network.
+    pub fn let_go(&self, lib: &LibraryId, loc: &Locator) -> Result<()> {
+        self.fence.check()?;
+        self.library(lib)?.originals.carry_out(blob_id(loc)?)
+    }
+
+    /// What can be said of an original at once.
+    pub fn known(&self, lib: &LibraryId, loc: &Locator) -> Result<Known> {
+        if let Some(known) = self.library(lib)?.originals.known_there(blob_id(loc)?)? {
+            return Ok(known);
+        }
+        Ok(self.stat(lib, loc)?.map_or(Known::Lost, |stat| Known::Here(stat.len)))
+    }
+
+    /// Remembers that an original in the storage is not what it should be.
+    pub fn doubt(&self, lib: &LibraryId, loc: &Locator) -> Result<()> {
+        self.library(lib)?.originals.doubt(blob_id(loc)?);
+        Ok(())
     }
 
     fn know(&self, id: &LibraryId) -> Result<()> {
@@ -243,7 +271,7 @@ impl SealedStore {
         Ok(made)
     }
 
-    fn open_original(&self, library: &Library, id: &str) -> Result<ContainerReader<SealedFile>> {
+    fn open_original(&self, library: &Library, id: &str) -> Result<Opened> {
         library.originals.open(&library.scope, id)
     }
 
@@ -409,7 +437,8 @@ impl BlobStore for SealedStore {
         let locator = Locator::from_raw(format!("{LOCATOR_PREFIX}{id}"));
         let already_present = self.holds(&library, &id)?;
         if !already_present {
-            self.replace(&library, &staged, &id)?;
+            let sealed = self.seal_original(&library, &staged, &id)?;
+            library.originals.local.put(&id, &sealed.0)?;
         }
         Ok(Committed {
             locator,
@@ -419,7 +448,9 @@ impl BlobStore for SealedStore {
 
     fn restore(&self, lib: &LibraryId, staged: Staged, loc: &Locator) -> Result<()> {
         self.fence.check()?;
-        self.replace(&self.library(lib)?, &staged, blob_id(loc)?)
+        let (library, id) = (self.library(lib)?, blob_id(loc)?);
+        let sealed = self.seal_original(&library, &staged, id)?;
+        library.originals.replace(id, &sealed.0, self.flush)
     }
 
     fn discard(&self, staged: Staged) -> Result<()> {
@@ -467,14 +498,6 @@ impl BlobStore for SealedStore {
             writable: true,
             deletable: true,
         }
-    }
-}
-
-impl SealedStore {
-    /// Puts the staged content at `id`, where nothing is or a damaged file, in one step.
-    fn replace(&self, library: &Library, staged: &Staged, id: &str) -> Result<()> {
-        let sealed = self.seal_original(library, staged, id)?;
-        library.originals.local.put(id, &sealed.0)
     }
 }
 

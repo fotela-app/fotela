@@ -14,6 +14,7 @@ mod sign;
 mod tests;
 mod xml;
 
+use std::cell::Cell;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -39,6 +40,16 @@ const PART_TRIES: u32 = 3;
 const ASK_FIRST: u64 = 1 << 20;
 /// More of an answer that is no file is not read. A page of a listing has 1,000 names.
 const MAX_ANSWER: u64 = 8 << 20;
+
+thread_local! {
+    static NEVER_HERE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// From now on this thread may not wait for a storage: a request fails, and in a debug build it
+/// panics. For the thread that everybody's changes go through.
+pub fn forbid_on_this_thread() {
+    NEVER_HERE.set(true);
+}
 
 /// Where the files go and the key that opens it.
 #[derive(Clone)]
@@ -306,6 +317,10 @@ impl Client {
         more: &[(&'static str, String)],
         mut body: Sent,
     ) -> Result<Response<Body>> {
+        if NEVER_HERE.get() {
+            debug_assert!(false, "{method} {name:?} on a thread that may not wait for a storage");
+            return Err(Fault::Unreachable("it is not asked here".into()));
+        }
         let path = sign::encode(&self.path(name)?, true);
         let query = sign::query(query);
         let text_digest;

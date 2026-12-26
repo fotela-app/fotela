@@ -31,7 +31,7 @@ pub use fotela_seal::{Passphrase, RecoveryCode, SealError, Typed, WeakPassphrase
 pub use fskind::{FsFamily, FsKind, fs_kind};
 pub use plain::{Durability, PlainStore};
 pub use probe::{FsChecks, PROBE_PREFIX, ProbeCheck, ProbeOps, RealOps, probe_dir};
-pub use sealed::{KEYRING, Keys, Moved, SealedStore};
+pub use sealed::{KEYRING, Keys, Known, Moved, SealedStore, Storage};
 pub use search_folder::SearchFolder;
 pub use session_file::SessionsFile;
 pub use stores::Stores;
@@ -79,10 +79,13 @@ impl StoreError {
     /// A sealed file is there and does not open. In a plaintext library the same damage shows only
     /// when the bytes are parsed, so whoever goes on past a file that does not parse asks this too.
     pub fn is_damage(&self) -> bool {
-        let StoreError::Io { source, .. } = self else { return false };
-        let seal = source.get_ref().and_then(|e| e.downcast_ref::<SealError>());
-        seal.is_some_and(|e| !matches!(e, SealError::Random | SealError::WrongPassphrase))
+        matches!(self, StoreError::Io { source, .. } if is_damage(source))
     }
+}
+
+fn is_damage(e: &std::io::Error) -> bool {
+    let seal = e.get_ref().and_then(|e| e.downcast_ref::<SealError>());
+    seal.is_some_and(|e| !matches!(e, SealError::Random | SealError::WrongPassphrase))
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;

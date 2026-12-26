@@ -85,7 +85,8 @@ impl Folder {
         )
     }
 
-    fn changed(&self, dir: &Path) {
+    /// Has the next [`sync`](Self::sync) flush the entries of `dir`, a folder in this one.
+    pub fn changed(&self, dir: &Path) {
         // The folder may be new itself, which its parent has to remember.
         self.dirty.lock().unwrap().extend([self.root.clone(), dir.to_owned()]);
     }
@@ -102,7 +103,7 @@ impl Folder {
 }
 
 /// The names in `dir` of the entries of one type, sorted; none when it is not there.
-fn names(dir: &Path, wanted: impl Fn(fs::FileType) -> bool) -> Result<Vec<String>> {
+pub(super) fn names(dir: &Path, wanted: impl Fn(fs::FileType) -> bool) -> Result<Vec<String>> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
