@@ -39,7 +39,7 @@ export function Devices() {
   // Only while it is listed: the phone may be revoked right below the words that name it.
   const phone = adding.kind === "in" ? list?.find((device) => device.device_id === adding.deviceId) : undefined;
   const add = () => setAdding({ kind: "code" });
-  // A password changed at the sign-in service ends nothing here.
+  // A password changed at the sign-in service logs no phone out; signing out everywhere there may.
   const intro =
     session?.account?.outside === true ? t("outside.devicesIntro", { name: session.sign_in?.name ?? t("outside.someService") }) : t("devices.intro");
 

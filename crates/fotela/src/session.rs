@@ -1,6 +1,12 @@
 //! Who is logged in. Kept in `db/sessions.json` beside the index, so that a restart does not log
 //! everyone out; the file is a cache, and losing it costs a login and nothing else.
+//!
+//! A session the sign-in service opened remembers when its answer was made, on the service's clock
+//! ([`ServiceTime`]). A message from that service ends the account's sessions up to the moment it
+//! names and no later one, so a message that comes late, or twice, never ends a sign-in at the service
+//! from after the event ([the sign-in service](../../../docs/architecture/outside-sign-in.md)).
 
+use crate::outside::service::ServiceTime;
 use fotela_core::accounts::proof_key;
 use fotela_protocol::{Account, AccountId, AccountsDoc, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -49,6 +55,9 @@ struct Session {
     last_seq: u64,
     /// The fingerprint of how the account proved itself when the session was made.
     password: String,
+    /// When the answer of the sign-in service that opened this session was made, on that service's
+    /// clock; `None` for a session no answer opened (a password, a code, a phone's approval).
+    made: Option<ServiceTime>,
     /// The `now_ms` at which the person proved again who they are, at the sign-in service. In memory
     /// only: a restart asks them once more.
     confirmed_ms: Option<u64>,
@@ -62,6 +71,10 @@ struct Table {
     dirty: bool,
     /// The `now_ms` of the last save that was given one.
     saved_ms: u64,
+    /// The latest moment the sign-in service said an account's sessions end, on its clock. Under
+    /// this table's lock, so that no answer opens a session in between; in memory only, as an
+    /// answer is bound to a question and the questions are in memory only too.
+    ended: HashMap<AccountId, ServiceTime>,
 }
 
 impl Table {
@@ -86,12 +99,16 @@ struct FileDoc {
     sessions: Vec<FileEntry>,
 }
 
+/// A field this version does not know is passed over, and one it knows and an older build does not
+/// is left out where there is nothing to say: a build of either age reads the other's file.
 #[derive(Serialize, Deserialize)]
 struct FileEntry {
     hash: String,
     account: AccountId,
     last: u64,
     password: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    made: Option<ServiceTime>,
 }
 
 /// The first 16 hex characters of the account's [`proof_key`]: what a session remembers, so that a
@@ -167,6 +184,7 @@ impl Sessions {
                                 last_ms: entry.last,
                                 last_seq,
                                 password: entry.password,
+                                made: entry.made,
                                 confirmed_ms: None,
                             },
                         );
@@ -211,6 +229,7 @@ impl Sessions {
                 account: s.account.clone(),
                 last: s.last_ms,
                 password: s.password.clone(),
+                made: s.made,
             })
             .collect();
         sessions.sort_by(|a, b| a.hash.cmp(&b.hash));
@@ -235,12 +254,31 @@ impl Sessions {
     /// (32 bytes from `getrandom::fill`). `now_ms` is Unix time in milliseconds (`Auth::now_ms`),
     /// the clock the kept file's `last` is in.
     pub fn create(&self, account: &Account, now_ms: u64) -> String {
+        self.open(account, now_ms, None)
+            .expect("a session no answer opened is never refused")
+    }
+
+    /// A new session for `account`, which the sign-in service's answer of `made` opened. `None`
+    /// when a message from that service has since ended its sessions up to that moment: an answer
+    /// from before the message opens nothing, and the person signs in again.
+    pub(crate) fn create_for_answer(&self, account: &Account, now_ms: u64, made: ServiceTime) -> Option<String> {
+        self.open(account, now_ms, Some(made))
+    }
+
+    fn open(&self, account: &Account, now_ms: u64, made: Option<ServiceTime>) -> Option<String> {
         let mut bytes = [0u8; 32];
         getrandom::fill(&mut bytes).expect("the system has a source of randomness");
         let token = hex(&bytes);
         let new_key = key_of(&token);
 
         let mut table = self.lock();
+        // Under the same lock as the sessions, so that there is no moment between the message and
+        // this: the answer was made no later than the event it names, and opens nothing.
+        if let (Some(made), Some(ended)) = (made, table.ended.get(&account.account_id))
+            && made <= *ended
+        {
+            return None;
+        }
         let idle_ms = self.idle_ms;
         table.by_hash.retain(|_, s| !expired(s, now_ms, idle_ms));
         if table.by_hash.values().filter(|s| s.account == account.account_id).count() >= PER_ACCOUNT
@@ -261,11 +299,12 @@ impl Sessions {
                 last_ms: now_ms,
                 last_seq,
                 password: fingerprint(account),
+                made,
                 confirmed_ms: None,
             },
         );
         self.save(&mut table, Some(now_ms));
-        token
+        Some(token)
     }
 
     /// The person behind the session that `key` ([`key_of`] its token) names has just proved again
@@ -346,6 +385,30 @@ impl Sessions {
         if table.by_hash.len() != before {
             self.save(&mut table, None);
         }
+    }
+
+    /// The sign-in service says that `account`'s sessions ended at `at`, on its own clock: end
+    /// every one of them that an answer no later than that opened, and every one that no answer
+    /// opened, and let no answer from before `at` open another. The bar only rises, so a message
+    /// that comes late, or twice, leaves a sign-in from after the event alone.
+    pub(crate) fn ended_at_service(&self, account: &AccountId, at: ServiceTime) {
+        let mut table = self.lock();
+        let highest = table.ended.entry(account.clone()).or_insert(at);
+        *highest = (*highest).max(at);
+        let before = table.by_hash.len();
+        table
+            .by_hash
+            .retain(|_, s| &s.account != account || s.made.is_some_and(|made| made > at));
+        if table.by_hash.len() != before {
+            self.save(&mut table, None);
+        }
+    }
+
+    /// The latest moment the sign-in service said `account`'s sessions end, on its clock; `None`
+    /// when no message about it has come since `serve` started. A live code for a phone and an
+    /// approval that waits keep it, and are dead once it has changed.
+    pub(crate) fn ended_at(&self, account: &AccountId) -> Option<ServiceTime> {
+        self.lock().ended.get(account).copied()
     }
 
     /// `account`'s password was changed by the person behind the session `keep`: end every other
@@ -756,6 +819,77 @@ mod tests {
         assert!(text.contains(&hex(&key_of(&token))));
         assert!(text.contains(r#""version":1"#));
         assert!(!text.contains("argon2"), "the password hash is in the file");
+    }
+
+    /// The number is a field of its own and is left out where there is none, so a build that does
+    /// not know it reads this file, and this build reads that build's.
+    #[test]
+    fn the_kept_file_says_when_an_answer_was_made_and_a_field_it_does_not_know_is_passed_over() {
+        let memory = Memory::default();
+        let sessions = Sessions::kept_in(IDLE, memory.kept());
+        let person = person(&account(1));
+        sessions.create(&person, 0);
+        sessions
+            .create_for_answer(&person, 0, ServiceTime::of(1_700_000_000.0))
+            .unwrap();
+        let text = memory.text();
+        assert!(text.contains(r#""version":1"#), "another version is read as damaged by both");
+        assert_eq!(
+            text.matches(r#""made":"#).count(),
+            1,
+            "only an answer's session has one: {text}"
+        );
+        assert!(text.contains(r#""made":1700000000000"#), "{text}");
+
+        let mut file: serde_json::Value = serde_json::from_str(&text).unwrap();
+        for entry in file["sessions"].as_array_mut().unwrap() {
+            entry["from_a_later_build"] = serde_json::json!("passed over");
+        }
+        let later = Memory(std::sync::Arc::new(Mutex::new(Some(file.to_string().into_bytes()))));
+        let read = Sessions::load(IDLE, later.kept(), &doc(vec![person]), 0);
+        assert_eq!(read.len(), 2);
+    }
+
+    #[test]
+    fn a_message_from_the_service_ends_the_sessions_up_to_the_moment_it_names() {
+        let sessions = Sessions::kept_in(IDLE, Memory::default().kept());
+        let person = person(&account(1));
+        let early = sessions.create_for_answer(&person, 10, ServiceTime::of(100.0)).unwrap();
+        let same = sessions.create_for_answer(&person, 10, ServiceTime::of(200.0)).unwrap();
+        let late = sessions.create_for_answer(&person, 10, ServiceTime::of(300.0)).unwrap();
+        let no_answer = sessions.create(&person, 10);
+        let mut somebody = person.clone();
+        somebody.account_id = account(2);
+        let other = sessions.create_for_answer(&somebody, 10, ServiceTime::of(100.0)).unwrap();
+
+        sessions.ended_at_service(&account(1), ServiceTime::of(200.0));
+
+        assert_eq!(sessions.find(&early, 10), None, "made before the event");
+        assert_eq!(sessions.find(&same, 10), None, "made at the event");
+        assert!(sessions.find(&late, 10).is_some(), "made after the event");
+        assert_eq!(sessions.find(&no_answer, 10), None, "nothing says when it was made");
+        assert!(sessions.find(&other, 10).is_some(), "another account's");
+    }
+
+    #[test]
+    fn an_answer_from_before_a_message_opens_nothing_and_the_moment_it_names_only_rises() {
+        let sessions = Sessions::kept_in(IDLE, Memory::default().kept());
+        let person = person(&account(1));
+        sessions.ended_at_service(&account(1), ServiceTime::of(200.0));
+        assert_eq!(sessions.ended_at(&account(1)), Some(ServiceTime::of(200.0)));
+        assert_eq!(sessions.ended_at(&account(2)), None);
+
+        assert_eq!(sessions.create_for_answer(&person, 10, ServiceTime::of(100.0)), None);
+        assert_eq!(sessions.create_for_answer(&person, 10, ServiceTime::of(200.0)), None);
+        let after = sessions.create_for_answer(&person, 10, ServiceTime::of(300.0));
+        assert!(after.is_some(), "the answer was made after the event");
+
+        // A message about an earlier moment leaves the bar and that session where they are.
+        sessions.ended_at_service(&account(1), ServiceTime::of(100.0));
+        assert_eq!(sessions.ended_at(&account(1)), Some(ServiceTime::of(200.0)));
+        assert_eq!(sessions.len(), 1);
+        // And a password is nothing to it: that account was never named.
+        assert!(sessions.create(&person, 10).len() == 64);
     }
 
     #[test]

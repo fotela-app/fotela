@@ -795,6 +795,40 @@ fn removing_a_device_leaves_the_others_and_the_accounts_alone() {
     assert_eq!(doc.devices[0].device_id, third);
 }
 
+/// What a message from a sign-in service that ends the person's sessions removes.
+#[test]
+fn the_devices_made_up_to_a_moment_go_and_the_later_ones_and_other_accounts_stay() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let anna = create(&inst, "anna", Role::Administrator);
+    let ben = create(&inst, "ben", Role::Member);
+    let old = add_device(&inst, &anna, "one");
+    let same = add_device(&inst, &anna, "two");
+    let bens = add_device(&inst, &ben, "two");
+    let when = |id: &DeviceId| {
+        let doc = inst.accounts().unwrap();
+        let found = doc.devices.iter().find(|d| &d.device_id == id).unwrap();
+        found.created
+    };
+    let until = when(&same);
+    assert!(when(&old) <= until, "all three were added in the same second or earlier");
+
+    let accounts = inst.accounts().unwrap().accounts;
+    let doc = inst.devices_until(&anna, until).unwrap().unwrap();
+    let left: Vec<_> = doc.devices.iter().map(|d| d.device_id.clone()).collect();
+    assert_eq!(left, std::slice::from_ref(&bens), "the moment counts, and whose it is");
+    assert_eq!(inst.accounts().unwrap(), doc);
+    assert_eq!(doc.accounts, accounts, "the accounts are left alone");
+
+    // The same again, and one about a moment before a phone was added: nothing is written at all.
+    let before = on_disk(&sb).unwrap();
+    assert!(inst.devices_until(&anna, until).unwrap().is_none(), "it has no such device");
+    let earlier = Timestamp::from_unix_seconds(when(&bens).unix_seconds() - 1);
+    assert!(inst.devices_until(&ben, earlier).unwrap().is_none(), "its phone came later");
+    assert_eq!(on_disk(&sb).unwrap(), before);
+    assert_eq!(inst.accounts().unwrap().devices.len(), 1);
+}
+
 #[test]
 fn a_device_of_another_account_cannot_be_removed_by_naming_an_owner() {
     let sb = Sandbox::new();

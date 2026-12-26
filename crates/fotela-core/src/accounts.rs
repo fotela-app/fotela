@@ -769,6 +769,23 @@ impl Instance {
         Ok(Ok(doc))
     }
 
+    /// Remove the account's devices made no later than `until`, for a sign-in service's message
+    /// that ends the person's sessions. `Ok(None)`: it has no such device, and nothing is written,
+    /// so a message that comes twice takes nothing away and a server that cannot be written still
+    /// answers it. A device added after `until` stays: the person added it with a code of their own
+    /// after the event.
+    pub fn devices_until(&self, account: &AccountId, until: Timestamp) -> Result<Option<AccountsDoc>> {
+        let mut doc = self.accounts()?;
+        let goes = |device: &Device| &device.account_id == account && device.created <= until;
+        if !doc.devices.iter().any(goes) {
+            return Ok(None);
+        }
+        self.writable()?;
+        doc.devices.retain(|device| !goes(device));
+        self.write_accounts(&doc)?;
+        Ok(Some(doc))
+    }
+
     /// Add the account an invitation makes: enabled, with these grants (by id), this end and the
     /// invitation's id, which is how a second try knows the invitation was used. It joins each of
     /// `groups` that exists (one removed since is skipped), in the same write. Refused as

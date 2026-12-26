@@ -5,14 +5,16 @@
 //! The phone trades the code at `POST /api/v1/devices` ([`crate::devices::issue`]).
 
 use crate::auth::Identity;
+use crate::interim::Peer;
 use crate::listening::Reach;
 use crate::login::{bad_request, no_content};
 use crate::origin::Origin;
+use crate::outside::service::ServiceTime;
 use crate::serve::{App, Failure, Message, code};
-use crate::sign_in::{answer, at, hex, key_of, object, random_bytes};
+use crate::sign_in::{answer, at, hex, key_of, logged_out, object, random_bytes};
 use axum::Extension;
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use fotela_core::accounts::proof_key;
@@ -30,7 +32,19 @@ struct Live {
     /// The account's [`proof_key`] when it asked: the device is added only while it is still the
     /// account's (`NewDevice::verified`).
     proof: [u8; 32],
+    /// The sign-in service's last message about the account when it asked
+    /// ([`crate::session::Sessions::ended_at`]). A message that came since makes the code dead,
+    /// even once a phone has taken it: `proof_key` does not change when a password changes there.
+    ended_at: Option<ServiceTime>,
     ends_ms: u64,
+}
+
+/// What a phone that sends a live code gets: whose it is, and what it still hangs on.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Taken {
+    pub account: AccountId,
+    pub proof: [u8; 32],
+    pub ended_at: Option<ServiceTime>,
 }
 
 /// The live codes, at most one per account.
@@ -55,8 +69,9 @@ impl DeviceCodes {
         }
     }
 
-    /// A new code for `account`, whose [`proof_key`] is `proof`; it replaces the account's last one.
-    pub fn make(&self, account: &AccountId, proof: [u8; 32], now_ms: u64) -> Made {
+    /// A new code for `account`, whose [`proof_key`] is `proof` and whose last message from the
+    /// sign-in service is `ended_at`; it replaces the account's last code.
+    pub fn make(&self, account: &AccountId, proof: [u8; 32], ended_at: Option<ServiceTime>, now_ms: u64) -> Made {
         let code = format!("{CODE_PREFIX}{}", hex(&random_bytes()));
         let ends_ms = now_ms.saturating_add(self.life_ms);
         let mut live = self.lock();
@@ -66,17 +81,22 @@ impl DeviceCodes {
             Live {
                 account: account.clone(),
                 proof,
+                ended_at,
                 ends_ms,
             },
         );
         Made { code, ends_ms }
     }
 
-    /// The account a live code is for, and its [`proof_key`] when the code was made. The code is
-    /// used up: of two that take it at once, one gets it.
-    pub fn take(&self, code: &str, now_ms: u64) -> Option<(AccountId, [u8; 32])> {
+    /// What a live code was made with. The code is used up: of two that take it at once, one gets it.
+    pub fn take(&self, code: &str, now_ms: u64) -> Option<Taken> {
         let live = self.lock().remove(&key_of(code))?;
-        (now_ms < live.ends_ms).then_some((live.account, live.proof))
+        let taken = Taken {
+            account: live.account,
+            proof: live.proof,
+            ended_at: live.ended_at,
+        };
+        (now_ms < live.ends_ms).then_some(taken)
     }
 
     /// Drop the account's live code, when it has one.
@@ -94,7 +114,8 @@ impl DeviceCodes {
 pub(crate) const CODE_KEY: &str = "\u{0}device-code";
 
 /// The one answer for a code that is unknown, used, cancelled or ended, or whose account changed
-/// its password, was tied to another outside id or was disabled since; counted against the address.
+/// its password, was tied to another outside id or was disabled since, or whose sign-in service has
+/// said that its sessions end since; counted against the address.
 pub(crate) fn dead(app: &App, addr: IpAddr) -> Response {
     app.login.throttle.failed(addr, CODE_KEY, app.auth.now_ms());
     Failure(StatusCode::NOT_FOUND, "this code does not work".into()).into_response()
@@ -120,6 +141,7 @@ fn address(asked: Option<&str>, reach: &Reach) -> Option<String> {
 pub(crate) async fn make(
     State(app): State<Arc<App>>,
     Extension(identity): Extension<Identity>,
+    ConnectInfo(Peer { local, .. }): ConnectInfo<Peer>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -140,9 +162,13 @@ pub(crate) async fn make(
         )
         .into_response();
     };
+    let ended_at = app.auth.sessions().ended_at(&account.account_id);
+    if !app.auth.still(&headers, local.port(), &account.account_id) {
+        return logged_out();
+    }
     let made = app
         .device_codes
-        .make(&account.account_id, proof_key(&account), app.auth.now_ms());
+        .make(&account.account_id, proof_key(&account), ended_at, app.auth.now_ms());
     answer(
         StatusCode::CREATED,
         serde_json::json!({ "code": made.code, "origin": origin, "ends": at(made.ends_ms) }),
@@ -175,14 +201,18 @@ mod tests {
     const P: [u8; 32] = [1; 32];
     const Q: [u8; 32] = [2; 32];
 
-    fn taken(n: u128, proof: [u8; 32]) -> Option<(AccountId, [u8; 32])> {
-        Some((account(n), proof))
+    fn taken(n: u128, proof: [u8; 32]) -> Option<Taken> {
+        Some(Taken {
+            account: account(n),
+            proof,
+            ended_at: None,
+        })
     }
 
     #[test]
     fn a_code_is_taken_once_with_its_account_and_proof_key() {
         let codes = DeviceCodes::new(LIFE);
-        let made = codes.make(&account(1), P, 100);
+        let made = codes.make(&account(1), P, None, 100);
         let rest = made.code.strip_prefix("pc1_").unwrap();
         assert!(rest.len() == 64 && rest.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
         assert_eq!(made.ends_ms, 100 + LIFE);
@@ -191,11 +221,20 @@ mod tests {
         assert_eq!(codes.take(&made.code, 102), None);
     }
 
+    /// `devices::issue` compares it with the account's latest, and adds no phone when it has moved.
+    #[test]
+    fn a_code_gives_back_the_services_last_message_when_it_was_made() {
+        let codes = DeviceCodes::new(LIFE);
+        let event = Some(ServiceTime::of(200.0));
+        let made = codes.make(&account(1), P, event, 100);
+        assert_eq!(codes.take(&made.code, 101).map(|t| t.ended_at), Some(event));
+    }
+
     #[test]
     fn of_many_that_take_a_code_at_once_one_gets_it() {
         let codes = DeviceCodes::new(LIFE);
         for _ in 0..50 {
-            let made = codes.make(&account(1), P, 0);
+            let made = codes.make(&account(1), P, None, 0);
             let together = std::sync::Barrier::new(4);
             let got: usize = std::thread::scope(|scope| {
                 let takers: Vec<_> = (0..4)
@@ -215,18 +254,18 @@ mod tests {
     #[test]
     fn a_code_ends_after_its_life() {
         let codes = DeviceCodes::new(LIFE);
-        let made = codes.make(&account(1), P, 100);
+        let made = codes.make(&account(1), P, None, 100);
         assert_eq!(codes.take(&made.code, 100 + LIFE), None);
-        let made = codes.make(&account(1), P, 100);
+        let made = codes.make(&account(1), P, None, 100);
         assert_eq!(codes.take(&made.code, 100 + LIFE - 1), taken(1, P));
     }
 
     #[test]
     fn a_second_code_replaces_the_first_of_that_account_and_no_one_elses() {
         let codes = DeviceCodes::new(LIFE);
-        let first = codes.make(&account(1), P, 0);
-        let other = codes.make(&account(2), Q, 0);
-        let second = codes.make(&account(1), P, 1);
+        let first = codes.make(&account(1), P, None, 0);
+        let other = codes.make(&account(2), Q, None, 0);
+        let second = codes.make(&account(1), P, None, 1);
         assert_eq!(codes.lock().len(), 2);
         assert_eq!(codes.take(&first.code, 2), None);
         assert_eq!(codes.take(&second.code, 2), taken(1, P));
@@ -236,8 +275,8 @@ mod tests {
     #[test]
     fn cancelling_ends_the_code_of_that_account_alone() {
         let codes = DeviceCodes::new(LIFE);
-        let annas = codes.make(&account(1), P, 0);
-        let bens = codes.make(&account(2), Q, 0);
+        let annas = codes.make(&account(1), P, None, 0);
+        let bens = codes.make(&account(2), Q, None, 0);
         codes.cancel(&account(1));
         codes.cancel(&account(3));
         assert_eq!(codes.take(&annas.code, 1), None);
@@ -248,17 +287,17 @@ mod tests {
     fn codes_that_ended_are_dropped_when_another_is_made() {
         let codes = DeviceCodes::new(LIFE);
         for n in 0..20 {
-            codes.make(&account(n), P, 0);
+            codes.make(&account(n), P, None, 0);
         }
         assert_eq!(codes.lock().len(), 20);
-        codes.make(&account(99), P, LIFE);
+        codes.make(&account(99), P, None, LIFE);
         assert_eq!(codes.lock().len(), 1);
     }
 
     #[test]
     fn the_table_holds_the_hash_of_a_code_and_not_the_code() {
         let codes = DeviceCodes::new(LIFE);
-        let made = codes.make(&account(1), P, 0);
+        let made = codes.make(&account(1), P, None, 0);
         let live = codes.lock();
         let (key, entry) = live.iter().next().unwrap();
         assert_eq!(key, blake3::hash(made.code.as_bytes()).as_bytes());
