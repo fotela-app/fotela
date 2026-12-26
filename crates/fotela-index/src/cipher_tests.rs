@@ -229,5 +229,5 @@ fn sqlite_opens_no_temporary_file_while_an_index_is_built_and_a_large_result_is_
         watcher.join().unwrap()
     });
     assert!(looks.into_inner() > 100);
-    assert_eq!(found, [PathBuf::new(); 0]);
+    assert!(found.is_empty(), "{found:?}");
 }
