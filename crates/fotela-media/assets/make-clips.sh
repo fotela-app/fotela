@@ -55,3 +55,28 @@ ff -f lavfi -i "testsrc2=s=64x48:r=30:d=5" -f lavfi -i "sine=frequency=440:sampl
 ff -ss 1.3 -i whole.mp4 -c copy -map_metadata -1 -fflags +bitexact trimmed.mp4
 ff -i whole.mp4 -an -c copy -map_metadata -1 -fflags +bitexact -movflags frag_keyframe+empty_moov fragments.mp4
 rm whole.mp4
+
+# HEVC as an iPhone writes it: pictures that are shown before a later key frame
+# but need the ones before it, marked as if they did not (RADL, types 6 and 7,
+# where x265 rightly writes RASL, 8 and 9). A decoder that begins at that key
+# frame then finds something missing in a whole file.
+ff -f lavfi -i "testsrc2=s=64x48:r=30:d=3,format=yuv420p" \
+   -c:v libx265 -x265-params log-level=error:open-gop=1:keyint=24:min-keyint=24:bframes=4:scenecut=0 -crf 30 -tag:v hvc1 "${plain[@]}" leading.mov
+python3 - leading.mov <<'PY'
+import json, subprocess, sys
+name = sys.argv[1]
+data = bytearray(open(name, "rb").read())
+asked = ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pos,size", "-of", "json", name]
+marked = 0
+for packet in json.loads(subprocess.check_output(asked))["packets"]:
+    at = int(packet["pos"])
+    end = at + int(packet["size"])
+    while at < end:
+        kind = data[at + 4] >> 1 & 63
+        if kind in (8, 9):
+            data[at + 4] = data[at + 4] & 0x81 | kind - 2 << 1
+            marked += 1
+        at += 4 + int.from_bytes(data[at : at + 4], "big")
+assert marked > 0
+open(name, "wb").write(data)
+PY

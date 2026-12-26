@@ -151,18 +151,13 @@ impl VideoDecoder {
             Input::FromTheStart(_) => add(&["-protocol_whitelist", "pipe", "-i", "pipe:0", "-ss", &at]),
             Input::Parts(file) => {
                 // Without the first three it makes a wrong picture of what is
-                // missing, and says that all is well.
-                add(&[
-                    "-xerror",
-                    "-err_detect",
-                    "explode",
-                    "-protocol_whitelist",
-                    "file",
-                    "-ss",
-                    &at,
-                    "-i",
-                ]);
+                // missing, and says that all is well. With `-ss` in front it
+                // would begin at the last key frame, where an iPhone's video
+                // has pictures that need what came before: they would count as
+                // missing. The parts begin where the video does.
+                add(&["-xerror", "-err_detect", "explode", "-protocol_whitelist", "file", "-i"]);
                 args.push(local(file));
+                args.extend(["-ss", &at].map(OsString::from));
             }
         }
         let mut add = |more: &[&str]| args.extend(more.iter().map(OsString::from));
@@ -446,8 +441,8 @@ pub(crate) fn frame<S: Source>(reader: S, duration_ms: Option<u64>) -> Result<Pi
 mod tests {
     use super::*;
     use crate::testkit::{
-        CLIP_CODECS, CLIP_FRAGMENTS, CLIP_GREY, CLIP_HLG, CLIP_ONE_SECOND, CLIP_ORANGE, CLIP_QUARTERS, CLIP_QUARTERS_SIDEWAYS,
-        CLIP_TOLERANCE, CLIP_TRIMMED,
+        CLIP_CODECS, CLIP_FRAGMENTS, CLIP_GREY, CLIP_HLG, CLIP_LEADING, CLIP_ONE_SECOND, CLIP_ORANGE, CLIP_QUARTERS,
+        CLIP_QUARTERS_SIDEWAYS, CLIP_TOLERANCE, CLIP_TRIMMED,
     };
     use std::io::{Cursor, Read, Seek};
 
@@ -755,7 +750,7 @@ mod tests {
         };
         for (input, protocol, name, before) in [
             (Input::Opened(&file), whitelist, opened, true),
-            (Input::Parts(Path::new("/x/in.video")), "file", "file:/x/in.video", true),
+            (Input::Parts(Path::new("/x/in.video")), "file", "file:/x/in.video", false),
             (Input::FromTheStart(&mut video), "pipe", "pipe:0", false),
         ] {
             let args = |ms| -> Vec<String> {
@@ -967,7 +962,13 @@ mod tests {
         if decoders.is_empty() {
             eprintln!("no working video decoder: NOT TESTED");
         }
-        let all = [CLIP_QUARTERS_SIDEWAYS, CLIP_ONE_SECOND, CLIP_TRIMMED, CLIP_FRAGMENTS];
+        let all = [
+            CLIP_QUARTERS_SIDEWAYS,
+            CLIP_ONE_SECOND,
+            CLIP_TRIMMED,
+            CLIP_FRAGMENTS,
+            CLIP_LEADING,
+        ];
         for decoder in decoders {
             eprintln!("tested with {}", decoder.describe());
             for clip in all.into_iter().chain(CLIP_CODECS) {
@@ -1008,6 +1009,39 @@ mod tests {
                 }
                 assert!(refused > 0, "{}: nothing that was needed was taken out", clip.name);
             }
+        }
+    }
+
+    /// What the parts can lack is whole pictures. (Of a damaged one an HEVC decoder does not always
+    /// notice it, whatever its arguments; an encrypted original that is damaged is not read at all.)
+    #[test]
+    fn a_whole_picture_missing_from_the_parts_never_gives_a_wrong_one() {
+        let decoders = working();
+        if decoders.is_empty() {
+            eprintln!("no working video decoder: NOT TESTED");
+        }
+        let clip = CLIP_LEADING;
+        let place = |k: &[u8]| clip.bytes.windows(4).position(|w| w == k).unwrap();
+        let (mut at, end) = (place(b"mdat") + 4, place(b"moov") - 4);
+        let mut pictures = Vec::new();
+        while at < end {
+            let length = u32::from_be_bytes(clip.bytes[at..at + 4].try_into().unwrap()) as usize;
+            pictures.push(at..at + 4 + length);
+            at += 4 + length;
+        }
+        for decoder in decoders {
+            eprintln!("tested with {}", decoder.describe());
+            let right = decoder.frame(opened(clip.bytes), clip.duration_ms).unwrap().image;
+            let mut refused = 0;
+            for (n, picture) in pictures.iter().enumerate() {
+                let mut bytes = clip.bytes.to_vec();
+                bytes[picture.clone()].fill(0);
+                match decoder.frame(Cursor::new(bytes), clip.duration_ms) {
+                    Ok(picture) => assert!(picture.image == right, "without the {n}th"),
+                    Err(_) => refused += 1,
+                }
+            }
+            assert!(refused > 0 && refused < pictures.len(), "{refused} of {}", pictures.len());
         }
     }
 
