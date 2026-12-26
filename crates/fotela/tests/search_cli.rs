@@ -27,6 +27,59 @@ done
     dir
 }
 
+/// A stand-in on a computer with so much memory, which installs EmbeddingGemma 2 from any file and
+/// writes that it did to `installed.log`.
+fn with_memory(bytes: u64, installed: bool) -> tempfile::TempDir {
+    let dir = stand_in();
+    let path = dir.path().join("fotela-search");
+    let script = std::fs::read_to_string(&path).unwrap();
+    let changed = script
+        .replace(
+            r#"echo "fotela-search: the files given are not every file of a pack this helper knows" >&2; exit 1"#,
+            r#"echo done >> "$(dirname "$0")/installed.log"; echo '{"installed":"eg2","identity":"eg2-6fdcc303"}'; exit 0"#,
+        )
+        .replace(r#""pipeline":"p","#, &format!(r#""pipeline":"p","memory":{bytes},"#))
+        .replace(
+            r#""installed":false}"#,
+            &format!(r#""installed":{installed},"files":["words.f32","notice.txt"]}}"#),
+        );
+    assert_ne!(changed, script);
+    std::fs::write(&path, changed).unwrap();
+    dir
+}
+
+const TOO_SMALL: &str = "EmbeddingGemma 2 needs at least 4 GB of memory, and the computer search runs on has 2.0 GB";
+
+#[test]
+fn search_install_refuses_a_computer_below_the_minimum() {
+    let cli = Cli::new();
+    cli.import().ok();
+    let install = |folder: &tempfile::TempDir| {
+        let env: [(&str, &OsStr); 1] = [("FOTELA_SEARCH_DIR", folder.path().as_os_str())];
+        cli.run_with(&["search", "install", "a/words.f32", "a/notice.txt"], &env)
+    };
+    let small = with_memory(2 << 30, false);
+    let refused = install(&small);
+    assert_eq!(refused.code, 2, "{}", refused.stderr);
+    assert!(refused.stderr.contains(TOO_SMALL), "{}", refused.stderr);
+    assert!(!small.path().join("installed.log").exists(), "nothing was copied");
+    // One sold with 4 GB says 3.7.
+    let enough = with_memory(3_972_844_748, false);
+    install(&enough).ok();
+    assert!(enough.path().join("installed.log").exists());
+}
+
+#[test]
+fn search_index_does_not_begin_with_a_model_below_its_minimum() {
+    let cli = Cli::new();
+    cli.import().ok();
+    let small = with_memory(2 << 30, true);
+    let env: [(&str, &OsStr); 1] = [("FOTELA_SEARCH_DIR", small.path().as_os_str())];
+    let refused = cli.run_with(&["search", "index", "--library", "family"], &env);
+    assert_eq!(refused.code, 2, "{}", refused.stderr);
+    assert!(refused.stderr.contains(TOO_SMALL), "{}", refused.stderr);
+}
+
 #[test]
 fn the_command_line_says_why_search_cannot_be_used_and_exits_2_when_asked_to_search() {
     let cli = Cli::new();

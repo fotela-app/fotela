@@ -37,12 +37,20 @@ search runs on, which may be another one ([search](../architecture/search.md)):
 |---|---|---|---|
 | EmbeddingGemma 2 | 4 GB | 8 GB | 1.8 GB |
 
-Below the minimum, Settings → Search does not download the model, and says so. Below 8 GB a
+Below the minimum fotela does not begin to use the model, downloaded or installed from its files, and
+Settings → Search says so. A computer sold with 4 GB passes, though it says a little less. Below 8 GB a
 switch to another model is made one photo at a time with the model in use waiting, so that the two
 are never in memory together. The model is not part of the release: an administrator downloads it
 in Settings → Search (from the fotela project's release on GitHub, the only connection fotela
 makes for it), or installs it from its files with `fotela search install` on a computer without a
 connection.
+
+**The processor.** fotela looks at it by itself. On an Intel or AMD processor without the AVX2 and
+FMA instructions (most made before 2013 by Intel or before 2015 by AMD, and some Pentium, Celeron and
+Atom models made years later) the model runs, but slowly, and Settings → Search says so before the download. It can be used all
+the same: photos are looked at in the background at the lowest priority, and Settings → Search says
+about how long is left. To shorten that, choose a higher speed there, or run search on another
+computer (below).
 
 ## The install script
 

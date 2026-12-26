@@ -6,7 +6,9 @@
 
 use crate::{Failure, env, print};
 use clap::Subcommand;
-use fotela_core::search::{Embedded, Filters, LibraryVectors, PackInfo, Page, SearchEngine, SearchHelper, VectorSpace, search};
+use fotela_core::search::{
+    Embedded, Filters, HelperInfo, LibraryVectors, PackInfo, Page, SearchEngine, SearchHelper, VectorSpace, search,
+};
 use fotela_core::{Instance, Viewer};
 use serde::Serialize;
 use std::io::IsTerminal;
@@ -126,6 +128,36 @@ fn helper(inst: &Instance) -> Result<SearchHelper, Failure> {
         .ok_or_else(|| Failure::Usage("there is no folder to look for fotela-search in".into()))
 }
 
+/// Refuses `pack` on a computer with less memory than it needs, by what the helper said of it. Not
+/// where photo workers look at the photos: the helper then loads only what reads texts.
+fn refuse_too_small(inst: &Instance, hello: &HelperInfo, pack: &PackInfo) -> Result<(), Failure> {
+    let Some(minimum) = crate::search::too_little_memory(hello.memory, &pack.id) else {
+        return Ok(());
+    };
+    let workers = inst.worker_settings().map_err(|e| Failure::Usage(e.to_string()))?;
+    if hello.shared || !workers.is_empty() {
+        return Ok(());
+    }
+    Err(Failure::Usage(crate::search::too_small(&pack.name, minimum, hello.memory)))
+}
+
+/// Whether a photo of any library has a vector of `pack`, of a pipeline before it too.
+fn begun(inst: &Instance, viewer: &Viewer, pack: &PackInfo) -> Result<bool, Failure> {
+    let dim = u16::try_from(pack.dim).map_err(|_| Failure::Usage("the model's vectors are too long".into()))?;
+    let reader = viewer.reader()?;
+    for identity in std::iter::once(&pack.identity).chain(&pack.previous) {
+        let space = VectorSpace::new(identity, dim).map_err(|e| Failure::Data(e.to_string()))?;
+        for doc in inst.libraries() {
+            let mut vectors = LibraryVectors::open(viewer, doc.library_id.clone(), &space)?;
+            vectors.refresh(&reader)?;
+            if vectors.progress().0 > 0 {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// The pack in use, checked (a few seconds).
 fn engine(inst: &Instance) -> Result<SearchEngine, Failure> {
     helper(inst)?
@@ -211,13 +243,28 @@ pub fn run(command: SearchCommand, json: bool, data: Option<PathBuf>) -> Result<
             Ok(true)
         }
         SearchCommand::Install { files } => {
-            let id = helper(&inst)?
+            let helper = helper(&inst)?;
+            // Refused before anything is copied. A helper elsewhere says itself where to install.
+            if !helper.is_remote()
+                && let Ok(hello) = helper.hello()
+                && let Some(pack) = hello.packs.iter().find(|p| p.made_of(&files))
+            {
+                refuse_too_small(&inst, &hello, pack)?;
+            }
+            let id = helper
                 .install(&files)
                 .map_err(|why| Failure::Usage(format!("the pack was not installed: {why}")))?;
             print(json, &serde_json::json!({ "installed": id }), || println!("{id} installed"));
             Ok(true)
         }
         SearchCommand::Index { library, threads } => {
+            // Before the model is loaded: a pack below its minimum is not begun with.
+            if let Ok(hello) = helper(&inst)?.hello()
+                && let Some(pack) = hello.packs.iter().find(|p| p.id == DEFAULT_PACK && p.installed)
+                && !begun(&inst, &viewer, pack)?
+            {
+                refuse_too_small(&inst, &hello, pack)?;
+            }
             let engine = engine(&inst)?;
             if engine.texts_only() {
                 return Err(Failure::Usage(

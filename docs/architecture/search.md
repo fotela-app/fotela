@@ -1,7 +1,7 @@
 ---
 title: Search
 status: current
-last_reviewed: 2026-12-24
+last_reviewed: 2026-12-26
 applies_to: [crates/fotela-search/, crates/fotela-media/src/search.rs, crates/fotela-media/src/remote.rs, crates/fotela-media/assets/search/, crates/fotela-core/src/search/, crates/fotela-store/src/search_folder.rs, crates/fotela-store/src/vectors.rs, crates/fotela/src/search.rs, crates/fotela/src/search_cli.rs, crates/fotela/tests/search_serve.rs, crates/fotela/tests/search_cli.rs, crates/fotela-core/tests/search.rs, scripts/build-search-pack.sh, scripts/search-pack/]
 ---
 
@@ -43,14 +43,39 @@ crate besides `fotela-faces` that may depend on `tract-onnx` (`deny.toml`).
   then the worker downloads it in the background, again at most once an hour after a failure, and
   the switch begins once it is installed. A server that never set search up connects nowhere. A
   download is a job of the desk (`console::Kind::Download`): one at a time, beside the other jobs,
-  refused (409) on a computer with less memory than the pack's minimum. What a failure says to a
+  refused (409) on a computer with less [memory](#memory-and-processor) than the pack's minimum. What a failure says to a
   person names a file and what the network did, never a path; the log has the rest.
 - **The check.** Before a pack is used, fotela has the helper embed two public-domain photographs
   and two texts (`fotela_media::search::KNOWN`); each vector must be within cosine 0.999 of the one stored
   for the identity (`crates/fotela-media/assets/search/`), and each photo nearer its own text. A
   pack that fails is not used. Checked on Apple M5 and on x86_64 Linux (2026-12-17).
+- **Memory and processor.** See [below](#memory-and-processor).
 - **Speed.** The helper runs at the lowest CPU priority (nice 19 on Unix) unless asked otherwise,
   and uses the threads it is told.
+
+### Memory and processor
+
+The helper says in `hello` the `memory` of its computer (its container's limit when less) and
+`slow_cpu`, each found out by itself when it starts; nobody is asked and nothing is set (OpenSpec
+`quantised-search-pack`, the user, 2026-12-26).
+
+- **A pack has a minimum of memory** (`MEMORY` in `crates/fotela/src/search.rs`, by pack), and is
+  not begun with below it. `too_little_memory` is the one rule: seven eighths of the figure pass, as
+  a computer sold with 4 GB may say 3.7, and so does a computer that does not say. It is asked when
+  an administrator downloads or chooses a pack, by an upgrade's download, by `fotela search install`
+  (before anything is copied) and `fotela search index` (before the model is loaded), and by the
+  worker's check, which finds a pack put there by hand (`Off::Memory`).
+- **What works is not turned off.** A pack under which any photo has a vector, of a pipeline before
+  too, goes on, and choosing the pack that answers, which gives a switch up, is never refused.
+- **With photo workers only the download is refused**: the helper then loads only what reads texts.
+  A shared helper's memory is not this fotela's to judge.
+- `fotela-search install` and `download`, run by hand, do not refuse: that program does not know
+  whether it will be given photos. The check does, once a fotela uses it.
+- **A slow processor is a warning, never a refusal.** `slow_cpu` is true on x86_64 without both AVX2
+  and FMA, for which `tract-linalg` has its fastest kernels short of AVX-512; false on every other
+  architecture. How much slower such a processor is was not measured, so no figure is given. A
+  computer can have the instructions and still be slow: the time left, measured on its own photos,
+  says so.
 
 ## Vectors
 
@@ -265,9 +290,9 @@ begins from the one with the most (the chosen pack's first among equals): `servi
 | --- | --- | --- |
 | `GET /api/v1/libraries/{slug}/search?q=…` | reader | a page of photos, the nearest first ([app contract](../reference/app-contract.md)) |
 | `GET /api/v1/libraries/{slug}/search/state` | reader | whether search can be used, the speed, the library's progress |
-| `GET /api/admin/search/model` | administrator | the packs the helper knows (each `removable` or not), the chosen one, the one serving and its identity, a switch's progress over every library, `why` (`chosen` or `upgrade`) and `waiting` (why its photos wait for a photo worker), the speeds, `workers` (true) when photo workers look at the photos, `helper` (where it runs, its `version`, `outdated`, its computer's `memory` in bytes when it said, `shared` for one shared by several households, which leaves `memory` out, as it is where the computer is hidden ([fixed settings](fixed-settings.md)), `operator` when `config.toml` names it), each pack's `memory` (`minimum`, `recommended`, bytes) when its family has figures |
+| `GET /api/admin/search/model` | administrator | the packs the helper knows (each `removable` or not), the chosen one, the one serving and its identity, a switch's progress over every library, `why` (`chosen` or `upgrade`) and `waiting` (why its photos wait for a photo worker), the speeds, `workers` (true) when photo workers look at the photos, `helper` (where it runs, its `version`, `outdated`, its computer's `memory` in bytes when it said, `slow_cpu` (true) when its processor is slow for the model and it looks at the photos itself, `shared` for one shared by several households, which leaves `memory` and `slow_cpu` out, as they are where the computer is hidden ([fixed settings](fixed-settings.md)), `operator` when `config.toml` names it), each pack's `memory` (`minimum`, `recommended`, bytes, and `short` (true) when the computer has too little) when it has figures |
 | `POST /api/admin/search/indexing` `{"speed"}` | administrator | the same, after the speed is saved |
-| `POST /api/admin/search/model` `{"model"}` | administrator | the same, after the choice is saved; for a pack not installed, 202 with `download` (`model`, `done`, `total`, bytes) once its download has started, the choice saved when it is installed; 409 below the pack's minimum memory or while another job runs; 400 for a pack the helper does not know |
+| `POST /api/admin/search/model` `{"model"}` | administrator | the same, after the choice is saved; for a pack not installed, 202 with `download` (`model`, `done`, `total`, bytes) once its download has started, the choice saved when it is installed; 409 below the pack's minimum memory, installed or not, but for the pack that answers, or while another job runs; 400 for a pack the helper does not know |
 | `POST /api/admin/search/download/cancel` | administrator | the same, the download asked to end; 409 when none runs. A download that failed or was cancelled is said in `download_failed` (`model`, `reason`) until another starts |
 | `POST /api/admin/search/packs/remove` `{"model"}` | administrator | the same, after the pack is deleted; 409 for a pack in use, 400 for one not installed |
 | `POST /api/admin/search/helper` `{"password", "where": "this"}` or `{"password", "address", "code"}` | administrator, password again | the same, with `helper`, after the pairing was tried and kept; 400 with why when it cannot be used; 409 when `config.toml` names the helper |
@@ -334,7 +359,8 @@ measured. The page and the phone show the likely ones, then "Show less likely ma
   line, and a cancel there ends the helper's process for that connection.
 - `crates/fotela/src/search.rs` (`switching`): a model not installed downloaded as a job (one at a
   time, its progress, nothing chosen before it is installed, then the switch), one that fails
-  (its reason, nothing chosen, asked again), a cancel, a computer with too little memory, an
+  (its reason, nothing chosen, asked again), a cancel, a computer with too little memory (a pack
+  downloaded, chosen, put there by hand, in use, given up, with photo workers), a slow processor, an
   upgrade's new pack downloaded in the background where search is set up and not where it is not.
 - The acceptance library (2026-12-17, macOS M5, `fotela search index`, 5 threads): 905 of 905
   photos given their vector in 452 s; the helper's resident memory at most 1.78 GB (the model's

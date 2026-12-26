@@ -103,6 +103,17 @@ pub struct PackInfo {
     #[serde(default)]
     pub previous: Vec<String>,
     pub installed: bool,
+    /// The names of its files; a helper before this said none.
+    #[serde(default, skip_serializing)]
+    pub files: Vec<String>,
+}
+
+impl PackInfo {
+    /// Whether every file of the pack is among `files`, by name, as `fotela-search install` looks for them.
+    pub fn made_of(&self, files: &[PathBuf]) -> bool {
+        let given = |name: &String| files.iter().any(|f| f.file_name().is_some_and(|n| n == name.as_str()));
+        !self.files.is_empty() && self.files.iter().all(given)
+    }
 }
 
 /// What the helper says of itself and its packs.
@@ -115,6 +126,10 @@ pub struct HelperInfo {
     /// helper before this said none.
     #[serde(default)]
     pub memory: Option<u64>,
+    /// Its processor lacks the instructions the model needs to run at full speed, as it found out
+    /// itself; a helper before this said nothing.
+    #[serde(default)]
+    pub slow_cpu: bool,
     /// One model for several households: it takes search texts only, and nobody changes its models
     /// from here.
     #[serde(default)]
@@ -282,6 +297,11 @@ impl SearchHelper {
         let installed: Installed =
             serde_json::from_slice(&stdout).map_err(|e| format!("fotela-search install answered oddly: {e}"))?;
         Ok(installed.installed)
+    }
+
+    /// Whether it runs on another computer.
+    pub fn is_remote(&self) -> bool {
+        self.remote.is_some()
     }
 
     /// Removes pack `id`'s folder; says whether it was installed.
