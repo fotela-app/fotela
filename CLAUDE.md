@@ -41,7 +41,7 @@ FOTELA_BACKUP_TOOL_DIR=$PWD/target/release/fotela-backup FOTELA_TEST_BACKUP=work
 FOTELA_TEST_RAW=works cargo test --workspace   # fails if the RAW helper is not exercised
 FOTELA_VIDEO_DIR=$PWD/target/release/fotela-video FOTELA_TEST_VIDEO=included=works cargo test --workspace   # absolute path: test binaries run from their crate's folder
 FOTELA_FACES_DIR=$PWD/target/release FOTELA_TEST_FACES=included=works cargo test --workspace   # the face helper and both models (scripts/fetch-face-models.sh, scripts/convert-edgeface.sh); without them the face tests print NOT TESTED
-FOTELA_SEARCH_DIR=$PWD/target/release FOTELA_SEARCH_MODELS=<models folder with eg2> FOTELA_TEST_SEARCH=works cargo test --workspace   # the search helper and its pack (scripts/build-search-pack.sh, or downloaded); without them the search tests print NOT TESTED
+FOTELA_SEARCH_DIR=$PWD/target/release FOTELA_SEARCH_MODELS=<models folder with eg2q8, eg2 or both> FOTELA_TEST_SEARCH=works cargo test --workspace   # the search helper and its pack (scripts/build-search-pack.sh, or downloaded); without them the search tests print NOT TESTED
 FOTELA_PYTHON=<python with cryptography> FOTELA_TEST_VECTORS=works cargo test -p fotela-seal   # the encrypted format's second implementation; without it that test prints NOT TESTED
 FOTELA_TEST_ENCRYPTED=1 cargo nextest run -p fotela-core -p fotela --test integration --profile encrypted   # the tests that hold on an encrypted data directory, on one (about 2.5 min)
 FOTELA_TEST_DOWNLOAD=works cargo test -p fotela-search download   # the one download test that goes out to the network

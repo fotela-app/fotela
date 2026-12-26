@@ -23,7 +23,7 @@ pub const TUNING: &str = "batch_files=4,durable=0,password_memory_kib=64,passwor
 fn can() -> Can {
     let mut can = worker::can();
     can.search.push(Pack {
-        id: "eg2".into(),
+        id: "eg2q8".into(),
         dim: 512,
         identity: IDENTITY.into(),
         previous: Vec::new(),
@@ -39,7 +39,7 @@ fn upgraded() -> Can {
     let mut can = can();
     can.faces = vec![NEW_FACES.into()];
     let eg2 = can.search.last_mut().unwrap();
-    eg2.previous = vec![std::mem::replace(&mut eg2.identity, "eg2-0000000b".into())];
+    eg2.previous = vec![std::mem::replace(&mut eg2.identity, "eg2q8-0000000b".into())];
     can
 }
 
@@ -931,8 +931,8 @@ fn a_library_indexed_by_a_worker_equals_one_indexed_here() {
         // The pack as `fotela-search install` leaves it.
         let models = cli.data().join("db/models");
         std::fs::create_dir_all(&models).unwrap();
-        let from = Path::new(&std::env::var_os("FOTELA_SEARCH_MODELS").unwrap()).join("eg2");
-        std::os::unix::fs::symlink(from, models.join("eg2")).unwrap();
+        let from = Path::new(&std::env::var_os("FOTELA_SEARCH_MODELS").unwrap()).join("eg2q8");
+        std::os::unix::fs::symlink(from, models.join("eg2q8")).unwrap();
     }
     // The same library again, for the worker.
     let there = cli.dir.path().join("there");

@@ -174,7 +174,7 @@ impl World {
     fn client(&self, token: &str) -> Client {
         let (mut client, first) = Client::connect(&self.address, token);
         assert!(first["paired"].is_string(), "{first}");
-        let loaded = client.ask(json!({ "load": "eg2" }));
+        let loaded = client.ask(json!({ "load": "eg2q8" }));
         assert_eq!(loaded["dim"], 512, "{loaded}");
         client
     }
@@ -290,18 +290,36 @@ fn a_household_that_sends_without_pause_does_not_hold_up_another() {
 }
 
 #[test]
+fn the_model_kept_in_memory_is_the_first_that_is_installed() {
+    let dir = tempfile::tempdir().unwrap();
+    let install = |id: &str| {
+        let folder = dir.path().join(id);
+        std::fs::create_dir_all(&folder).unwrap();
+        let mark = json!({ "files": crate::pack::Known::find(id).unwrap().files_hash() });
+        std::fs::write(folder.join(crate::pack::MARK), mark.to_string()).unwrap();
+    };
+    let main = || super::main_pack(dir.path()).unwrap().id;
+    assert_eq!(main(), "eg2q8", "none is installed");
+    // Upgraded, with the model from before alone: it is not let go.
+    install("eg2");
+    assert_eq!(main(), "eg2");
+    install("eg2q8");
+    assert_eq!(main(), "eg2q8");
+}
+
+#[test]
 fn one_household_cannot_remove_download_or_replace_the_model_of_another() {
     let w = World::new();
     let (mut one, mut two) = (w.client(&w.household("one")), w.client(&w.household("two")));
     for request in [
-        json!({ "remove": "eg2" }),
-        json!({ "download": "eg2" }),
+        json!({ "remove": "eg2q8" }),
+        json!({ "download": "eg2q8" }),
         json!({ "threads": 8 }),
     ] {
         let answer = one.ask(request);
         assert!(answer["error"].as_str().unwrap().contains("search texts only"), "{answer}");
     }
-    let answer = one.ask(json!({ "load": "eg2", "identity": "eg2-00000000" }));
+    let answer = one.ask(json!({ "load": "eg2q8", "identity": "eg2q8-00000000" }));
     assert!(answer["error"].is_string(), "{answer}");
     let answer = one.ask(json!({ "load": "other" }));
     assert!(answer["error"].is_string(), "{answer}");

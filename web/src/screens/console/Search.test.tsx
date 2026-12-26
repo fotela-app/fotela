@@ -205,7 +205,7 @@ describe("the search section", () => {
   }, 10000);
 
   it("offers no download to a computer with less memory than the model needs", async () => {
-    openAt(PATH, routes(() => model({ packs: [{ ...eg2, installed: false }, other], model: "b", serving: "b", helper: { where: "this", memory: 2 * GB } })));
+    openAt(PATH, routes(() => model({ packs: [{ ...eg2, installed: false, memory: { ...eg2.memory, short: true } }, other], model: "b", serving: "b", helper: { where: "this", memory: 2 * GB } })));
     const card = await waitFor(() => pack("EmbeddingGemma 2"));
     const button = within(card).getByRole("button", { name: /Download and use EmbeddingGemma 2/ }) as HTMLButtonElement;
     expect(button.disabled).toBe(true);
@@ -261,6 +261,21 @@ describe("the search section", () => {
     await waitFor(() => expect(screen.queryByText("The photo worker cannot be reached.")).toBeNull());
   });
 
+  it("does not offer a model that another took the place of, unless it is installed", async () => {
+    const q8 = { ...eg2, id: "eg2q8", name: "EmbeddingGemma 2 (8-bit)" };
+    const before = { ...eg2, replaced_by: "eg2q8" };
+    const with_ = (installed: boolean) => model({ model: "eg2q8", serving: "eg2q8", packs: [q8, { ...before, installed, removable: installed }] });
+    expect(mismatch(searchModel, with_(false))).toBeNull();
+    openAt(PATH, routes(() => with_(false)));
+    await screen.findByText("Search is ready");
+    expect(pack("EmbeddingGemma 2 (8-bit)")).toBeTruthy();
+    expect(within(screen.getByRole("main")).queryByText("EmbeddingGemma 2", { selector: "span" })).toBeNull();
+    cleanup();
+    openAt(PATH, routes(() => with_(true)));
+    await screen.findByText("Search is ready");
+    expect(within(pack("EmbeddingGemma 2")).getByRole("button", { name: "Delete EmbeddingGemma 2" })).toBeTruthy();
+  });
+
   it("sets the speed", async () => {
     const { sent } = openAt(PATH, { ...routes(), "POST /api/admin/search/indexing": { body: model({ speed: "full" }) } });
     const speed = await screen.findByRole("radiogroup", { name: "Speed of looking at photos" });
@@ -273,8 +288,69 @@ describe("the search section", () => {
   });
 
   it("warns when the computer search runs on has less memory than the model needs", async () => {
-    openAt(PATH, routes(() => model({ helper: { where: "this", version: "0.0.1", outdated: false, memory: 2 * GB } })));
+    openAt(PATH, routes(() => model({ packs: [{ ...eg2, memory: { ...eg2.memory, short: true } }, other], helper: { where: "this", version: "0.0.1", outdated: false, memory: 2 * GB } })));
     expect(await within(await waitFor(() => pack("EmbeddingGemma 2"))).findByText(/That is less than this model needs/)).toBeTruthy();
+    cleanup();
+    // Sold with 4 GB, it says a little less: the server judges it, and does not call that short.
+    openAt(PATH, routes(() => model({ helper: { where: "this", version: "0.0.1", outdated: false, memory: 3.7 * GB } })));
+    await screen.findByText("Search is ready");
+    expect(screen.queryByText(/That is less than this model needs/)).toBeNull();
+  });
+
+  it("warns of a slow processor before the first download, and lets the administrator go on", async () => {
+    const old = model({ ready: false, reason: "The search model is not installed.", serving: undefined, identity: undefined, packs: [{ ...eg2, installed: false }], helper: { where: "this", version: "0.0.1", outdated: false, memory: 16 * GB, slow_cpu: true } });
+    expect(mismatch(searchModel, old)).toBeNull();
+    const { sent } = openAt(PATH, { ...routes(() => old), "POST /api/admin/search/model": { body: old } });
+    expect(await screen.findByText(/an older kind that this model runs slowly on/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Download and use EmbeddingGemma 2/ }));
+    const asked = await screen.findByRole("dialog");
+    expect(within(asked).getByText(/Search can run on another computer instead/)).toBeTruthy();
+    fireEvent.click(within(asked).getByRole("button", { name: "Download" }));
+    await waitFor(() => expect(sent).toEqual([{ url: "/api/admin/search/model", method: "POST", body: { model: "eg2" } }]));
+  });
+
+  it("warns of a slow processor before another model is used, not of the one in use, and not when nothing is said of it", async () => {
+    openAt(PATH, routes(() => model({ helper: { where: "this", version: "0.0.1", outdated: false, slow_cpu: true } })));
+    await screen.findByText("Search is ready");
+    expect(within(pack("Other model")).getByText(/runs slowly on/)).toBeTruthy();
+    expect(within(pack("EmbeddingGemma 2")).queryByText(/runs slowly on/)).toBeNull();
+    fireEvent.click(within(pack("Other model")).getByRole("button", { name: "Use Other model" }));
+    expect(within(await screen.findByRole("dialog")).getByText(/runs slowly on/)).toBeTruthy();
+    cleanup();
+    // Where config.toml says where search runs, another computer is not offered.
+    openAt(PATH, routes(() => model({ helper: { where: "remote", address: "search:8471", operator: true, version: "0.0.1", outdated: false, slow_cpu: true } })));
+    await screen.findByText("Search is ready");
+    expect(within(pack("Other model")).getByText(/runs slowly on/).textContent).not.toContain("another computer");
+    cleanup();
+    openAt(PATH, routes());
+    await screen.findByText("Search is ready");
+    expect(screen.queryByText(/runs slowly on/)).toBeNull();
+  });
+
+  it("says a long wait in days, and what would shorten it where the administrator can change that", async () => {
+    const DAY = 86_400;
+    const at = (seconds: number, more: Record<string, unknown> = {}) =>
+      openAt(PATH, {
+        ...routes(() => model(more)),
+        "GET /api/v1/libraries/family/search/state": () => ({
+          body: { ready: true, model: "eg2", speed: "low", progress: { done: 1, total: 90_000, passed_over: 0, running: true, seconds_left: seconds } },
+        }),
+      });
+    at(3 * DAY);
+    expect(await screen.findByText("About 3 days left.")).toBeTruthy();
+    expect(screen.getByText(/A higher speed, or running search on a faster computer/)).toBeTruthy();
+    cleanup();
+    at(30 * 3600, { speed: "full" });
+    expect(await screen.findByText("About 30 hours left.")).toBeTruthy();
+    expect(screen.getByText(/^Running search on a faster computer shortens this/)).toBeTruthy();
+    cleanup();
+    at(20 * 3600);
+    expect(await screen.findByText("About 20 hours left.")).toBeTruthy();
+    expect(screen.queryByText(/shortens this/)).toBeNull();
+    cleanup();
+    at(3 * DAY, { workers: true });
+    expect(await screen.findByText("About 3 days left.")).toBeTruthy();
+    expect(screen.queryByText(/shortens this/)).toBeNull();
   });
 
   it("pairs another computer with its address, its code and the password, and says a helper there is out of date", async () => {

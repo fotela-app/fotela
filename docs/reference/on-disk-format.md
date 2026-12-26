@@ -48,7 +48,7 @@ applies_to: [crates/fotela-protocol/src/, crates/fotela-store/src/plain.rs, crat
     index_epoch                 the session that last brought this index up to date (§29.3)
     lease_epoch                 lease mode only (§29.9)
     sessions.json               the browser sessions `serve` keeps across a restart, hashes only; deleting it signs everyone out (§27.4)
-    models/                     the search packs, one folder each (`eg2/`, its `installed.json` written last), installed by the `fotela-search` helper; and `settings.json`, the search settings (model, speed, a remote helper), readable by its owner only
+    models/                     the search packs, one folder each (`eg2q8/`, its `installed.json` written last), installed by the `fotela-search` helper; and `settings.json`, the search settings (model, speed, a remote helper), readable by its owner only
     backup-cut-*/               a temporary copy while a backup is made (§34)
   derived/<slug>/               cache: thumbnails, and the faces found on each photo (faces-<version>/)
 ```

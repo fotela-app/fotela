@@ -1,7 +1,7 @@
 ---
 title: Search
 status: current
-last_reviewed: 2026-12-24
+last_reviewed: 2026-12-26
 applies_to: [crates/fotela-search/, crates/fotela-media/src/search.rs, crates/fotela-media/src/remote.rs, crates/fotela-media/assets/search/, crates/fotela-core/src/search/, crates/fotela-store/src/search_folder.rs, crates/fotela-store/src/vectors.rs, crates/fotela/src/search.rs, crates/fotela/src/search_cli.rs, crates/fotela/tests/search_serve.rs, crates/fotela/tests/search_cli.rs, crates/fotela-core/tests/search.rs, scripts/build-search-pack.sh, scripts/search-pack/]
 ---
 
@@ -19,18 +19,23 @@ runs the face models: a crash or a memory spike ends that process, never `serve`
 crate besides `fotela-faces` that may depend on `tract-onnx` (`deny.toml`).
 
 - **Packs.** The helper knows its packs (`pack.rs`): each file's name, SHA-256, size and address.
-  v1 has one, EmbeddingGemma 2 (`eg2`): Google's published photo encoder, a backbone and token
+  The default is `eg2q8`, EmbeddingGemma 2 with its weights in 8 bits; `eg2` is the same model as
+  published, which the default was until 2026-12-26 and which says `replaced_by`. `eg2` is Google's
+  published photo encoder, a backbone and token
   table exported by `scripts/build-search-pack.sh` with pinned versions (the export is written in
   a canonical order, so the bytes and their hashes are the same on every run), the tokenizer, the
-  Apache-2.0 licence and a notice naming the Gemma Prohibited Use Policy.
+  Apache-2.0 licence and a notice naming the Gemma Prohibited Use Policy. `eg2q8` is made from those
+  files by `crates/fotela-search/examples/quantise_pack.rs`, with tract's own 8-bit block weights
+  (Q8_0) in tract's NNEF form, the same bytes on every run: less to download and less memory, not
+  more speed. A file that ends in `.nnef.tar` is read as NNEF, any other as ONNX.
 - **Identity.** A pack's identity names the pack and the preparation of photos and texts
-  (`eg2-6fdcc303`): vectors of one identity are never compared with another's.
+  (`eg2q8-86e5e51a`): vectors of one identity are never compared with another's.
 - **Installing.** `fotela-search install --models <dir> <file>…` (and `fotela search install`)
   copies the files into a staging folder, checking each SHA-256 as it copies, and renames it into
   `<dir>/<id>/` with `installed.json` (a hash of the files) last. The models folder is
   `<cache>/db/models/` (`fotela_store::SearchFolder`): not backed up.
-- **Downloading** (design 3b, the user, 2026-12-17). The files are published as the release
-  `search-eg2-1` of `fotela-app/fotela` on GitHub; their addresses and hashes are in the helper.
+- **Downloading** (design 3b, the user, 2026-12-17). The files are published as the releases
+  `search-eg2q8-1` and `search-eg2-1` of `fotela-app/fotela` on GitHub; their addresses and hashes are in the helper.
   `{"download"}` (and `fotela-search download`) fetches each over HTTPS with `ureq` on the same
   rustls and ring, the certificates checked against the system's own store (`rustls-native-certs`;
   not `webpki-roots`, whose licence is not on the list), https only, redirects included, the
@@ -43,14 +48,40 @@ crate besides `fotela-faces` that may depend on `tract-onnx` (`deny.toml`).
   then the worker downloads it in the background, again at most once an hour after a failure, and
   the switch begins once it is installed. A server that never set search up connects nowhere. A
   download is a job of the desk (`console::Kind::Download`): one at a time, beside the other jobs,
-  refused (409) on a computer with less memory than the pack's minimum. What a failure says to a
+  refused (409) on a computer with less [memory](#memory-and-processor) than the pack's minimum. What a failure says to a
   person names a file and what the network did, never a path; the log has the rest.
 - **The check.** Before a pack is used, fotela has the helper embed two public-domain photographs
   and two texts (`fotela_media::search::KNOWN`); each vector must be within cosine 0.999 of the one stored
   for the identity (`crates/fotela-media/assets/search/`), and each photo nearer its own text. A
-  pack that fails is not used. Checked on Apple M5 and on x86_64 Linux (2026-12-17).
+  pack that fails is not used. Checked on Apple M5 and on
+  x86_64 Linux (`eg2` 2026-12-17; both packs on both, and on arm64 Linux, 2026-12-26).
+- **Memory and processor.** See [below](#memory-and-processor).
 - **Speed.** The helper runs at the lowest CPU priority (nice 19 on Unix) unless asked otherwise,
   and uses the threads it is told.
+
+### Memory and processor
+
+The helper says in `hello` the `memory` of its computer (its container's limit when less) and
+`slow_cpu`, each found out by itself when it starts; nobody is asked and nothing is set (OpenSpec
+`quantised-search-pack`, the user, 2026-12-26).
+
+- **A pack has a minimum of memory** (`MEMORY` in `crates/fotela/src/search.rs`, by pack), and is
+  not begun with below it: `eg2q8` 2 GB (4 recommended), `eg2` 4 GB (8). `too_little_memory` is the
+  one rule: seven eighths of the figure pass, as a computer sold with 4 GB may say 3.7, and so does a computer that does not say. It is asked when
+  an administrator downloads or chooses a pack, by an upgrade's download, by `fotela search install`
+  (before anything is copied) and `fotela search index` (before the model is loaded), and by the
+  worker's check, which finds a pack put there by hand (`Off::Memory`).
+- **What works is not turned off.** A pack under which any photo has a vector, of a pipeline before
+  too, goes on, and choosing the pack that answers, which gives a switch up, is never refused.
+- **With photo workers only the download is refused**: the helper then loads only what reads texts.
+  A shared helper's memory is not this fotela's to judge.
+- `fotela-search install` and `download`, run by hand, do not refuse: that program does not know
+  whether it will be given photos. The check does, once a fotela uses it.
+- **A slow processor is a warning, never a refusal.** `slow_cpu` is true on x86_64 without both AVX2
+  and FMA, for which `tract-linalg` has its fastest kernels short of AVX-512; false on every other
+  architecture. How much slower such a processor is was not measured, so no figure is given. A
+  computer can have the instructions and still be slow: the time left, measured on its own photos,
+  says so.
 
 ## Vectors
 
@@ -246,6 +277,12 @@ begins from the one with the most (the chosen pack's first among equals): `servi
   vectors of a pipeline kept from before stay until the helper no longer lists it.
 - **A new pack by default** that is not installed: the switch is held as target trouble holds one,
   and search answers with the old pack; where search is set up the worker downloads it (above).
+  So `eg2q8` takes over from `eg2` where nobody chose a model; `settings.json` naming `eg2` keeps it.
+  Where no photo has a vector yet, an installed pack the default says it replaces (`replaced_by`)
+  answers until the default is installed. The page leaves out a replaced pack that is not installed.
+- **`fotela search`** follows `settings.json` as `serve` does: `query` and `status` use the pack that
+  answers. `index` gives vectors under the chosen pack when it is installed, so that somebody who
+  only uses the command line can move over too.
 - **A remote helper not upgraded** keeps answering under its own identity; the admin answer's
   `helper.outdated` says its version is not fotela's. **One upgraded while `serve` runs** is
   noticed when fotela connects to it again: the connection loads the identity in use (a pipeline it
@@ -265,9 +302,9 @@ begins from the one with the most (the chosen pack's first among equals): `servi
 | --- | --- | --- |
 | `GET /api/v1/libraries/{slug}/search?q=…` | reader | a page of photos, the nearest first ([app contract](../reference/app-contract.md)) |
 | `GET /api/v1/libraries/{slug}/search/state` | reader | whether search can be used, the speed, the library's progress |
-| `GET /api/admin/search/model` | administrator | the packs the helper knows (each `removable` or not), the chosen one, the one serving and its identity, a switch's progress over every library, `why` (`chosen` or `upgrade`) and `waiting` (why its photos wait for a photo worker), the speeds, `workers` (true) when photo workers look at the photos, `helper` (where it runs, its `version`, `outdated`, its computer's `memory` in bytes when it said, `shared` for one shared by several households, which leaves `memory` out, as it is where the computer is hidden ([fixed settings](fixed-settings.md)), `operator` when `config.toml` names it), each pack's `memory` (`minimum`, `recommended`, bytes) when its family has figures |
+| `GET /api/admin/search/model` | administrator | the packs the helper knows (each `removable` or not), the chosen one, the one serving and its identity, a switch's progress over every library, `why` (`chosen` or `upgrade`) and `waiting` (why its photos wait for a photo worker), the speeds, `workers` (true) when photo workers look at the photos, `helper` (where it runs, its `version`, `outdated`, its computer's `memory` in bytes when it said, `slow_cpu` (true) when its processor is slow for the model and it looks at the photos itself, `shared` for one shared by several households, which leaves `memory` and `slow_cpu` out, as they are where the computer is hidden ([fixed settings](fixed-settings.md)), `operator` when `config.toml` names it), each pack's `memory` (`minimum`, `recommended`, bytes, and `short` (true) when the computer has too little) when it has figures |
 | `POST /api/admin/search/indexing` `{"speed"}` | administrator | the same, after the speed is saved |
-| `POST /api/admin/search/model` `{"model"}` | administrator | the same, after the choice is saved; for a pack not installed, 202 with `download` (`model`, `done`, `total`, bytes) once its download has started, the choice saved when it is installed; 409 below the pack's minimum memory or while another job runs; 400 for a pack the helper does not know |
+| `POST /api/admin/search/model` `{"model"}` | administrator | the same, after the choice is saved; for a pack not installed, 202 with `download` (`model`, `done`, `total`, bytes) once its download has started, the choice saved when it is installed; 409 below the pack's minimum memory, installed or not, but for the pack that answers, or while another job runs; 400 for a pack the helper does not know |
 | `POST /api/admin/search/download/cancel` | administrator | the same, the download asked to end; 409 when none runs. A download that failed or was cancelled is said in `download_failed` (`model`, `reason`) until another starts |
 | `POST /api/admin/search/packs/remove` `{"model"}` | administrator | the same, after the pack is deleted; 409 for a pack in use, 400 for one not installed |
 | `POST /api/admin/search/helper` `{"password", "where": "this"}` or `{"password", "address", "code"}` | administrator, password again | the same, with `helper`, after the pairing was tried and kept; 400 with why when it cannot be used; 409 when `config.toml` names the helper |
@@ -334,7 +371,8 @@ measured. The page and the phone show the likely ones, then "Show less likely ma
   line, and a cancel there ends the helper's process for that connection.
 - `crates/fotela/src/search.rs` (`switching`): a model not installed downloaded as a job (one at a
   time, its progress, nothing chosen before it is installed, then the switch), one that fails
-  (its reason, nothing chosen, asked again), a cancel, a computer with too little memory, an
+  (its reason, nothing chosen, asked again), a cancel, a computer with too little memory (a pack
+  downloaded, chosen, put there by hand, in use, given up, with photo workers), a slow processor, an
   upgrade's new pack downloaded in the background where search is set up and not where it is not.
 - The acceptance library (2026-12-17, macOS M5, `fotela search index`, 5 threads): 905 of 905
   photos given their vector in 452 s; the helper's resident memory at most 1.78 GB (the model's
@@ -354,6 +392,11 @@ measured. The page and the phone show the likely ones, then "Show less likely ma
   and the page reads again while it is there. Not tested: a download through `serve` to a remote
   helper (the front's relay is tested on its own), Windows, or
   the built Docker image (a bare Debian container was).
+- The release `search-eg2q8-1` was published on 2026-12-26, as a pre-release. `fotela-search download`
+  of `eg2q8` into an empty folder: 36 s for 0.94 GB. Then the real `serve` on `eg2`, with no model chosen:
+  it downloaded `eg2q8` by itself, answered every search over all 30 photos meanwhile, and moved over.
+- On an Intel i5-13600T (2026-12-26): a photo takes 0.92 s with six threads, 1.16 s with three and
+  2.0 s with one, under either pack; the helper holds 0.75 GB with `eg2q8` and 1.8 GB with `eg2`.
 - `crates/fotela-core/tests/search.rs` and `fotela-media`'s unit tests: the real helper and pack
   with `FOTELA_SEARCH_DIR`, `FOTELA_SEARCH_MODELS` and `FOTELA_TEST_SEARCH=works`; without them
   they print NOT TESTED.

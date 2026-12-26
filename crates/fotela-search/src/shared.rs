@@ -464,8 +464,16 @@ fn front(models: &Path) -> Result<Arc<Front>, String> {
     }))
 }
 
+/// The model that is loaded before anyone asks and never let go: the first pack this helper knows
+/// that is installed. Another, which households on another version of fotela ask for, is loaded
+/// beside it and let go when idle.
+fn main_pack(models: &Path) -> Option<&'static pack::Known> {
+    let installed = pack::KNOWN.iter().find(|k| k.installed(models));
+    installed.or(pack::KNOWN.first())
+}
+
 fn serve(listener: TcpListener, front: Arc<Front>, helper: &Path, patience: Patience) -> Result<(), String> {
-    let main = pack::KNOWN.first().ok_or("this helper knows no pack")?;
+    let main = main_pack(&front.models).ok_or("this helper knows no pack")?;
     let desk = Desk {
         models: front.models.clone(),
         helper: helper.to_path_buf(),

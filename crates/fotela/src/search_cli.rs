@@ -6,14 +6,13 @@
 
 use crate::{Failure, env, print};
 use clap::Subcommand;
-use fotela_core::search::{Embedded, Filters, LibraryVectors, PackInfo, Page, SearchEngine, SearchHelper, VectorSpace, search};
+use fotela_core::search::{
+    Embedded, Filters, HelperInfo, LibraryVectors, PackInfo, Page, SearchEngine, SearchHelper, VectorSpace, search,
+};
 use fotela_core::{Instance, Viewer};
 use serde::Serialize;
 use std::io::IsTerminal;
 use std::path::PathBuf;
-
-/// The pack search uses until the administrator's choice is kept.
-const DEFAULT_PACK: &str = "eg2";
 
 #[derive(Subcommand)]
 pub enum SearchCommand {
@@ -126,11 +125,50 @@ fn helper(inst: &Instance) -> Result<SearchHelper, Failure> {
         .ok_or_else(|| Failure::Usage("there is no folder to look for fotela-search in".into()))
 }
 
-/// The pack in use, checked (a few seconds).
-fn engine(inst: &Instance) -> Result<SearchEngine, Failure> {
-    helper(inst)?
-        .works(DEFAULT_PACK)
-        .map_err(|why| Failure::Usage(format!("search cannot be used here: {why}")))
+/// Refuses `pack` on a computer with less memory than it needs, by what the helper said of it. Not
+/// where photo workers look at the photos: the helper then loads only what reads texts.
+fn refuse_too_small(inst: &Instance, hello: &HelperInfo, pack: &PackInfo) -> Result<(), Failure> {
+    let Some(minimum) = crate::search::too_little_memory(hello.memory, &pack.id) else {
+        return Ok(());
+    };
+    let workers = inst.worker_settings().map_err(|e| Failure::Usage(e.to_string()))?;
+    if hello.shared || !workers.is_empty() {
+        return Ok(());
+    }
+    Err(Failure::Usage(crate::search::too_small(&pack.name, minimum, hello.memory)))
+}
+
+/// How many photos of every library have a vector under `identity`.
+fn vectors_under(inst: &Instance, viewer: &Viewer, identity: &str, dim: usize) -> Result<u64, Failure> {
+    let dim = u16::try_from(dim).map_err(|_| Failure::Usage("the model's vectors are too long".into()))?;
+    let space = VectorSpace::new(identity, dim).map_err(|e| Failure::Data(e.to_string()))?;
+    let mut count = 0;
+    for doc in inst.libraries() {
+        count += viewer.vector_count(&doc.library_id, &space)?;
+    }
+    Ok(count)
+}
+
+/// Whether a photo of any library has a vector of `pack`, of a pipeline before it too.
+fn begun(inst: &Instance, viewer: &Viewer, pack: &PackInfo) -> Result<bool, Failure> {
+    for identity in std::iter::once(&pack.identity).chain(&pack.previous) {
+        if vectors_under(inst, viewer, identity, pack.dim)? > 0 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn unusable(why: impl std::fmt::Display) -> Failure {
+    Failure::Usage(format!("search cannot be used here: {why}"))
+}
+
+/// The pack searches are answered with, as `serve` chooses it, checked (a few seconds).
+fn engine(inst: &Instance, viewer: &Viewer, packs: &[PackInfo]) -> Result<SearchEngine, Failure> {
+    // Vectors that cannot be read count as none: they are made again.
+    let vectors = |identity: &str, dim| vectors_under(inst, viewer, identity, dim).unwrap_or(0);
+    let (pack, identity) = crate::search::answers_in(inst, packs, &vectors);
+    helper(inst)?.works_as(&pack, identity.as_deref()).map_err(unusable)
 }
 
 fn space_of(engine: &SearchEngine) -> Result<VectorSpace, Failure> {
@@ -154,9 +192,9 @@ pub fn run(command: SearchCommand, json: bool, data: Option<PathBuf>) -> Result<
             let found = helper(&inst).and_then(|h| h.packs().map_err(|f| Failure::Usage(f.message)));
             let (packs, unavailable, engine) = match found {
                 Err(Failure::Usage(why) | Failure::Data(why)) => (Vec::new(), Some(why), None),
-                Ok(packs) => match helper(&inst)?.works(DEFAULT_PACK) {
+                Ok(packs) => match engine(&inst, &viewer, &packs) {
                     Ok(engine) => (packs, None, Some(engine)),
-                    Err(why) => (packs, Some(why.message), None),
+                    Err(Failure::Usage(why) | Failure::Data(why)) => (packs, Some(why), None),
                 },
             };
             let reader = viewer.reader()?;
@@ -211,14 +249,36 @@ pub fn run(command: SearchCommand, json: bool, data: Option<PathBuf>) -> Result<
             Ok(true)
         }
         SearchCommand::Install { files } => {
-            let id = helper(&inst)?
+            let helper = helper(&inst)?;
+            // Refused before anything is copied. A helper elsewhere says itself where to install.
+            if !helper.is_remote()
+                && let Ok(hello) = helper.hello()
+                && let Some(pack) = hello.packs.iter().find(|p| p.made_of(&files))
+            {
+                refuse_too_small(&inst, &hello, pack)?;
+            }
+            let id = helper
                 .install(&files)
                 .map_err(|why| Failure::Usage(format!("the pack was not installed: {why}")))?;
             print(json, &serde_json::json!({ "installed": id }), || println!("{id} installed"));
             Ok(true)
         }
         SearchCommand::Index { library, threads } => {
-            let engine = engine(&inst)?;
+            // Before the model is loaded: a pack below its minimum is not begun with.
+            let helper = helper(&inst)?;
+            let hello = helper.hello().map_err(unusable)?;
+            let chosen = crate::search::chosen_in(&inst);
+            // The chosen pack's vectors, also while a switch runs. Where it is not installed yet,
+            // after an upgrade, those of the one that answers.
+            let engine = match hello.packs.iter().find(|p| p.id == chosen && p.installed) {
+                Some(pack) => {
+                    if !begun(&inst, &viewer, pack)? {
+                        refuse_too_small(&inst, &hello, pack)?;
+                    }
+                    helper.works(&chosen).map_err(unusable)?
+                }
+                None => engine(&inst, &viewer, &hello.packs)?,
+            };
             if engine.texts_only() {
                 return Err(Failure::Usage(
                     "the search helper is shared and takes no photos: photos are given their vectors by a worker".into(),
@@ -306,7 +366,8 @@ pub fn run(command: SearchCommand, json: bool, data: Option<PathBuf>) -> Result<
             limit,
             text,
         } => {
-            let engine = engine(&inst)?;
+            let packs = helper(&inst)?.packs().map_err(unusable)?;
+            let engine = engine(&inst, &viewer, &packs)?;
             let lib = viewer.library_id(&library)?;
             let query = engine
                 .text(&text)

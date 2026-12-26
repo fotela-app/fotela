@@ -782,7 +782,10 @@ const searchPack = object({
   size: num,
   installed: bool,
   removable: bool,
-  "memory?": object({ minimum: num, recommended: num }),
+  // The model that took its place.
+  "replaced_by?": str,
+  // `short`: the computer search runs on has less than the minimum.
+  "memory?": object({ minimum: num, recommended: num, "short?": bool }),
 });
 export type SearchPack = Infer<typeof searchPack>;
 
@@ -803,7 +806,8 @@ export const searchModel = object({
   speeds: list(str),
   // Photo workers look at the photos: of the speeds, only whether it is paused matters.
   "workers?": bool,
+  // `slow_cpu`: its processor, which it looked at itself, is one the model runs slowly on.
   // `shared`: by several households, for search texts only; `operator`: named in config.toml, not chosen on the page.
-  helper: object({ where: str, "address?": str, "version?": str, "outdated?": bool, "memory?": num, "shared?": bool, "operator?": bool }),
+  helper: object({ where: str, "address?": str, "version?": str, "outdated?": bool, "memory?": num, "slow_cpu?": bool, "shared?": bool, "operator?": bool }),
 });
 export type SearchModel = Infer<typeof searchModel>;

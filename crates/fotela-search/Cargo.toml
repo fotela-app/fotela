@@ -38,6 +38,10 @@ sysinfo.workspace = true
 # EmbeddingGemma 2's pack was checked with 0.23.11 (2026-12-17): every query vector equal to
 # PyTorch's, photos at a median cosine of 0.99998. 0.23.12 gives the same vectors (2026-12-26).
 tract-onnx = "=0.23.12"
+# tract's own model form, which carries 8-bit weights (`eg2q8`), and the attention its photo encoder
+# is written with. Both come with tract-onnx already.
+tract-nnef = { version = "=0.23.12", default-features = false }
+tract-transformers = "=0.23.12"
 # Threads for the matrix products: the indexing speed sets how many.
 tract-linalg = { version = "=0.23.12", features = ["multithread-mm"] }
 # fancy-regex, not onig: Oniguruma is BSD-2-Clause, which is not on the

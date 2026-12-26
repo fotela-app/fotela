@@ -16,7 +16,7 @@ process only.
 The packs the helper knows are listed in the helper itself (`src/pack.rs`), with
 each file's SHA-256 and size and where it is published: a helper on another
 computer downloads and checks a pack on its own. `--models <dir>` names the
-folder packs are installed in, one folder each (`<dir>/eg2/`); `installed.json`
+folder packs are installed in, one folder each (`<dir>/eg2q8/`); `installed.json`
 is written into it last, naming a hash of the files' names, SHA-256s and sizes,
 so a folder that was not fully installed, or holds other files, is not used. A
 new pipeline or new parameters for the same files keep it installed.
@@ -43,7 +43,7 @@ it says so; each answer is one line of JSON.
 
 | Request | Answer |
 | --- | --- |
-| `{"hello": 1}` | `{"helper": "<version>", "pipeline": "...", "memory": <bytes>, "packs": [{"id", "name", "family", "dim", "licence", "size", "identity", "previous", "installed"}]}`: `memory` is the computer's (its container's limit when less); `previous`, the pack's identities under the pipelines kept from before |
+| `{"hello": 1}` | `{"helper": "<version>", "pipeline": "...", "memory": <bytes>, "slow_cpu": <bool>, "packs": [{"id", "name", "family", "dim", "licence", "size", "identity", "previous", "installed", "files"}]}`: `memory` is the computer's (its container's limit when less); `slow_cpu`, its processor is x86_64 without both AVX2 and FMA, on which the model runs slowly; `previous`, the pack's identities under the pipelines kept from before |
 | `{"load": "eg2"}` | `{"identity": "eg2-6fdcc303", "dim": 512}`; the pack in use is let go first |
 | `{"load": "eg2", "identity": "…"}` | the same under one of `previous` (or its own identity); another is refused |
 | `{"load": "eg2", "texts_only": true}` | the same without the photo encoder, about 0.7 GB less memory: texts get the same vectors, and a photo is refused. `hello` says `"loads_texts_only": true` when the helper knows this |
