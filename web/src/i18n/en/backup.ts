@@ -25,7 +25,9 @@ export const backup = {
   password: "Password",
   on: "On",
   off: "Off",
+  encrypted: "The backup is encrypted. It opens with this library's passphrase.",
   externalLibraries: "External libraries",
+  externalEncrypted: "Their photos are encrypted only by the backup password.",
   included: "Included",
   notIncluded: "Not included",
   oldBackups: "Old backups",
@@ -51,5 +53,6 @@ export const backup = {
   save: "Save",
   dirEmpty: "Type the folder.",
   passwordsDiffer: "The two backup passwords are not the same.",
+  externalNeedsPassword: "Set a backup password to include external libraries.",
   passwordShort: "A backup password needs at least 8 characters.",
 } as const;

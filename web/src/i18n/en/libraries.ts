@@ -5,6 +5,7 @@ export const libraries = {
   count: { one: "1 library", other: "{count} libraries" },
   externalShort: "External",
   external: "External library: its photos stay in a folder on the server, which fotela never changes.",
+  externalNotEncrypted: "External library: its photos stay in a folder on the server and are not encrypted. Everything fotela adds to them is.",
   inTrash: { one: "{count} in the trash", other: "{count} in the trash" },
   scanLead: "Adds new photos, follows moved ones and marks missing ones.",
   full: "Read every file again",

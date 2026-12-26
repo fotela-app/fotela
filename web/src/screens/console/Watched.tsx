@@ -8,7 +8,7 @@ import { ErrorText } from "../../shell/ErrorText";
 import { FolderInput } from "../../shell/FolderInput";
 import { useAdministrator } from "../../shell/SettingsFrame";
 import { AddIcon, AlertIcon, Button, Dialog, Disclosure, EyeIcon, Field, FolderIcon, inputClass, Pill, Row, Rows, Segmented, StatusCard } from "../../ui";
-import { ConsolePage, FixedNote, Moment, NeedsLogin, OwnPassword, PathAndReason, Said, useFixed, useLack, useLoginOff, wrongPassword } from "./parts";
+import { ConsolePage, FixedNote, Moment, NeedsLogin, OwnPassword, PathAndReason, Said, useEncrypted, useFixed, useLack, useLoginOff, wrongPassword } from "./parts";
 
 /**
  * A change the server has made and the list does not show yet: the watcher reads watch.json again after
@@ -28,6 +28,7 @@ function shows(state: WatchState, pending: Pending): boolean {
 function AddDialog({ libraries, onClose, onSaved }: { libraries: Library[]; onClose: () => void; onSaved: (pending: Pending) => void }) {
   const change = useChangeWatch();
   const lack = useLack();
+  const encrypted = useEncrypted();
   const [dir, setDir] = useState("");
   const [library, setLibrary] = useState(libraries[0]?.slug ?? "");
   const [deletes, setDeletes] = useState(false);
@@ -59,7 +60,7 @@ function AddDialog({ libraries, onClose, onSaved }: { libraries: Library[]; onCl
   return (
     <Dialog title={t("watched.dialogTitle")} onClose={onClose}>
       <form onSubmit={submit} noValidate className="mt-4 flex flex-col gap-4">
-        <Field label={t("watched.dir")} hint={t("watched.dirHint")} error={problem?.field === "dir" ? problem.text : null}>
+        <Field label={t("watched.dir")} hint={encrypted ? `${t("watched.dirHint")} ${t("watched.notEncrypted")}` : t("watched.dirHint")} error={problem?.field === "dir" ? problem.text : null}>
           {(props) => (
             <FolderInput {...props} value={dir} onChange={setDir} prompt={t("watched.dirPrompt")} />
           )}
@@ -316,6 +317,7 @@ export function Watched() {
   const administrator = useAdministrator();
   const loginOff = useLoginOff();
   const fixed = useFixed("folders");
+  const encrypted = useEncrypted();
   const [pending, setPending] = useState<Pending | null>(null);
   const wait = (one: Pending) => {
     setPending(one);
@@ -355,6 +357,7 @@ export function Watched() {
               {fixed ? <FixedNote /> : loginOff ? <NeedsLogin /> : null}
               <output className="text-muted empty:sr-only">{awaited(state) ? t("watched.pending") : ""}</output>
             </StatusCard>
+            {encrypted ? <p className="text-sm text-muted">{t("watched.notEncrypted")}</p> : null}
             {fixed ? null : (
               <p className="text-sm text-muted">
                 {t("watched.otherService")}{" "}

@@ -91,4 +91,4 @@ A drill by hand on 2026-12-25, in a Linux container with the real HEIC, video an
 
 ## Not built
 
-Originals kept in another storage than the local disk, and a video's thumbnail from only the parts of the file it needs, which would do with less memory. The page does not say yet that photos in a watched folder or an external library are not encrypted.
+Originals kept in another storage than the local disk, and a video's thumbnail from only the parts of the file it needs, which would do with less memory.

@@ -11,7 +11,7 @@ import { OutcomeBar } from "../../shell/outside";
 import { ErrorPage, LoadingPage } from "../../shell/states";
 import { useCurrentLibrary } from "../../shell/useCurrentLibrary";
 import { Button, Field, FolderIcon, inputClass, LaterIcon, Mark } from "../../ui";
-import { OwnPassword, Said, useFixed, useLack, wrongPassword } from "../console/parts";
+import { OwnPassword, Said, useEncrypted, useFixed, useLack, wrongPassword } from "../console/parts";
 import { folderNameOf, isFolderName, planOf, positionOf, resolve, type Server, type Step } from "./steps";
 
 /** What is wrong with a field before anything is sent, said under it. */
@@ -247,6 +247,7 @@ function PhotosStep({ library, onDone }: { library: Library; onDone: (dir: strin
   const change = useChangeWatch();
   const lack = useLack();
   const fixed = useFixed("folders");
+  const encrypted = useEncrypted();
   const [chosen, setSource] = useState<Source>("watch");
   const source = fixed ? "later" : chosen;
   const [dir, setDir] = useState("");
@@ -280,7 +281,7 @@ function PhotosStep({ library, onDone }: { library: Library; onDone: (dir: strin
       </fieldset>
       {source === "watch" ? (
         <>
-          <Field label={t("watched.dir")} hint={t("watched.dirHint")} error={errorOf(problem, "dir")}>
+          <Field label={t("watched.dir")} hint={encrypted ? `${t("watched.dirHint")} ${t("watched.notEncrypted")}` : t("watched.dirHint")} error={errorOf(problem, "dir")}>
             {(props) => (
               <FolderInput {...props} name="dir" value={dir} onChange={setDir} prompt={t("watched.dirPrompt")} />
             )}

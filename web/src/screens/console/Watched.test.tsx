@@ -45,6 +45,20 @@ describe("the watched folders section", () => {
     expect((phone.getByRole("radio", { name: "Delete files" }) as HTMLInputElement).disabled).toBe(false);
   });
 
+  it("says on an encrypted library, and only there, that a watched folder is not", async () => {
+    const said = /Photos in a watched folder are not encrypted until they are imported and removed from it\.$/;
+    const state = { "GET /api/watch": { body: { folders: [] } } };
+    openAt(PATH, { ...state, "GET /api/admin/server": { body: serverState({ mode: "encrypted" }) } });
+    expect(await screen.findByText(said)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Watch a folder" }));
+    expect(within(await screen.findByRole("dialog")).getByText(said)).toBeTruthy();
+    cleanup();
+    const { reads } = openAt(PATH, { ...state, "GET /api/admin/server": { body: serverState() } });
+    await screen.findByText("No folder is watched");
+    await waitFor(() => expect(reads["/api/admin/server"]).toBe(1));
+    expect(screen.queryByText(said)).toBeNull();
+  });
+
   it("says when nothing is watched", async () => {
     openAt(PATH, { "GET /api/watch": { body: { folders: [] } } });
     expect(await screen.findByText("No folder is watched")).toBeTruthy();
