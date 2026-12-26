@@ -16,7 +16,7 @@ process only.
 The packs the helper knows are listed in the helper itself (`src/pack.rs`), with
 each file's SHA-256 and size and where it is published: a helper on another
 computer downloads and checks a pack on its own. `--models <dir>` names the
-folder packs are installed in, one folder each (`<dir>/eg2/`); `installed.json`
+folder packs are installed in, one folder each (`<dir>/eg2q8/`); `installed.json`
 is written into it last, naming a hash of the files' names, SHA-256s and sizes,
 so a folder that was not fully installed, or holds other files, is not used. A
 new pipeline or new parameters for the same files keep it installed.

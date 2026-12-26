@@ -1,7 +1,7 @@
 # A photo worker for fotela on other computers: it makes their thumbnails, faces and search vectors.
 # Whoever runs this computer can see the photos while they are worked on.
 #
-#   docker compose -f compose.worker.yaml run --rm models     # the search model, 1.8 GB; or leave it out
+#   docker compose -f compose.worker.yaml run --rm models     # the search model, 0.9 GB; or leave it out
 #   docker compose -f compose.worker.yaml up -d
 #   docker compose -f compose.worker.yaml exec worker fotela-worker household add <name> --data /worker
 #
@@ -37,7 +37,7 @@ services:
     image: ghcr.io/fotela-app/fotela:latest
     profiles: [setup]
     entrypoint: ["tini", "--", "fotela-search"]
-    command: ["download", "--models", "/models", "eg2"]
+    command: ["download", "--models", "/models", "eg2q8"]
     volumes:
       - models:/models
 

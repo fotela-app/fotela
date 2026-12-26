@@ -261,6 +261,21 @@ describe("the search section", () => {
     await waitFor(() => expect(screen.queryByText("The photo worker cannot be reached.")).toBeNull());
   });
 
+  it("does not offer a model that another took the place of, unless it is installed", async () => {
+    const q8 = { ...eg2, id: "eg2q8", name: "EmbeddingGemma 2 (8-bit)" };
+    const before = { ...eg2, replaced_by: "eg2q8" };
+    const with_ = (installed: boolean) => model({ model: "eg2q8", serving: "eg2q8", packs: [q8, { ...before, installed, removable: installed }] });
+    expect(mismatch(searchModel, with_(false))).toBeNull();
+    openAt(PATH, routes(() => with_(false)));
+    await screen.findByText("Search is ready");
+    expect(pack("EmbeddingGemma 2 (8-bit)")).toBeTruthy();
+    expect(within(screen.getByRole("main")).queryByText("EmbeddingGemma 2", { selector: "span" })).toBeNull();
+    cleanup();
+    openAt(PATH, routes(() => with_(true)));
+    await screen.findByText("Search is ready");
+    expect(within(pack("EmbeddingGemma 2")).getByRole("button", { name: "Delete EmbeddingGemma 2" })).toBeTruthy();
+  });
+
   it("sets the speed", async () => {
     const { sent } = openAt(PATH, { ...routes(), "POST /api/admin/search/indexing": { body: model({ speed: "full" }) } });
     const speed = await screen.findByRole("radiogroup", { name: "Speed of looking at photos" });

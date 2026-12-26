@@ -49,10 +49,10 @@ services:
       # The model alone: the rest of that volume is the search helper's key and households.
       - type: volume
         source: models
-        target: /models/eg2
+        target: /models/eg2q8
         read_only: true
         volume:
-          subpath: eg2
+          subpath: eg2q8
     tmpfs:
       - /worker/scratch:uid=1000,mode=0700,size=2g
     networks: [one, two]
@@ -62,7 +62,7 @@ services:
     image: ghcr.io/fotela-app/fotela:latest
     profiles: [setup]
     entrypoint: ["tini", "--", "fotela-search"]
-    command: ["download", "--models", "/models", "eg2"]
+    command: ["download", "--models", "/models", "eg2q8"]
     volumes: ["models:/models"]
 
 networks:

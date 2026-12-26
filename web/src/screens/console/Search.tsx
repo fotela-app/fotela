@@ -362,6 +362,8 @@ function Pack({ pack, model, fixed, ask }: { pack: SearchPack; model: SearchMode
 function Models({ model, fixed, ask, error }: { model: SearchModel; fixed: boolean; ask: (asking: Asking) => void; error: unknown }) {
   const memory = model.helper.memory;
   const remote = model.helper.where === "remote" ? model.helper.address : undefined;
+  // One that another took the place of is not offered again; it stays while it is there or chosen.
+  const packs = model.packs.filter((pack) => pack.replaced_by === undefined || pack.installed || pack.id === model.model || pack.id === model.download?.model);
   return (
     <Group
       title={t("search.models")}
@@ -378,12 +380,12 @@ function Models({ model, fixed, ask, error }: { model: SearchModel; fixed: boole
       }
     >
       <Rows list>
-        {model.packs.map((pack) => (
+        {packs.map((pack) => (
           <Pack key={pack.id} pack={pack} model={model} fixed={fixed} ask={ask} />
         ))}
       </Rows>
       <ErrorText error={error} />
-      {!fixed && model.helper.shared !== true && model.packs.some((pack) => !pack.installed) ? (
+      {!fixed && model.helper.shared !== true && packs.some((pack) => !pack.installed) ? (
         <Disclosure summary={t("search.installOffline")}>
           <p className="text-sm">{remote !== undefined ? t("search.installHowRemote", { address: remote }) : t("search.installHow")}</p>
         </Disclosure>

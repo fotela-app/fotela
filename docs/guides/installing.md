@@ -35,15 +35,22 @@ search runs on, which may be another one ([search](../architecture/search.md)):
 
 | Search model | Memory: at least | Recommended | Disk |
 |---|---|---|---|
-| EmbeddingGemma 2 | 4 GB | 8 GB | 1.8 GB |
+| EmbeddingGemma 2 (8-bit), the one offered | 2 GB | 4 GB | 0.9 GB |
+| EmbeddingGemma 2, which it took the place of | 4 GB | 8 GB | 1.8 GB |
 
 Below the minimum fotela does not begin to use the model, downloaded or installed from its files, and
-Settings → Search says so. A computer sold with 4 GB passes, though it says a little less. Below 8 GB a
+Settings → Search says so. A computer sold with 2 GB passes, though it says a little less. Below 8 GB a
 switch to another model is made one photo at a time with the model in use waiting, so that the two
 are never in memory together. The model is not part of the release: an administrator downloads it
 in Settings → Search (from the fotela project's release on GitHub, the only connection fotela
 makes for it), or installs it from its files with `fotela search install` on a computer without a
 connection.
+
+**An upgrade to the 8-bit model.** A fotela that uses EmbeddingGemma 2 because nobody chose another moves
+to the 8-bit form by itself: it downloads it, looks at every photo once more in the background, and
+answers searches with the model before until all are done. Then an administrator can delete that one in
+Settings → Search. A fotela whose administrator chose a model stays with it. A search helper on
+another computer has to be upgraded first; until then search goes on as it was.
 
 **The processor.** fotela looks at it by itself. On an Intel or AMD processor without the AVX2 and
 FMA instructions (most made before 2013 by Intel or before 2015 by AMD, and some Pentium, Celeron and
@@ -203,7 +210,7 @@ is meant to be run: one photo of one household at a time, nothing writable but i
 memory only, and no answer from outside to anything it sends by itself. On the worker's computer:
 
 ```sh
-docker compose -f compose.worker.yaml run --rm models    # the search model, 1.8 GB; leave it out for no search
+docker compose -f compose.worker.yaml run --rm models    # the search model, 0.9 GB; leave it out for no search
 docker compose -f compose.worker.yaml up -d
 docker compose -f compose.worker.yaml exec worker fotela-worker household add home --data /worker
 ```
@@ -239,6 +246,12 @@ photos wait for it.
 - **Upgrading.** Upgrade the workers first, then the server. A new worker still reads photos for the search
   model of the version before; an old one may not know a new server's model, and photos then wait. When a
   release has another version of the face model, faces are looked for again once every worker has it.
+- **When the search model changes**, as from EmbeddingGemma 2 to its 8-bit form: take the new Compose file,
+  run its `models` once more, then `up -d --force-recreate worker` (a worker looks at its models when it
+  starts). Leave the model before it in the volume until every fotela has moved over: new photos
+  need it until then. In `compose.households.yaml` the worker is given one model's folder; mount
+  `/models/eg2` beside `/models/eg2q8` in the same way for that time, and run `up -d --force-recreate search`
+  too.
 - **Taking one away.** Remove its entry from `config.toml` and start fotela again. While an entry is
   there, fotela waits for that worker with what only it might do.
 - **`household remove home`** ends a household's access at once.

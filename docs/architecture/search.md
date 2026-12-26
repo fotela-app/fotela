@@ -19,18 +19,23 @@ runs the face models: a crash or a memory spike ends that process, never `serve`
 crate besides `fotela-faces` that may depend on `tract-onnx` (`deny.toml`).
 
 - **Packs.** The helper knows its packs (`pack.rs`): each file's name, SHA-256, size and address.
-  v1 has one, EmbeddingGemma 2 (`eg2`): Google's published photo encoder, a backbone and token
+  The default is `eg2q8`, EmbeddingGemma 2 with its weights in 8 bits; `eg2` is the same model as
+  published, which the default was until 2026-12-26 and which says `replaced_by`. `eg2` is Google's
+  published photo encoder, a backbone and token
   table exported by `scripts/build-search-pack.sh` with pinned versions (the export is written in
   a canonical order, so the bytes and their hashes are the same on every run), the tokenizer, the
-  Apache-2.0 licence and a notice naming the Gemma Prohibited Use Policy.
+  Apache-2.0 licence and a notice naming the Gemma Prohibited Use Policy. `eg2q8` is made from those
+  files by `crates/fotela-search/examples/quantise_pack.rs`, with tract's own 8-bit block weights
+  (Q8_0) in tract's NNEF form, the same bytes on every run: less to download and less memory, not
+  more speed. A file that ends in `.nnef.tar` is read as NNEF, any other as ONNX.
 - **Identity.** A pack's identity names the pack and the preparation of photos and texts
-  (`eg2-6fdcc303`): vectors of one identity are never compared with another's.
+  (`eg2q8-86e5e51a`): vectors of one identity are never compared with another's.
 - **Installing.** `fotela-search install --models <dir> <file>…` (and `fotela search install`)
   copies the files into a staging folder, checking each SHA-256 as it copies, and renames it into
   `<dir>/<id>/` with `installed.json` (a hash of the files) last. The models folder is
   `<cache>/db/models/` (`fotela_store::SearchFolder`): not backed up.
-- **Downloading** (design 3b, the user, 2026-12-17). The files are published as the release
-  `search-eg2-1` of `fotela-app/fotela` on GitHub; their addresses and hashes are in the helper.
+- **Downloading** (design 3b, the user, 2026-12-17). The files are published as the releases
+  `search-eg2q8-1` and `search-eg2-1` of `fotela-app/fotela` on GitHub; their addresses and hashes are in the helper.
   `{"download"}` (and `fotela-search download`) fetches each over HTTPS with `ureq` on the same
   rustls and ring, the certificates checked against the system's own store (`rustls-native-certs`;
   not `webpki-roots`, whose licence is not on the list), https only, redirects included, the
@@ -60,8 +65,8 @@ The helper says in `hello` the `memory` of its computer (its container's limit w
 `quantised-search-pack`, the user, 2026-12-26).
 
 - **A pack has a minimum of memory** (`MEMORY` in `crates/fotela/src/search.rs`, by pack), and is
-  not begun with below it. `too_little_memory` is the one rule: seven eighths of the figure pass, as
-  a computer sold with 4 GB may say 3.7, and so does a computer that does not say. It is asked when
+  not begun with below it: `eg2q8` 2 GB (4 recommended), `eg2` 4 GB (8). `too_little_memory` is the
+  one rule: seven eighths of the figure pass, as a computer sold with 4 GB may say 3.7, and so does a computer that does not say. It is asked when
   an administrator downloads or chooses a pack, by an upgrade's download, by `fotela search install`
   (before anything is copied) and `fotela search index` (before the model is loaded), and by the
   worker's check, which finds a pack put there by hand (`Off::Memory`).
@@ -271,6 +276,12 @@ begins from the one with the most (the chosen pack's first among equals): `servi
   vectors of a pipeline kept from before stay until the helper no longer lists it.
 - **A new pack by default** that is not installed: the switch is held as target trouble holds one,
   and search answers with the old pack; where search is set up the worker downloads it (above).
+  So `eg2q8` takes over from `eg2` where nobody chose a model; `settings.json` naming `eg2` keeps it.
+  Where no photo has a vector yet, an installed pack the default says it replaces (`replaced_by`)
+  answers until the default is installed. The page leaves out a replaced pack that is not installed.
+- **`fotela search`** follows `settings.json` as `serve` does: `query` and `status` use the pack that
+  answers. `index` gives vectors under the chosen pack when it is installed, so that somebody who
+  only uses the command line can move over too.
 - **A remote helper not upgraded** keeps answering under its own identity; the admin answer's
   `helper.outdated` says its version is not fotela's. **One upgraded while `serve` runs** is
   noticed when fotela connects to it again: the connection loads the identity in use (a pipeline it
