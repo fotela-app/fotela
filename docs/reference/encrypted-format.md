@@ -134,7 +134,7 @@ L       sealed text ‖ tag (16)
 - Every sealing is XChaCha20-Poly1305 with a random 24-byte nonce. AAD = `fotela v1 keyring` ‖ `/passphrase`, `/recovery`, `/system`, or `/library/` ‖ the library's id as text. So no entry can take another's place.
 - Changing the passphrase replaces `passphrase` and touches no other file.
 
-**The recovery code** is 128 random bits as 26 characters of Crockford's base 32, in groups: `XXXXX-XXXXX-XXXXX-XXXXX-XXXXXX`. A passphrase that fotela makes looks the same. Anything typed that reads as such a code, whatever its case, spaces and hyphens, and with `O` for 0 and `I` or `L` for 1, goes into Argon2id as the 26 capitals. Anything else is a passphrase of the person's own, and goes in as the bytes that were typed, without the line end. It has only the printable characters of ASCII: another keyboard may build `é` from other bytes, and would lock its owner out.
+**The recovery code** is 128 random bits as 26 characters of Crockford's base 32, in groups: `XXXXX-XXXXX-XXXXX-XXXXX-XXXXXX`. Anything typed that reads as such a code, whatever its case, spaces and hyphens, and with `O` for 0 and `I` or `L` for 1, goes into Argon2id as the 26 capitals. Anything else is a passphrase of the person's own, and goes in as the bytes that were typed, without the line end. It has only the printable characters of ASCII: another keyboard may build `é` from other bytes, and would lock its owner out.
 
 ### A.6 Test vectors
 
