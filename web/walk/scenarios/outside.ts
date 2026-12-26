@@ -140,6 +140,7 @@ export async function outside(report: Report, ctx: Ctx): Promise<void> {
             if ((await dialog.getByLabel(jobsWords.yourPassword, { exact: true }).count()) !== 0) throw new Error("a password is asked of a person who has none");
             service.asksFirst = true;
             await again.click();
+            await page.getByRole("heading", { name: NAME, exact: true }).waitFor();
             // Somebody else is signed in there: it is not Anna who asked.
             service.who = "user-0002";
             await page.reload();
