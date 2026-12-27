@@ -1,11 +1,12 @@
 //! A backup of originals that are in a storage, made by the real server: they are copied ahead
-//! while joining, making a library and emptying the trash go on, and the trash is only emptied
-//! while the newest backup's copies are there. Every test needs restic; without it they say
+//! while joining, making a library and emptying the trash go on, putting files back keeps nothing
+//! else waiting, and the trash is only emptied while the newest backup's copies are there. Every test needs restic; without it they say
 //! `NOT TESTED` (and fail when `FOTELA_TEST_BACKUP=works`).
 
 use crate::common::*;
 use crate::storage_behind::TUNED;
 use fotela_media::testkit::{JpegSpec, jpeg};
+use fotela_store::backup::{Busy, Taken};
 use serde_json::{Value, json};
 use std::ffi::OsStr;
 use std::path::PathBuf;
@@ -149,6 +150,41 @@ impl Page {
         assert!(running["files_done"].as_u64() < running["files_total"].as_u64(), "{now:#}");
     }
 
+    /// Somebody joins, a library is made and a watched folder is added.
+    #[track_caller]
+    fn others_go_on(&self, world: &World) {
+        self.done("/api/admin/libraries", json!({ "slug": "pets" }));
+        let invitation = json!({
+            "name": "Ben",
+            "role": "member",
+            "grants": [{ "library": "family", "level": "reader" }],
+            "own_library": false,
+        });
+        let token = self.done("/api/v1/invitations", invitation).json()["token"].clone();
+        let joining = json!({ "token": token, "login": "ben", "name": "Ben", "password": BEN });
+        let joined = self.server.post("/api/join", &joining.to_string(), &[]);
+        assert!(joined.status < 300, "{}", String::from_utf8_lossy(&joined.body));
+        let watched = world.cli.dir.path().join("watched");
+        std::fs::create_dir(&watched).unwrap();
+        let folder = json!({ "dir": watched, "library": "family", "delete_after_import": false, "password": PASSWORD });
+        self.done("/api/admin/watch", folder);
+    }
+
+    /// Look for what is missing, and begin to put it back.
+    fn put_back(&self) -> Value {
+        self.done("/api/backup/look", json!({ "full": false }));
+        until("the look to end", || self.get("/api/backup/look").get("look_id").is_some());
+        let found = self.get("/api/backup/look");
+        self.done("/api/backup/put-back", json!({ "look_id": found["look_id"] }));
+        found
+    }
+
+    #[track_caller]
+    fn assert_putting_back(&self) {
+        let jobs = self.get("/api/admin/jobs");
+        assert_eq!(jobs["beside"]["kind"], "put_back", "{jobs:#}");
+    }
+
     /// How the backup that runs ended.
     fn finished(&self) -> Value {
         until("the backup to end", || self.backup().get("running").is_none());
@@ -185,21 +221,7 @@ fn while_originals_are_copied_ahead_somebody_joins_and_a_library_is_made() {
     world.account();
     let page = Page::open(&world.cli, TUNED, &[HELD]);
     page.start_held();
-    page.done("/api/admin/libraries", json!({ "slug": "pets" }));
-    let invitation = json!({
-        "name": "Ben",
-        "role": "member",
-        "grants": [{ "library": "family", "level": "reader" }],
-        "own_library": false,
-    });
-    let token = page.done("/api/v1/invitations", invitation).json()["token"].clone();
-    let joining = json!({ "token": token, "login": "ben", "name": "Ben", "password": BEN });
-    let joined = page.server.post("/api/join", &joining.to_string(), &[]);
-    assert!(joined.status < 300, "{}", String::from_utf8_lossy(&joined.body));
-    let watched = world.cli.dir.path().join("watched");
-    std::fs::create_dir(&watched).unwrap();
-    let folder = json!({ "dir": watched, "library": "family", "delete_after_import": false, "password": PASSWORD });
-    page.done("/api/admin/watch", folder);
+    page.others_go_on(&world);
     page.assert_copying();
     assert_eq!(page.finished()["complete"], true);
 }
@@ -325,6 +347,152 @@ fn a_server_that_is_stopped_while_it_copies_ends_soon_and_the_next_backup_fetche
     }
     assert_eq!(world.copies().len(), there.len() + 3);
     assert_eq!(written(&kept), before);
+}
+
+/// Holds putting back up after its first batch, while it has the claim on the copies.
+const PUTTING_BACK: (&str, &str) = ("FOTELA_FAILPOINT", "backup.put_back_batch:pause=20000");
+
+/// A backup of all, and then an original that the storage lost.
+fn lost_one(world: &World) {
+    world.account();
+    world.cli.run(&["backup", "push"]).ok();
+    let storage = world.cli.storage.as_ref().unwrap();
+    storage.set_file(&photos(storage)[0], None);
+}
+
+fn photos(storage: &fotela_store::s3::pretend::Pretend) -> Vec<String> {
+    let mut names = storage.originals();
+    names.retain(|name| !name.ends_with("/greeting"));
+    names
+}
+
+#[test]
+fn while_files_are_put_back_somebody_joins_a_library_is_made_and_a_verify_and_a_backup_run_to_their_end() {
+    let Some(world) = world() else { return };
+    lost_one(&world);
+    let page = Page::open(&world.cli, TUNED, &[PUTTING_BACK]);
+    page.known();
+    page.put_back();
+    until("the putting back to be held up", || {
+        page.log.has_said("failpoint backup.put_back_batch reached")
+    });
+    page.others_go_on(&world);
+    page.done("/api/admin/verify", json!({ "full": false }));
+    until("the verify to end", || page.get("/api/admin/jobs").get("running").is_none());
+    let before = page.backup()["last"]["backup_id"].clone();
+    page.done("/api/backup/start", json!({}));
+    let last = page.finished();
+    assert_eq!(last["complete"], true, "{last:#}");
+    assert_ne!(last["backup_id"], before);
+    page.assert_putting_back();
+    // What the two of them claimed is kept until the later one has ended.
+    let taken = |what| Busy::take(&world.repo, what).unwrap();
+    assert!(matches!(taken("prune"), Taken::Held(held) if held.what == "put-back"));
+
+    until("the putting back to end", || {
+        page.get("/api/admin/jobs").get("beside").is_none()
+    });
+    let jobs = page.get("/api/admin/jobs");
+    let ended = &jobs["last"]["put_back"];
+    assert_eq!(
+        (&ended["ok"], &ended["findings"]["done"]),
+        (&json!(true), &json!(1)),
+        "{ended:#}"
+    );
+    assert!(matches!(taken("prune"), Taken::Got(_)));
+}
+
+#[test]
+fn while_files_are_put_back_a_look_a_second_putting_back_a_copy_and_another_folder_are_refused() {
+    let Some(world) = world() else { return };
+    lost_one(&world);
+    let page = Page::open(&world.cli, TUNED, &[PUTTING_BACK]);
+    let found = page.put_back();
+    let (other, copy) = (world.cli.dir.path().join("other"), world.cli.dir.path().join("copy"));
+    std::fs::create_dir(&other).unwrap();
+    let asked = [
+        (
+            "/api/backup/folder",
+            json!({ "dir": other, "external": false, "password": PASSWORD, "backup_password": "of the backup" }),
+        ),
+        (
+            "/api/backup/copy",
+            json!({ "backup_id": "any", "dir": copy, "password": PASSWORD }),
+        ),
+        ("/api/backup/look", json!({ "full": false })),
+        ("/api/backup/put-back", json!({ "look_id": found["look_id"] })),
+    ];
+    for (path, body) in asked {
+        let reply = page.post(path, body);
+        assert_eq!(
+            (reply.status, &reply.json()["error"]),
+            (409, &json!("missing files are being put back")),
+            "{path}"
+        );
+    }
+    page.assert_putting_back();
+}
+
+/// Only lease mode has a signal stop a job before the process ends.
+#[cfg(unix)]
+#[test]
+fn a_server_that_is_stopped_while_putting_back_waits_for_room_ends_soon_and_the_rest_follows() {
+    use fotela_store::s3::pretend::Trouble;
+    let Some(world) = world() else { return };
+    world.more();
+    world.cli.run(&["backup", "push"]).ok();
+    let storage = world.cli.storage.as_ref().unwrap();
+    let lost = photos(storage);
+    lost.iter().for_each(|name| storage.set_file(name, None));
+    std::fs::remove_file(world.cli.data().join(".fotela-lock/mode")).unwrap();
+    let lease = [("FOTELA_LOCK", "lease")];
+    // One original may wait for the storage, and nothing gives up.
+    let tight = format!("{TUNED},originals_pause_ms=60000,originals_waiting_bytes=1");
+    let (mut server, log) = serve(&world.cli, &tight, &lease);
+    let get = |server: &Server, path: &str| server.request(path, &[]).json();
+    let look = |server: &Server| {
+        assert_eq!(server.post("/api/backup/look", r#"{"full":false}"#, &[]).status, 202);
+        until("the look to end", || get(server, "/api/backup/look").get("look_id").is_some());
+        get(server, "/api/backup/look")
+    };
+    let put = |server: &Server, found: &Value| {
+        let body = json!({ "look_id": found["look_id"] }).to_string();
+        assert_eq!(server.post("/api/backup/put-back", &body, &[]).status, 202);
+    };
+    let found = look(&server);
+    assert_eq!(found["held"], lost.len(), "{found:#}");
+    // It takes nothing, so that the first one keeps the room.
+    storage.trouble(Trouble {
+        away: true,
+        ..Default::default()
+    });
+    put(&server, &found);
+    until("the first one to be back", || {
+        get(&server, "/api/admin/jobs")["beside"]["progress"]["done"] == 1
+    });
+
+    let asked = Instant::now();
+    let kill = std::process::Command::new("kill")
+        .args(["-s", "TERM", &server.child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(kill.success());
+    until("the server to end", || server.child.try_wait().unwrap().is_some());
+    let taken = asked.elapsed();
+    assert!(taken < Duration::from_millis(2500), "{taken:?}");
+    drop(log);
+
+    storage.trouble(Trouble::default());
+    let (server, _log) = serve(&world.cli, TUNED, &lease);
+    let found = look(&server);
+    assert_eq!(found["held"], lost.len() - 1, "{found:#}");
+    put(&server, &found);
+    until("the rest to be back", || {
+        get(&server, "/api/admin/jobs").get("beside").is_none()
+    });
+    let ended = get(&server, "/api/admin/jobs");
+    assert_eq!(ended["last"]["put_back"]["ok"], true, "{ended:#}");
+    until("all to be in the storage", || photos(storage) == lost);
 }
 
 /// The newest backup lacks a copy: nothing is emptied until the next backup.

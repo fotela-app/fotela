@@ -8,10 +8,10 @@
 //! time works in the folder's copies ([`Busy`]).
 
 use super::push::{Step, repository};
-use super::{Progress, tool_error};
+use super::{Claim, Progress, Target, tool_error};
 use crate::{Error, Instance, Result, Tuning, failpoint};
 use fotela_protocol::{BackupDoc, CopyState, LibraryId, ListedOriginal, ORIGINALS_LIST, OriginalsList};
-use fotela_store::backup::{BackupSource, Busy, Copies, CopyDone, Have, Original, Problem, Repo, Taken, ToolError, Wrong};
+use fotela_store::backup::{BackupSource, Busy, Copies, CopyDone, Have, Original, Problem, Repo, ToolError, Wrong};
 use fotela_store::{Known, StoreError, Stores};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -55,6 +55,7 @@ pub struct Ahead {
     doc: BackupDoc,
     how: How,
     wanted: Option<Vec<Original>>,
+    claim: Claim,
 }
 
 /// What a backup has to copy.
@@ -83,11 +84,19 @@ impl Instance {
             doc,
             how: How::of(&self.env.tuning),
             wanted: None,
+            claim: Claim::default(),
         }))
     }
 }
 
 impl Ahead {
+    /// For a server that may put files back from the same folder meanwhile: `target` is what that
+    /// reads, and the two hold the copies together.
+    pub fn beside(mut self, target: &Target) -> Ahead {
+        self.claim = target.claim.clone();
+        self
+    }
+
     fn wanted(&mut self) -> Result<Vec<Original>> {
         match self.wanted.take() {
             Some(wanted) => Ok(wanted),
@@ -116,7 +125,7 @@ impl Ahead {
     pub fn run(mut self, progress: Report<'_>, stop: &AtomicBool) -> Result<Copied> {
         // Before anything is written: the disk may be another one, or not there.
         repository(self.tool_dir.as_deref(), &self.doc)?;
-        let mut copied = Copied::take(&self.source, &self.doc.dir, self.how)?;
+        let mut copied = Copied::take(&self.source, &self.doc.dir, self.how, &self.claim)?;
         let wanted = self.wanted()?;
         let (named, _) = named(self.source.stores(), &wanted);
         copied.copy_lacking(self.source.stores(), &named, progress, stop)?;
@@ -246,11 +255,8 @@ enum Work {
 
 impl Copied {
     /// Waits for nobody: refused while another program works in the copies.
-    pub(super) fn take(source: &BackupSource, dir: &str, how: How) -> Result<Copied> {
-        let busy = match Busy::take(Path::new(dir), "backup")? {
-            Taken::Got(busy) => Arc::new(busy),
-            Taken::Held(held) => return Err(super::held(dir, &held)),
-        };
+    pub(super) fn take(source: &BackupSource, dir: &str, how: How, claim: &Claim) -> Result<Copied> {
+        let busy = claim.take(dir, "backup")?.map_err(|held| super::held(dir, &held))?;
         let copies = Copies::held(Path::new(dir), how.durable, busy.clone());
         for lib in source.stores().libraries()? {
             if source.stores().has_storage(&lib.library_id) {

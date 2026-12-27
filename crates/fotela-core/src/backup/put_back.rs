@@ -38,13 +38,13 @@ use fotela_protocol::{
     AssetId, BlobEntry, ContentHash, CopyState, EXTRACTOR_VERSION, Exif, LibraryDoc, LibraryId, Locator, Sidecar, SidecarFile,
     SidecarKey, Source, Stub, Timestamp,
 };
-use fotela_store::backup::{Busy, Candidate, Copies, PutBackSource, Repo, Scratch, Taken, ToolError};
+use fotela_store::backup::{Busy, Candidate, Copies, PutBackSource, Repo, Scratch, ToolError};
 use fotela_store::{DocScope, Promised, Staged, StoreError, Stores, Waits};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// At most this many files, or about this many bytes, come out at a time.
@@ -634,7 +634,9 @@ pub fn look(
     let has_copies = Copies::is_there(target.dir())?;
     let mut beside = BTreeSet::new();
     for (n, backup) in backups.iter().enumerate() {
-        if wanted.iter().all(|w| w.first.is_some()) {
+        // Where the folder has copies, an older backup is asked for its list also then: putting
+        // back goes on to it when what a newer one holds is damaged.
+        if wanted.iter().all(|w| w.first.is_some()) && !(has_copies && wanted.iter().any(Wanted::is_original)) {
             break;
         }
         let cut = part_of(backup, "cut").filter(|_| has_copies);
@@ -1190,12 +1192,15 @@ impl Look {
             stop,
             tools: None,
             claim: None,
+            failed: Vec::new(),
         };
         let open = hand.bring_back(originals, &mut report, &tell)?;
         // Given back at once: nothing below reads a copy.
         hand.claim = None;
         if report.ended.is_some() {
-            self.wanted = [open, sidecars, remade, none].into_iter().flatten().collect();
+            // Those that went wrong are tried again with the rest.
+            let failed = std::mem::take(&mut hand.failed);
+            self.wanted = [open, failed, sidecars, remade, none].into_iter().flatten().collect();
             return Ok(report);
         }
         report.left.extend(open.iter().map(|w| left(&w.slug, &w.at, IN_NO_BACKUP)));
@@ -1302,7 +1307,9 @@ struct Hand<'a> {
     stop: &'a AtomicBool,
     tools: Option<(Repo, Scratch)>,
     /// On the folder's copies of originals, from the first that is read to the last.
-    claim: Option<Busy>,
+    claim: Option<Arc<Busy>>,
+    /// Those the writer could not put back.
+    failed: Vec<Wanted>,
 }
 
 impl Hand<'_> {
@@ -1314,9 +1321,9 @@ impl Hand<'_> {
         let look = self.look;
         let reads_copies = |w: &Wanted| w.is_original() && w.first.is_some_and(|n| look.beside.range(n..).next().is_some());
         if open.iter().any(reads_copies) {
-            match Busy::take(Path::new(dir), "put-back")? {
-                Taken::Got(busy) => self.claim = Some(busy),
-                Taken::Held(held) => {
+            match self.target.claim.take(dir, "put-back")? {
+                Ok(busy) => self.claim = Some(busy),
+                Err(held) => {
                     report.ended = Some(super::held(dir, &held).to_string());
                     return Ok(open);
                 }
@@ -1360,13 +1367,7 @@ impl Hand<'_> {
                 if self.stop.load(Ordering::SeqCst) {
                     return Err(stopped());
                 }
-                let ended = match &self.claim {
-                    Some(claim) if !claim.is_ours()? => Some(format!(
-                        "backup folder {dir}: this stood still for so long that another program took the originals there over"
-                    )),
-                    _ => None,
-                };
-                let next = match ended {
+                let next = match self.claim_lost()? {
                     Some(why) => Err(why),
                     None => match batch(&look.source, &mut now)? {
                         Some(next) => Ok(next),
@@ -1385,10 +1386,23 @@ impl Hand<'_> {
                         return Ok(open);
                     }
                 };
-                let came = match snapshot {
+                // There was room: whatever waits and ails from here on is counted anew.
+                (patience.waits, patience.away) = (None, None);
+                let mut came = match snapshot {
                     Some(snapshot) => fetch(&look.source, repo, snapshot, batch, scratch, brought, self.stop).map_err(trouble)?,
                     None => read_copies(&look.source, &copies, batch)?,
                 };
+                // A copy that could not be read says nothing when the folder has gone away, which is
+                // an error here, or is no longer ours.
+                if snapshot.is_none()
+                    && came.iter().any(|(_, found)| found.is_none())
+                    && let Some(why) = self.claim_lost()?
+                {
+                    report.ended = Some(why);
+                    came.iter_mut().for_each(|(w, _)| w.copy_is_wrong = false);
+                    open.extend(came.into_iter().map(|(w, _)| w).chain(now));
+                    return Ok(open);
+                }
                 let mut right = Vec::new();
                 for (w, found) in came {
                     match found {
@@ -1401,11 +1415,14 @@ impl Hand<'_> {
                     match put {
                         Ok(true) => report.done += 1,
                         Ok(false) => {}
-                        Err(why) => report.left.push(Left {
-                            library: w.slug,
-                            file: w.at.shown().to_owned(),
-                            why,
-                        }),
+                        Err(why) => {
+                            report.left.push(Left {
+                                library: w.slug.clone(),
+                                file: w.at.shown().to_owned(),
+                                why,
+                            });
+                            self.failed.push(w);
+                        }
                     }
                 }
                 failpoint::hit("backup.put_back_batch");
@@ -1413,6 +1430,17 @@ impl Hand<'_> {
             }
         }
         Ok(open)
+    }
+
+    /// Why the folder's copies are not this one's any more. An error when the folder is away.
+    fn claim_lost(&self) -> Result<Option<String>> {
+        let dir = &self.target.doc.dir;
+        Ok(match &self.claim {
+            Some(claim) if !claim.is_ours()? => Some(format!(
+                "backup folder {dir}: this stood still for so long that another program took the originals there over"
+            )),
+            _ => None,
+        })
     }
 }
 

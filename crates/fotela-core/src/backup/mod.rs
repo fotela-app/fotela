@@ -20,7 +20,7 @@ use crate::{Error, Instance, Result, io_err};
 use fotela_protocol::backup::{BACKUP_DOC, BACKUP_VERSION, BackupTags, Part};
 use fotela_protocol::{BackupDoc, InstanceId, LibraryDoc, Mode, Slug};
 pub use fotela_store::backup::Progress;
-use fotela_store::backup::{BackupTool, Copies, Held, Repo, Snapshot, ToolError};
+use fotela_store::backup::{BackupTool, Busy, Copies, Held, Repo, Snapshot, Taken, ToolError};
 use fotela_store::{DocScope, Keys};
 pub use keep::{Backup, Figures, Kept, Listed, ListedPart, Listing, Plan, Pruned, Reason, Verified, list, plan, prune, verify};
 pub use originals::{Ahead, Copied, ToFetch};
@@ -33,6 +33,7 @@ pub use restore::{
 pub use restore_storage::{InStorage, Whose};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, Weak};
 
 /// What a person is told about the backup that is set up. Never the password.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -371,6 +372,7 @@ impl Instance {
             instance: self.doc.instance_id.clone(),
             keys: self.keys(),
             doc,
+            claim: Claim::default(),
         }))
     }
 
@@ -458,6 +460,33 @@ pub struct Target {
     /// What a copy of an encrypted data directory is opened with: nobody is there to be asked.
     keys: Option<Keys>,
     doc: BackupDoc,
+    claim: Claim,
+}
+
+/// The claim on the folder's copies ([`Busy`]) that a backup and a putting back of one server share:
+/// neither moves or removes a copy the other reads. It is given back with the later of the two.
+/// Whoever does remove some, and every other program, is kept out as ever.
+#[derive(Clone, Default)]
+struct Claim(Arc<Mutex<Weak<Busy>>>);
+
+impl Claim {
+    /// `Err` inside: who has it.
+    fn take(&self, dir: &str, what: &str) -> Result<std::result::Result<Arc<Busy>, Held>> {
+        let mut shared = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(busy) = shared.upgrade()
+            && busy.is_ours()?
+        {
+            return Ok(Ok(busy));
+        }
+        Ok(match Busy::take(Path::new(dir), what)? {
+            Taken::Got(busy) => {
+                let busy = Arc::new(busy);
+                *shared = Arc::downgrade(&busy);
+                Ok(busy)
+            }
+            Taken::Held(held) => Err(held),
+        })
+    }
 }
 
 impl Target {

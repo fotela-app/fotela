@@ -467,14 +467,21 @@ impl Originals {
 
     /// How long the file is, sealed as it lies there.
     pub fn len(&self, id: &str) -> Result<Option<u64>> {
-        let Some(there) = self.only_there(id)? else {
-            return self.local.len(id);
-        };
-        let len = there.client().len(&there.name(id)).map_err(unreachable)?;
-        if len.is_none() {
-            there.doubt(id);
+        // The mover may remove the one here between the two looks: then it is in the storage.
+        for _ in 0..2 {
+            if let Some(there) = self.only_there(id)? {
+                let len = there.client().len(&there.name(id)).map_err(unreachable)?;
+                if len.is_none() {
+                    there.doubt(id);
+                }
+                return Ok(len);
+            }
+            let len = self.local.len(id)?;
+            if len.is_some() || self.there.is_none() {
+                return Ok(len);
+            }
         }
-        Ok(len)
+        Ok(None)
     }
 
     /// What can be said of the original without asking the storage. The length is of the file as it

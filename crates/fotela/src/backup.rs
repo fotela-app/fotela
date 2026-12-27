@@ -461,7 +461,14 @@ pub(crate) async fn start(desk: &Arc<BackupDesk>, writer: &Writer) -> Result<(),
             continue;
         }
         let (begin, step) = match ahead {
-            Some(ahead) => (Begin::CopyAhead(Box::new(ahead)), Step::Originals),
+            Some(ahead) => {
+                // Files may be put back from the same folder meanwhile.
+                let ahead = match &now.target {
+                    Some(target) => ahead.beside(target),
+                    None => ahead,
+                };
+                (Begin::CopyAhead(Box::new(ahead)), Step::Originals)
+            }
             None => {
                 let ticket = desk.jobs.begin(Kind::Backup, None).map_err(Refused::Busy)?;
                 (Begin::Cut(ticket), Step::Files)

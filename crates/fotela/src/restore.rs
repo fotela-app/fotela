@@ -4,9 +4,11 @@
 //!
 //! The list is read on a thread of its own and kept ([`refresh`]): a request
 //! gets the last reading at once, so a share that hangs holds no page up.
-//! Looking, putting back and copying are jobs of the server's one desk. All
-//! of them run beside the writer; putting back hands it one short job per
-//! batch, and none of those can stop it.
+//! Looking and copying are jobs of the server's one desk. Putting back is a
+//! job beside it, because it may have to wait for a storage for days, and
+//! nothing else of the server waits for that. One of the three runs at a time
+//! ([`Known::busy`]). All run beside the writer; putting back hands it one
+//! short job per batch, and none of those can stop it.
 
 use crate::auth::Identity;
 use crate::backup::{BackupDesk, abandoned, answer, refused, stop_with};
@@ -41,7 +43,8 @@ pub(crate) struct Known {
     again: bool,
     /// What the last look found, until it is put back or looked for again.
     look: Option<Found>,
-    /// A job of this module runs: what it does, for whoever would set another folder.
+    /// A job of this module runs: what it does, for whoever would start another
+    /// or set another folder.
     pub(crate) busy: Option<&'static str>,
 }
 
@@ -181,7 +184,7 @@ fn conflict(message: impl Into<Message>) -> Response {
     Failure(StatusCode::CONFLICT, message.into()).into_response()
 }
 
-/// The desk held for a job of this module, and the folder it reads.
+/// A job of this module, and the folder it reads.
 struct Job {
     desk: Arc<BackupDesk>,
     /// `None` once the job has ended.
@@ -191,7 +194,8 @@ struct Job {
 }
 
 impl Job {
-    /// Take the desk. `Err`: the answer that refuses the request.
+    /// Take the desk, or for putting back the place beside it. `Err`: the
+    /// answer that refuses the request.
     fn begin(app: &App, kind: Kind, busy: &'static str) -> Result<Job, Box<Response>> {
         if app.writer.stopped() {
             let stopped = Error::Environment("the writer has stopped".into());
@@ -213,7 +217,14 @@ impl Job {
         if now.copying_ahead() {
             return Err(Box::new(conflict("a backup is running")));
         }
-        let ticket = desk.jobs.begin(kind, None).map_err(|running| Box::new(conflict(running)))?;
+        if let Some(busy) = now.restore.busy {
+            return Err(Box::new(conflict(busy)));
+        }
+        let ticket = match kind {
+            Kind::PutBack => desk.jobs.begin_beside(kind),
+            _ => desk.jobs.begin(kind, None),
+        };
+        let ticket = ticket.map_err(|running| Box::new(conflict(running)))?;
         now.restore.busy = Some(busy);
         let generation = now.generation;
         drop(now);
@@ -229,7 +240,7 @@ impl Job {
         self.ticket.as_ref().expect("the job has not ended")
     }
 
-    /// The flag goes before the desk is free: the next job sets it again.
+    /// The flag goes before the job is said to have ended: the next one sets it again.
     fn ended(&mut self) -> Option<Ticket> {
         let ticket = self.ticket.take()?;
         self.desk.now().restore.busy = None;

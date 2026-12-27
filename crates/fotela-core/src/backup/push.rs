@@ -2,7 +2,7 @@
 //! (slow, anywhere). Brief 05.
 
 use super::originals::{self, Copied, How};
-use super::{Progress, no_restic, own_snapshots, tool_error};
+use super::{Claim, Progress, no_restic, own_snapshots, tool_error};
 use crate::{Error, Instance, Result, failpoint};
 use fotela_protocol::{BackupDoc, BackupTags, ContentHash, InstanceId, LibraryId, ORIGINALS_LIST, Part, Slug};
 use fotela_store::backup::{BackupSource, BackupTool, Cut, Repo, Run, ToolError, Wrong};
@@ -206,7 +206,7 @@ impl Begun {
                     // The other folder is given back first.
                     other => {
                         drop(other);
-                        Copied::take(&source, &dir, how)?
+                        Copied::take(&source, &dir, how, &Claim::default())?
                     }
                 };
                 let lists: Vec<&str> = (earlier.iter().rev())
