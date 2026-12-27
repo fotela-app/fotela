@@ -5,7 +5,7 @@
 //! A long job (a backup, a scan, a verify, emptying the trash, downloading the
 //! search model) runs one at a time, server-wide: a second start while one runs
 //! is refused with a sentence naming the one that runs. Putting files back from
-//! a backup is the one job beside them ([`Jobs::begin_beside`]).
+//! a backup, or copying one, is the job beside them ([`Jobs::begin_beside`]).
 //! The desk keeps what runs, how far it has come, and how the last job of
 //! each kind ended. What a job does is its own module's; the desk only
 //! knows that it runs. A change to what `serve` built at startup (a watched
@@ -69,6 +69,8 @@ struct Running {
     total: u64,
     /// What it is doing now, for a job of more than one part.
     step: Option<&'static str>,
+    /// Of a copy into a storage: its bucket and the folder there.
+    storage: Option<(String, String)>,
 }
 
 impl Running {
@@ -104,8 +106,8 @@ struct Last {
 #[derive(Default)]
 struct Now {
     running: Option<Running>,
-    /// Putting files back, which may take days and keeps nothing else waiting. What works on the same
-    /// files or the same backup folder asks the backup desk (`Known::busy`).
+    /// Putting files back or copying a backup, which may take days and keeps nothing else waiting.
+    /// What works on the same files or the same backup folder asks the backup desk (`Known::busy`).
     beside: Option<Running>,
     /// Changes being made now. They do not keep one another out: each is a
     /// job of the writer thread, which makes them one after the other.
@@ -132,8 +134,8 @@ impl Now {
     }
 }
 
-/// One long job at a time, server-wide, with putting files back beside it, and how the last of each
-/// kind ended.
+/// One long job at a time, server-wide, with putting files back or a copy beside it, and how the last
+/// of each kind ended.
 #[derive(Default)]
 pub(crate) struct Jobs {
     now: Mutex<Now>,
@@ -182,6 +184,7 @@ impl Jobs {
             done: 0,
             total: 0,
             step: None,
+            storage: None,
         });
         Ok(Ticket {
             jobs: self.clone(),
@@ -204,7 +207,7 @@ impl Jobs {
     }
 
     /// What `GET /api/admin/jobs` answers: `running` while a job runs, `beside`
-    /// while files are put back, and `last`, by kind, how the last of each ended.
+    /// while files are put back or a backup is copied, and `last`, by kind, how the last of each ended.
     pub(crate) fn answer(&self) -> serde_json::Value {
         let now = self.now();
         let mut out = serde_json::json!({ "last": {} });
@@ -220,6 +223,9 @@ impl Jobs {
             }
             if let Some(slug) = &r.library {
                 out[name]["library"] = slug.as_str().into();
+            }
+            if let Some((bucket, folder)) = &r.storage {
+                out[name]["storage"] = serde_json::json!({ "bucket": bucket, "folder": folder });
             }
         }
         for (kind, l) in &now.last {
@@ -286,6 +292,13 @@ impl Ticket {
     pub(crate) fn step(&self, step: &'static str, done: u64, total: u64) {
         if let Some(r) = self.jobs.now().at(self.place) {
             (r.step, r.done, r.total) = (Some(step), done, total);
+        }
+    }
+
+    /// The job writes into this folder of this bucket.
+    pub(crate) fn storage(&self, bucket: String, folder: String) {
+        if let Some(r) = self.jobs.now().at(self.place) {
+            r.storage = Some((bucket, folder));
         }
     }
 

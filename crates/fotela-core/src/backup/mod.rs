@@ -368,7 +368,7 @@ impl Instance {
 
     /// The backup that is set up, if any, for looking at on another thread.
     pub fn backup_target(&self) -> Result<Option<Target>> {
-        let own = crate::config::originals_settings_at(&self.root)?;
+        let own = self.originals_settings()?;
         Ok(self.backup_doc()?.map(|doc| Target {
             tool_dir: self.env.storage.backup_tool.clone(),
             memory_dir: self.env.storage.memory_dir.clone(),

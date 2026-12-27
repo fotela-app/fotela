@@ -4,11 +4,11 @@
 //!
 //! The list is read on a thread of its own and kept ([`refresh`]): a request
 //! gets the last reading at once, so a share that hangs holds no page up.
-//! Looking and copying are jobs of the server's one desk. Putting back is a
-//! job beside it, because it may have to wait for a storage for days, and
-//! nothing else of the server waits for that. One of the three runs at a time
-//! ([`Known::busy`]). All run beside the writer; putting back hands it one
-//! short job per batch, and none of those can stop it.
+//! Looking is a job of the server's one desk. Putting back and copying are
+//! jobs beside it, because they may take days, and nothing else of the server
+//! waits for that. One of the three runs at a time ([`Known::busy`]). All run
+//! beside the writer; putting back hands it one short job per batch, and none
+//! of those can stop it.
 
 use crate::auth::Identity;
 use crate::backup::{BackupDesk, abandoned, answer, refused, stop_with};
@@ -22,16 +22,26 @@ use axum::body::Bytes;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use fotela_core::backup::{CopyTo, Copying, Listed, Look, Progress, PutBack, RestoreReport, Target, is_part_of};
+use fotela_core::backup::{At, CopyTo, Copying, Listed, Look, NotSent, Progress, PutBack, RestoreReport, Target, is_part_of};
+use fotela_core::s3::Access;
 use fotela_core::{Error, Writer};
 use fotela_protocol::{LibraryDoc, Timestamp};
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use zeroize::Zeroizing;
 
 /// The list is read again when it is asked for and older than this.
 const FRESH: Duration = Duration::from_secs(60);
+
+/// At most this many of the originals that a copy did not send are answered.
+const MAX_NOT_SENT: usize = 200;
+
+/// What a copy into a storage takes on this disk for the originals that pass through it, as restic
+/// gives them out a batch at a time.
+const PASSING: u64 = 300_000_000;
 
 /// What the desk keeps for this module; forgotten when another folder is set.
 #[derive(Default)]
@@ -41,8 +51,13 @@ pub(crate) struct Known {
     reading: bool,
     /// ... and what it reads has changed since it began.
     again: bool,
+    /// The bytes of the originals of backups that have them among restic's files, by backup id, as
+    /// far as asked.
+    originals: BTreeMap<String, u64>,
     /// What the last look found, until it is put back or looked for again.
     look: Option<Found>,
+    /// The folders a copy is being made in, by the paths they really have.
+    copying_to: Vec<PathBuf>,
     /// A job of this module runs: what it does, for whoever would start another
     /// or set another folder.
     pub(crate) busy: Option<&'static str>,
@@ -115,12 +130,49 @@ pub(crate) fn refresh(desk: &Arc<BackupDesk>, now: bool) {
                 disk,
                 problem,
             });
+            drop(state);
+            if target.may_copy_into_storage() {
+                ask_originals(&desk, &target, generation);
+            }
+            let mut state = desk.now();
+            if state.generation != generation {
+                return;
+            }
+            let known = &mut state.restore;
             if !std::mem::take(&mut known.again) {
                 known.reading = false;
                 return;
             }
         }
     });
+}
+
+/// Ask restic for the bytes of the originals of the backups that are not listed with them, newest
+/// first, and keep each as it is found. One that fails stays unknown.
+fn ask_originals(desk: &BackupDesk, target: &Target, generation: u64) {
+    let lacking: Vec<Listed> = {
+        let state = desk.now();
+        let known = &state.restore;
+        let backups = known.list.iter().flat_map(|list| &list.backups);
+        backups
+            .filter(|b| b.originals_bytes.is_none() && !known.originals.contains_key(&b.backup_id))
+            .cloned()
+            .collect()
+    };
+    for backup in lacking {
+        let found = target.originals_bytes(&backup);
+        let mut state = desk.now();
+        if state.generation != generation {
+            return;
+        }
+        if let Ok(bytes) = found {
+            state.restore.originals.insert(backup.backup_id, bytes);
+        }
+        // There are newer backups to be read first.
+        if state.restore.again {
+            return;
+        }
+    }
 }
 
 /// The external libraries whose files a backup holds, with the bytes of them all.
@@ -148,6 +200,9 @@ pub(crate) async fn backups(State(app): State<Arc<App>>) -> Response {
     refresh(&app.backup, false);
     let state = app.backup.now();
     let mut out = json!({ "looking": state.restore.reading });
+    if app.backup.tool.is_some() && state.target.as_ref().is_some_and(|t| t.may_copy_into_storage()) {
+        out["into_storage"] = true.into();
+    }
     if let Some(list) = &state.restore.list {
         let now = app.libraries.now();
         let shown: Vec<Value> = (list.backups.iter())
@@ -155,6 +210,10 @@ pub(crate) async fn backups(State(app): State<Arc<App>>) -> Response {
                 let mut one = json!({ "backup_id": b.backup_id, "time": b.time, "complete": b.complete });
                 if let Some(f) = b.figures {
                     one["figures"] = serde_json::to_value(f).expect("figures serialise");
+                }
+                let asked = || state.restore.originals.get(&b.backup_id).copied();
+                if let Some(bytes) = b.originals_bytes.or_else(asked) {
+                    one["originals_bytes"] = bytes.into();
                 }
                 let (libraries, bytes) = external(b, &now);
                 if !libraries.is_empty() {
@@ -194,7 +253,7 @@ struct Job {
 }
 
 impl Job {
-    /// Take the desk, or for putting back the place beside it. `Err`: the
+    /// Take the desk, or for putting back and copying the place beside it. `Err`: the
     /// answer that refuses the request.
     fn begin(app: &App, kind: Kind, busy: &'static str) -> Result<Job, Box<Response>> {
         if app.writer.stopped() {
@@ -221,7 +280,7 @@ impl Job {
             return Err(Box::new(conflict(busy)));
         }
         let ticket = match kind {
-            Kind::PutBack => desk.jobs.begin_beside(kind),
+            Kind::PutBack | Kind::Copy => desk.jobs.begin_beside(kind),
             _ => desk.jobs.begin(kind, None),
         };
         let ticket = ticket.map_err(|running| Box::new(conflict(running)))?;
@@ -243,7 +302,10 @@ impl Job {
     /// The flag goes before the job is said to have ended: the next one sets it again.
     fn ended(&mut self) -> Option<Ticket> {
         let ticket = self.ticket.take()?;
-        self.desk.now().restore.busy = None;
+        let mut now = self.desk.now();
+        now.restore.busy = None;
+        now.restore.copying_to.clear();
+        drop(now);
         Some(ticket)
     }
 
@@ -454,11 +516,37 @@ struct Asked {
     dir: PathBuf,
     external_dir: Option<PathBuf>,
     password: String,
+    /// Where the originals go, when not into the new data directory.
+    storage: Option<Access>,
+}
+
+/// The six strings of `storage`.
+fn parse_storage(mut object: serde_json::Map<String, Value>) -> Result<Access, String> {
+    only_keys(&object, &["endpoint", "region", "bucket", "folder", "key_id", "secret"])?;
+    let mut needed = |name: &str| match object.remove(name) {
+        Some(Value::String(s)) => Ok(s),
+        Some(_) => Err(format!("\"storage.{name}\" is not a string")),
+        None => Err(format!("\"storage.{name}\" is missing")),
+    };
+    Ok(Access {
+        endpoint: needed("endpoint")?,
+        region: needed("region")?,
+        bucket: needed("bucket")?,
+        folder: needed("folder")?,
+        key_id: needed("key_id")?,
+        secret: Zeroizing::new(needed("secret")?),
+    })
 }
 
 /// No value is repeated in a message.
 fn parse_copy(body: &[u8]) -> Result<Asked, String> {
-    let object = object(body, &["backup_id", "dir", "external_dir", "password"])?;
+    let mut object = object(body, &["backup_id", "dir", "external_dir", "password", "storage"])?;
+    // Taken out, so that the secret is nowhere else from here on.
+    let storage = match object.remove("storage") {
+        Some(Value::Object(storage)) => Some(parse_storage(storage)?),
+        Some(_) => return Err("\"storage\" is not an object".into()),
+        None => None,
+    };
     let needed = |name: &str| text(&object, name)?.ok_or(format!("\"{name}\" is missing"));
     let folder = |name: &str, path: String| match Path::new(&path).is_absolute() {
         true => Ok(PathBuf::from(path)),
@@ -471,12 +559,14 @@ fn parse_copy(body: &[u8]) -> Result<Asked, String> {
             .map(|path| folder("external_dir", path))
             .transpose()?,
         password: needed("password")?,
+        storage,
     })
 }
 
-/// `POST /api/backup/copy` `{"backup_id", "dir", "external_dir"?, "password"}`:
-/// restore a backup into a new data directory, which is opened and checked
-/// and which this server does not use.
+/// `POST /api/backup/copy` `{"backup_id", "dir", "external_dir"?, "password",
+/// "storage"?}`: restore a backup into a new data directory, which is opened
+/// and checked and which this server does not use. With `storage` its
+/// originals go there, and the answer comes once the storage was tried.
 pub(crate) async fn copy(
     State(app): State<Arc<App>>,
     Extension(identity): Extension<Identity>,
@@ -504,13 +594,54 @@ pub(crate) async fn copy(
     }
 }
 
+/// The path that `dir` has, or will have once it is made in the folder it is in.
+fn real(dir: &Path) -> PathBuf {
+    let made = || Some(dir.parent()?.canonicalize().ok()?.join(dir.file_name()?));
+    dir.canonicalize().ok().or_else(made).unwrap_or_else(|| dir.to_owned())
+}
+
+/// Refuses a folder that would be watched, or be an external library's, where a copy is being made:
+/// it would be imported from, and perhaps emptied. `dir` is the path it really has. Asked on the
+/// writer, just before the folder is recorded.
+pub(crate) fn refuse_copying_to(desk: &BackupDesk, dir: &Path) -> fotela_core::Result<()> {
+    let state = desk.now();
+    let mut to = state.restore.copying_to.iter();
+    match to.any(|to| to.starts_with(dir) || dir.starts_with(to)) {
+        true => Err(Error::Rejected(format!(
+            "{} overlaps the folder a backup is being copied to",
+            dir.display()
+        ))),
+        false => Ok(()),
+    }
+}
+
+/// Where a copy's originals go, as it is told: without the key.
+fn place(endpoint: &str, region: &str, bucket: &str, folder: &str) -> Value {
+    json!({ "endpoint": endpoint, "region": region, "bucket": bucket, "folder": folder })
+}
+
+/// A refusal of a storage that says what is to be changed.
+fn code_of(at: At) -> &'static str {
+    match at {
+        At::Silent => code::STORAGE_SILENT,
+        At::Address => code::STORAGE_ADDRESS,
+        At::Region => code::STORAGE_REGION,
+        At::Bucket => code::STORAGE_BUCKET,
+        At::Used => code::STORAGE_USED,
+        At::Folder => code::STORAGE_FOLDER,
+        At::Key => code::STORAGE_KEY,
+        At::Replaces => code::STORAGE_REPLACES,
+    }
+}
+
 async fn start_copy(app: Arc<App>, job: Job, asked: Asked) -> Response {
-    let (listed, reading) = {
+    let (listed, reading, originals) = {
         let now = job.desk.now();
         let list = now.restore.list.as_ref();
         (
             list.and_then(|l| l.backups.iter().find(|b| b.backup_id == asked.backup_id).cloned()),
             now.restore.reading,
+            now.restore.originals.get(&asked.backup_id).copied(),
         )
     };
     let Some(listed) = listed else {
@@ -520,7 +651,16 @@ async fn start_copy(app: Arc<App>, job: Job, asked: Asked) -> Response {
         }
         return bad_request("there is no such backup in the backup folder".into());
     };
-    // The desk is held: no folder is added that this has not seen.
+    let storage = (asked.storage.as_ref()).map(|to| place(&to.endpoint, &to.region, &to.bucket, &to.folder));
+    if let Some(to) = &asked.storage {
+        job.ticket().storage(to.bucket.clone(), to.folder.clone());
+    }
+    // Before the rules are read on the writer, where a folder is added too: whichever comes second is refused.
+    let given = [Some(asked.dir.clone()), asked.external_dir.clone()];
+    let Ok(to) = tokio::task::spawn_blocking(move || given.iter().flatten().map(|dir| real(dir)).collect()).await else {
+        return abandoned();
+    };
+    job.desk.now().restore.copying_to = to;
     let writer = app.writer.clone();
     let rules = tokio::task::spawn_blocking(move || {
         writer.run(|inst| inst.copy_folder_rules().map_err(|e| Error::Rejected(e.to_string())))
@@ -535,6 +675,7 @@ async fn start_copy(app: Arc<App>, job: Job, asked: Asked) -> Response {
         Err(_) => return abandoned(),
     };
     // Off the writer: a folder on a share that hangs holds only this job up.
+    let target = job.target.clone();
     let checked = tokio::task::spawn_blocking(move || {
         let dir = rules.check_copy(&asked.dir)?;
         let external_dir = match &asked.external_dir {
@@ -549,11 +690,16 @@ async fn start_copy(app: Arc<App>, job: Job, asked: Asked) -> Response {
         {
             return Err(Error::Rejected("the two folders must not contain one another".into()));
         }
-        room(&listed, &dir, external_dir.as_deref())?;
+        // How much goes to the storage instead of this disk. Not known: all it could be.
+        let elsewhere = asked.storage.as_ref().map(|_| {
+            let found = originals.or_else(|| target.originals_bytes(&listed).ok());
+            found.unwrap_or_else(|| listed.figures.map_or(0, |f| f.bytes))
+        });
+        room(&listed, elsewhere, &dir, external_dir.as_deref())?;
         Ok((asked, listed, dir, external_dir))
     })
     .await;
-    let (asked, listed, dir, external_dir) = match checked {
+    let (mut asked, listed, dir, external_dir) = match checked {
         Ok(Ok(checked)) => checked,
         Ok(Err(e)) => {
             job.withdraw();
@@ -561,38 +707,73 @@ async fn start_copy(app: Arc<App>, job: Job, asked: Asked) -> Response {
         }
         Err(_) => return abandoned(),
     };
+    if storage.is_some() {
+        job.ticket().step("try", 0, 0);
+    }
+    // Never on the writer: it waits for the storage.
+    let (target, stop) = (job.target.clone(), job.desk.stop.clone());
+    let prepared = tokio::task::spawn_blocking(move || {
+        let to = CopyTo {
+            at: &listed.backup_id,
+            target: &dir,
+            external_to: external_dir.as_deref(),
+            storage: asked.storage.take(),
+        };
+        (target.prepare_copy(to, &stop), asked, listed)
+    })
+    .await;
+    let (prepared, asked, listed) = match prepared {
+        Ok((Ok(prepared), asked, listed)) => (prepared, asked, listed),
+        Ok((Err(why), ..)) => {
+            job.withdraw();
+            let message = why.error.to_string();
+            let message = match why.at {
+                Some(at) => Message::coded(code_of(at), message),
+                None => message.into(),
+            };
+            return Failure(StatusCode::BAD_REQUEST, message).into_response();
+        }
+        Err(_) => return abandoned(),
+    };
     job.run(app.writer.clone(), move |job| {
+        // The bytes it has come to: the job's own count is of files at the end.
+        let come = Mutex::new((0, 0));
+        let moving = if storage.is_some() { "send" } else { "copy" };
+        if storage.is_some() {
+            // Tried: no longer that, though nothing is told as sent yet.
+            job.ticket().step(moving, 0, 0);
+        }
         let how = Copying {
             waiting: &|_| {},
             progress: &|p: Progress| {
                 if p.files_total > 0 {
                     job.ticket().step("check", p.files_done, p.files_total);
                 } else {
-                    job.ticket().step("copy", p.bytes_done, p.bytes_total);
+                    *come.lock().unwrap_or_else(|e| e.into_inner()) = (p.bytes_done, p.bytes_total);
+                    job.ticket().step(moving, p.bytes_done, p.bytes_total);
                 }
             },
             stop: &job.desk.stop,
         };
-        let to = CopyTo {
-            at: &listed.backup_id,
-            target: &dir,
-            external_to: external_dir.as_deref(),
-            storage: None,
-        };
-        let made = match job.target.prepare_copy(to, how.stop) {
-            Ok(prepared) => prepared.make(&how).map_err(|e| e.error),
-            Err(e) => Err(e.error),
-        };
         // The folders as they were given, not as the system resolves them.
-        match made {
+        match prepared.make(&how) {
             Ok(report) => {
                 let (ok, summary) = said(&report);
                 let findings = copied(&report, &asked);
                 job.end(ok, summary, Some(findings));
             }
-            Err(e) => {
-                let findings = json!({ "dir": asked.dir, "time": listed.time });
-                job.end(false, e.to_string(), Some(findings));
+            Err(not_made) => {
+                let mut findings = json!({ "dir": asked.dir, "time": listed.time });
+                if let Some(storage) = storage {
+                    let (done, total) = *come.lock().unwrap_or_else(|e| e.into_inner());
+                    findings["backup_id"] = listed.backup_id.into();
+                    findings["storage"] = storage;
+                    findings["sent"] = not_made.sent.into();
+                    findings["silent"] = not_made.silent.into();
+                    findings["done"] = done.into();
+                    findings["total"] = total.into();
+                }
+                job.end(false, not_made.error.to_string(), Some(findings));
             }
         }
     });
@@ -605,11 +786,20 @@ fn gigabytes(bytes: u64) -> String {
 }
 
 /// Refused when a disk has less free than what goes there and 5% more. What
-/// is not known refuses nothing.
-fn room(listed: &Listed, dir: &Path, external_dir: Option<&Path>) -> fotela_core::Result<()> {
+/// is not known refuses nothing. `elsewhere`: the bytes of the originals, when
+/// they go to a storage.
+fn room(listed: &Listed, elsewhere: Option<u64>, dir: &Path, external_dir: Option<&Path>) -> fotela_core::Result<()> {
     let Some(figures) = listed.figures else { return Ok(()) };
     let theirs = external(listed, &[]).1;
-    let mut needed = vec![(dir, figures.bytes.saturating_sub(theirs))];
+    let mut here = figures.bytes.saturating_sub(theirs);
+    if let Some(originals) = elsewhere {
+        here = here.saturating_sub(originals);
+        // Those among restic's files pass through this disk.
+        if listed.originals_bytes.is_none() {
+            here = here.saturating_add(PASSING);
+        }
+    }
+    let mut needed = vec![(dir, here)];
     match external_dir {
         Some(external) if same_disk(dir, external) => needed[0].1 += theirs,
         Some(external) => needed.push((external, theirs)),
@@ -631,8 +821,28 @@ fn room(listed: &Listed, dir: &Path, external_dir: Option<&Path>) -> fotela_core
     Ok(())
 }
 
+/// The errors of the check, without those of the originals that were not sent: they are told apart.
+fn errors_besides(report: &RestoreReport) -> usize {
+    let not_sent: HashSet<(&str, &str)> = not_sent(report)
+        .iter()
+        .map(|one| (one.library.as_str(), one.file.as_str()))
+        .collect();
+    let errors = report.verify.errors.iter();
+    errors
+        .filter(|e| !not_sent.contains(&(e.library.as_str(), e.subject.as_str())))
+        .count()
+}
+
+fn not_sent(report: &RestoreReport) -> &[NotSent] {
+    report.in_storage.as_ref().map_or(&[], |sent| &sent.not_sent)
+}
+
 fn said(report: &RestoreReport) -> (bool, String) {
-    match (&report.not_checked, report.verify.errors.len()) {
+    let unsent = not_sent(report).len();
+    if unsent > 0 {
+        return (false, format!("copied; {unsent} photos were not sent"));
+    }
+    match (&report.not_checked, errors_besides(report)) {
         (Some(why), _) => (true, format!("copied, not checked: {why}")),
         (None, 0) => (true, "copied and checked".into()),
         (None, errors) => (false, format!("copied; the check found {errors} errors")),
@@ -640,14 +850,14 @@ fn said(report: &RestoreReport) -> (bool, String) {
 }
 
 fn copied(report: &RestoreReport, asked: &Asked) -> Value {
-    json!({
+    let mut out = json!({
         "dir": asked.dir,
         "external_dir": asked.external_dir,
         "time": report.time,
         "complete": report.complete,
         "made": true,
         "not_checked": report.not_checked,
-        "errors": report.verify.errors.len(),
+        "errors": errors_besides(report),
         "watched": report.watched.len(),
         "listening_set_aside": report.listening_set_aside,
         "search_helper_set_aside": report.search_helper_set_aside,
@@ -657,5 +867,11 @@ fn copied(report: &RestoreReport, asked: &Asked) -> Value {
         "sign_in_set_aside": report.sign_in_set_aside,
         "originals_set_aside": report.originals_set_aside,
         "external_not_restored": report.external_not_restored,
-    })
+    });
+    if let Some(sent) = &report.in_storage {
+        out["storage"] = place(&sent.endpoint, &sent.region, &sent.bucket, &sent.folder);
+        out["not_sent"] = json!(sent.not_sent[..sent.not_sent.len().min(MAX_NOT_SENT)]);
+        out["not_sent_count"] = sent.not_sent.len().into();
+    }
+    out
 }

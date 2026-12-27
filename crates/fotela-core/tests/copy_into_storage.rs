@@ -236,6 +236,23 @@ fn a_backup_of_the_same_server_is_made_while_a_copy_reads_the_copies_and_another
 }
 
 #[test]
+fn a_copy_is_made_while_a_backup_of_the_same_server_holds_the_copies() {
+    let Some(w) = backed_up(2) else { return };
+    let inst = served(&w);
+    let target = inst.backup_target().unwrap().unwrap();
+    let held = || matches!(Busy::take(&w.folder(), "prune").unwrap(), Taken::Held(_));
+    let (quietly, go) = (|_: Step, _: Progress| {}, AtomicBool::new(false));
+    let ahead = inst.backup_ahead().unwrap().unwrap().beside(&target);
+    let copied = ahead.run(&quietly, &go).unwrap();
+    assert!(held());
+    let prepared = prepare(&w, &target, None).unwrap();
+    is_whole(&inst.backup_begin().unwrap().with(Some(copied)).run(&quietly, &go).unwrap());
+    assert!(held(), "the copy still reads there");
+    assert!(make(prepared, &|_| {}).unwrap().verify.ok());
+    assert!(!held());
+}
+
+#[test]
 fn what_is_damaged_or_missing_in_the_backup_is_named_as_the_library_names_it() {
     let Some(w) = backed_up(3) else { return };
     let mut stored = w.stored();
@@ -294,6 +311,32 @@ fn a_storage_that_stops_answering_ends_the_copy_and_what_was_sent_stays() {
     fs::rename(to(&w), w.sb.dir.path().join("half")).unwrap();
     let report = make(prepare(&w, &target(&w), Some(w.storage().access("third"))).unwrap(), &|_| {}).unwrap();
     assert!(report.verify.ok());
+}
+
+#[test]
+fn a_folder_that_a_stopped_copy_may_have_taken_is_never_said_to_be_untouched() {
+    let Some(w) = backed_up(1) else { return };
+    let target = target(&w);
+    let mut taken = 0;
+    for answers in 0..5 {
+        let folder = format!("elsewhere{answers}");
+        let prepared = prepare(&w, &target, Some(w.storage().access(&folder))).unwrap();
+        w.storage().trouble(Trouble {
+            leaves_after: Some(answers),
+            ..Default::default()
+        });
+        let ended = make(prepared, &|_| {});
+        w.storage().trouble(Trouble::default());
+        let names = w.storage().names();
+        if let Err(ended) = ended
+            && names.iter().any(|name| name.starts_with(&format!("{folder}/")))
+        {
+            taken += 1;
+            assert!(ended.sent && ended.silent, "after {answers} answers: {ended:?}");
+        }
+        fs::remove_dir_all(to(&w)).unwrap();
+    }
+    assert!(taken > 0);
 }
 
 #[test]

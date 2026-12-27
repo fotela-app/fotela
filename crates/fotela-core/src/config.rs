@@ -666,6 +666,14 @@ impl Instance {
         }
     }
 
+    /// The `[originals]` table of `config.toml`, when there is one.
+    pub(crate) fn originals_settings(&self) -> Result<Option<OriginalsSettings>> {
+        match self.meta().get_doc(&DocScope::Instance, CONFIG)? {
+            Some(bytes) => originals_settings_in(&bytes),
+            None => Ok(None),
+        }
+    }
+
     /// The `[search_helper]` table of `config.toml`, when there is one; an
     /// entry that cannot be read is an error, so that search never falls back
     /// to a model of its own unnoticed. A file that is no TOML at all is an

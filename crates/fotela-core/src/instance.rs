@@ -365,7 +365,7 @@ fn storage_settings(root: &Path, encrypted: bool, env: &Env) -> Result<Option<Or
     Ok(Some(settings))
 }
 
-fn no_storage(why: String) -> Error {
+pub(crate) fn no_storage(why: String) -> Error {
     Error::Environment(format!("[originals] in {CONFIG}: {why}"))
 }
 

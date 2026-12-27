@@ -25,6 +25,7 @@ mod collect_links;
 mod common;
 mod console;
 mod copy;
+mod copy_to_storage;
 mod crash;
 mod device_cli;
 mod devices;

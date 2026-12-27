@@ -10,7 +10,7 @@ use super::originals::Desk;
 use super::restore::{At, Copying, LOST_COPIES, NotMade, OriginalsPlace, Refused, ToStorage, not_finished};
 use super::tool_error;
 use crate::config::{OriginalsSettings, checked_originals};
-use crate::instance::open_store;
+use crate::instance::{no_storage, open_store};
 use crate::{Env, Error, OriginalsChoice, Result, failpoint};
 use fotela_protocol::{ContentHash, CopyState, LibraryId, Locator, OriginalsList};
 use fotela_store::backup::{Busy, Copies, CopySent, Original, Repo, Restoring, Scratch};
@@ -168,7 +168,12 @@ fn settle_typed(access: &Access) -> std::result::Result<OriginalsSettings, Refus
 
 /// Whether the two folders are one, or one is in the other.
 pub(super) fn meet(a: &OriginalsPlace, b: &OriginalsPlace) -> bool {
-    let host = |place: &OriginalsPlace| place.endpoint.trim_end_matches('/').to_ascii_lowercase();
+    // The usual port may be written or left out.
+    let host = |place: &OriginalsPlace| {
+        let address = place.endpoint.trim_end_matches('/').to_ascii_lowercase();
+        let usual = if address.starts_with("https://") { ":443" } else { ":80" };
+        address.strip_suffix(usual).map(str::to_owned).unwrap_or(address)
+    };
     let within = |a: &str, b: &str| format!("{a}/").starts_with(&format!("{b}/"));
     host(a) == host(b) && a.bucket == b.bucket && (within(&a.folder, &b.folder) || within(&b.folder, &a.folder))
 }
@@ -270,7 +275,10 @@ pub(super) fn look(
     let (settings, same, access) = match asked {
         Asked::Named(to) => {
             let (settings, same) = settle(to, had)?;
-            let key = Access::read_key(&settings.key_file).map_err(|why| refused(At::Key, why))?;
+            let key = Access::read_key(&settings.key_file).map_err(|why| Refused {
+                at: Some(At::Key),
+                error: no_storage(why),
+            })?;
             let access = settings.access(key);
             (settings, same, access)
         }
@@ -302,7 +310,10 @@ impl Chosen {
             true => Patience::of_a_person(),
             false => Patience::default(),
         };
-        Client::new(self.access.clone(), patience).map_err(Error::Environment)
+        Client::new(self.access.clone(), patience).map_err(|why| match self.typed {
+            true => Error::Environment(why),
+            false => no_storage(why),
+        })
     }
 
     /// The last that is asked of the storage before anything is made: whether the folder may be
@@ -414,7 +425,15 @@ pub(super) fn send(work: &Work<'_>, chosen: &Chosen) -> std::result::Result<Sent
     let taken_over = chosen.whose != Whose::Nobodys;
     if !taken_over {
         // Makes it this one's, unless somebody was faster since it was looked at.
-        sender.still_ours(true).map_err(failed)?;
+        sender.still_ours(true).map_err(|why| match why.is_storage_away() {
+            // It may have written that before it went silent, and is then no empty folder any more.
+            true => NotMade {
+                silent: true,
+                sent: true,
+                error: stopped_half_way(work.target, &shown(&chosen.settings), false, &why),
+            },
+            false => failed(why),
+        })?;
         sender.claimed.store(true, Ordering::SeqCst);
         failpoint::hit("restore.taken_over");
     }
@@ -852,4 +871,23 @@ struct Became {
     damaged: BTreeSet<String>,
     missing: BTreeSet<String>,
     not_sent: BTreeMap<Key, &'static str>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_is_the_same_one_with_the_usual_port_written_or_left_out() {
+        let at = |endpoint: &str, folder: &str| OriginalsPlace {
+            endpoint: endpoint.into(),
+            region: "auto".into(),
+            bucket: "photos".into(),
+            folder: folder.into(),
+        };
+        assert!(meet(&at("https://S3.example:443/", "a/b"), &at("https://s3.example", "a")));
+        assert!(meet(&at("http://localhost:80", "a"), &at("http://localhost", "a")));
+        assert!(!meet(&at("https://s3.example:8443", "a"), &at("https://s3.example", "a")));
+        assert!(!meet(&at("https://s3.example", "ab"), &at("https://s3.example", "a")));
+    }
 }

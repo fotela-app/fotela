@@ -1025,10 +1025,10 @@ impl Prepared {
             None => failed(e),
         })?;
         failpoint::hit("restore.instance_written");
-        fs::remove_dir(&restoring).map_err(io_err(&restoring))?;
+        fs::remove_dir(&restoring).map_err(|e| failed(io_err(&restoring)(e)))?;
 
         // Opening builds the index; `FOTELA_CACHE` applies.
-        let kind = fotela_store::fs_kind(&target).map_err(io_err(&target))?;
+        let kind = fotela_store::fs_kind(&target).map_err(|e| failed(io_err(&target)(e)))?;
         let (inst, not_checked) = if cache_root.is_none() && !kind.is_local() {
             // Its index may not live there, so it cannot be opened from here.
             let why = format!("{} is not on a local disk", target.display());
