@@ -19,6 +19,7 @@ export const viewer = {
   downloadOriginal: "Download the original",
   cannotPlay: "This browser cannot play this video.",
   notNow: "This video can’t be fetched right now, because the storage it is in is not available. Try again later.",
+  photoNotNow: "This photo can’t be shown right now, because the storage it is in is not available. Try again later.",
   tryAgain: "Try again",
   cannotShow: "This build cannot show this type yet. The original is safe on disk.",
   playLive: "Play live photo",

@@ -88,7 +88,8 @@ export function leaveFor(url: string): void {
 export async function isStorageAway(url: string): Promise<boolean> {
   try {
     const answer = await fetch(url, { credentials: "same-origin", headers: { Range: "bytes=0-0" } });
-    await answer.body?.cancel();
+    // Read to its end, which is a byte or a small picture: a request that is broken off is an error in the browser's log.
+    await answer.arrayBuffer();
     return answer.headers.get("Fotela-Code") === "storage_away";
   } catch {
     return false;

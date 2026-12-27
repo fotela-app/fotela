@@ -210,6 +210,18 @@ describe("the viewer shows each kind of asset", () => {
     info();
   });
 
+  it("says to try later when a photo has no picture yet and its storage is away", async () => {
+    one({ id: "a", name: "a.jpg" });
+    start("/photos/family/a");
+    const picture = await screen.findByRole("img", { name: "a.jpg" });
+    const usual = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) =>
+      path.startsWith("/t/a/1440") ? new Response("{}", { status: 503, headers: { "Fotela-Code": "storage_away" } }) : usual(path, init)));
+    fireEvent.error(picture);
+    expect(await screen.findByText(/^This photo can’t be shown right now/)).toBeTruthy();
+    expect(screen.queryByText(/This build cannot show this type/)).toBeNull();
+  });
+
   it("says to try later when a video's storage is away, and plays it once that is back", async () => {
     one({ id: "v", mime: "video/mp4", name: "clip.mp4" });
     start("/photos/family/v");

@@ -33,13 +33,29 @@ export function OriginalLink({
   );
 }
 
+/**
+ * What became of a file that failed: "away" when only the storage of the originals cannot be used, which the session then
+ * says on every page; "asking" until that is known. Another address is another try.
+ */
+function useFailure(url: string) {
+  const client = useQueryClient();
+  const [last, setLast] = useState<{ url: string; failure: "asking" | "away" | "broken" } | null>(null);
+  const fail = async () => {
+    setLast({ url, failure: "asking" });
+    const away = await isStorageAway(url);
+    setLast({ url, failure: away ? "away" : "broken" });
+    if (away) void client.refetchQueries({ queryKey: ["session"] });
+  };
+  return { failure: last?.url === url ? last.failure : null, onFail: () => void fail(), again: () => setLast(null) };
+}
+
 /** What stands where a picture cannot be shown. */
-function Blank({ item }: { item: Item }) {
+function Blank({ item, failure = null }: { item: Item; failure?: "asking" | "away" | "broken" | null }) {
   const label = typeLabel(item);
   return (
     <div className="flex max-w-full min-w-0 flex-col items-center gap-2 p-4 text-center break-words">
       <b translate={label === null ? undefined : "no"}>{label ?? t("viewer.video")}</b>
-      <span>{t("viewer.cannotShow")}</span>
+      {failure === "asking" ? null : <span>{t(failure === "away" ? "viewer.photoNotNow" : "viewer.cannotShow")}</span>}
     </div>
   );
 }
@@ -51,8 +67,7 @@ type Frame = { left: number; top: number; width: number; height: number };
  * is drawn over the picture itself (not the stage around it), in a box that follows its size.
  */
 function Picture({ item, overlay }: { item: Item; overlay?: ReactNode }) {
-  // The version that failed: another version is another try.
-  const [failed, setFailed] = useState<string | null>(null);
+  const { failure, onFail } = useFailure(still(item));
   const image = useRef<HTMLImageElement>(null);
   const [frame, setFrame] = useState<Frame | null>(null);
   const over = overlay !== undefined;
@@ -71,8 +86,8 @@ function Picture({ item, overlay }: { item: Item; overlay?: ReactNode }) {
       observer.disconnect();
       img.removeEventListener("load", measure);
     };
-  }, [over, failed]);
-  if (!item.thumb || failed === item.version) return <Blank item={item} />;
+  }, [over, failure]);
+  if (!item.thumb || failure !== null) return <Blank item={item} failure={failure} />;
   return (
     <>
       <img
@@ -81,7 +96,7 @@ function Picture({ item, overlay }: { item: Item; overlay?: ReactNode }) {
         translate={item.name === undefined ? undefined : "no"}
         src={still(item)}
         fetchPriority="high"
-        onError={() => setFailed(item.version)}
+        onError={onFail}
         className="max-h-full max-w-full min-h-0 min-w-0 object-contain shadow-photo"
       />
       {over && frame !== null ? (
@@ -142,22 +157,6 @@ function Clip({ id, name, fallback, src, onFail, ...props }: {
       className="max-h-full max-w-full min-h-0 min-w-0 shadow-photo"
     />
   );
-}
-
-/**
- * What became of an original that failed: "away" when only its storage does not answer, which the session then says on
- * every page; "asking" until that is known.
- */
-function useFailure(url: string) {
-  const client = useQueryClient();
-  const [failure, setFailure] = useState<"asking" | "away" | "broken" | null>(null);
-  const fail = async () => {
-    setFailure("asking");
-    const away = await isStorageAway(url);
-    setFailure(away ? "away" : "broken");
-    if (away) void client.refetchQueries({ queryKey: ["session"] });
-  };
-  return { failure, onFail: () => void fail(), again: () => setFailure(null) };
 }
 
 function VideoStage({ item }: { item: Item }) {

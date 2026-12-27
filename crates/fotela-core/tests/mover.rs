@@ -283,6 +283,26 @@ fn an_original_damaged_both_here_and_in_the_storage_is_counted() {
     assert_eq!((status.damaged, status.waits.originals, status.problem), (1, 1, None));
 }
 
+#[cfg(unix)]
+#[test]
+fn an_original_that_cannot_be_read_here_is_no_fault_of_the_storage() {
+    use std::os::unix::fs::PermissionsExt;
+    let (sb, inst) = with_photos(1);
+    let file = sb.original_files().remove(0);
+    let may = |mode| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+    may(0o000);
+    if std::fs::read(&file).is_ok() {
+        println!("NOT TESTED: this user reads every file");
+        return;
+    }
+    let writer = Writer::start(inst);
+    let mover = start(&writer).unwrap();
+    let status = wait_until(&mover, "a problem", |s| s.problem.is_some());
+    assert_eq!(status.problem.unwrap().trouble, mover::Trouble::NotRead);
+    may(0o600);
+    wait_until(&mover, "nothing to say", |s| *s == MoverStatus::default());
+}
+
 #[test]
 fn an_original_no_sidecar_names_is_not_sent() {
     let (sb, inst) = with_photos(1);

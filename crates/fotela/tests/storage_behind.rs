@@ -287,8 +287,16 @@ fn an_outage_is_said_on_every_page_to_the_administrator_and_twice_in_the_log() {
         (&json!("key"), &json!(true), &json!(0))
     );
     assert!(now["trouble_since"].is_string());
-    let original = server.get(&format!("/o/{id}"));
-    assert_eq!((original.status, original.header("fotela-code")), (503, Some("storage_away")));
+    // A picture that has to be made from an original that is only there says the same.
+    std::fs::remove_dir_all(cli.data().join("derived")).unwrap();
+    for path in [format!("/o/{id}"), format!("/t/{id}/1440")] {
+        let refused = server.get(&path);
+        assert_eq!(
+            (refused.status, refused.header("fotela-code")),
+            (503, Some("storage_away")),
+            "{path}"
+        );
+    }
 
     storage.trouble(Trouble::default());
     wait_for("the session to say no more", || !away());
