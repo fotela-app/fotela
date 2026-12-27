@@ -1,0 +1,7 @@
+# Read by code scanning (CodeQL, default setup) through the repository property
+# `github-codeql-config-file`.
+#
+# Tests are full of made-up passwords, keys and numbers, which the scanner takes for real ones, and
+# nothing in them ships.
+paths-ignore:
+  - "**/tests/**"
