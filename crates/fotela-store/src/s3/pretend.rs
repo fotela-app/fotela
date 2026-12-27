@@ -124,6 +124,13 @@ impl Pretend {
         self.state().files.keys().cloned().collect()
     }
 
+    /// The same without the records of whose the folder is.
+    pub fn originals(&self) -> Vec<String> {
+        let mut names = self.names();
+        names.retain(|name| !name.contains("/owner/"));
+        names
+    }
+
     pub fn file(&self, name: &str) -> Option<Vec<u8>> {
         self.state().files.get(name).cloned()
     }

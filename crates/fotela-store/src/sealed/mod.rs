@@ -7,6 +7,7 @@ mod folder;
 mod journal;
 mod keys;
 mod originals;
+mod owner;
 
 use std::collections::HashMap;
 use std::fs;
@@ -33,6 +34,7 @@ use crate::{
 use folder::Folder;
 pub use keys::{KEYRING, Keys};
 pub use originals::{Known, Moved, Promised, Storage};
+pub use owner::Owner;
 
 /// What the storage has yet to do.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -295,6 +297,25 @@ impl SealedStore {
         storage.is_tight(waits.bytes + waits.sent_bytes, || {
             Ok(space_at(&self.root)?.map(|(free, _)| free))
         })
+    }
+
+    /// Whose the folder in the storage is. One that is nobody's yet becomes this data directory's.
+    /// Waits for the network.
+    pub fn owner(&self) -> Result<Owner> {
+        self.fence.check()?;
+        self.need_storage()?.owner(&self.root, true, self.flush)
+    }
+
+    /// Makes the folder in the storage this data directory's, whoever had it. Says whether it was
+    /// somebody else's. Waits for the network.
+    pub fn take_over(&self) -> Result<bool> {
+        self.fence.check()?;
+        self.need_storage()?.take_over(&self.root, self.flush)
+    }
+
+    fn need_storage(&self) -> Result<&Storage> {
+        let none = StoreError::Unsupported("asking for the owner: there is no storage");
+        self.storage.as_deref().ok_or(none)
     }
 
     /// Removes the parts in the storage that an earlier run left unfinished.

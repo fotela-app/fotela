@@ -8,7 +8,7 @@ use std::time::Duration;
 use fotela_protocol::Locator;
 use fotela_store::s3::pretend::{Pretend, Trouble};
 use fotela_store::s3::{Access, Client, Patience};
-use fotela_store::{BlobStore, Durability, Fence, Known, Moved, SealedStore, Storage, StoreError, Stores};
+use fotela_store::{BlobStore, Durability, Fence, Known, Moved, Owner, SealedStore, Storage, StoreError, Stores};
 
 use crate::sealed::{Disk, put, read};
 
@@ -398,4 +398,88 @@ fn an_original_that_an_earlier_run_sent_counts_as_waiting_only_until_the_storage
     again.find_sent().unwrap();
     assert_eq!(again.waits().unwrap().originals, 1);
     assert_eq!(storage.names().len(), 1);
+}
+
+/// A copy of the data directory as a backup gives it back: without what says whose it is.
+fn copy_of(disk: &Disk) -> tempfile::TempDir {
+    let copy = tempfile::tempdir().unwrap();
+    for folder in ["originals", "meta", "keys"] {
+        copy_folder(&disk.root().join(folder), &copy.path().join(folder));
+    }
+    copy
+}
+
+fn copy_folder(from: &std::path::Path, to: &std::path::Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).into_iter().flatten() {
+        let entry = entry.unwrap();
+        let there = to.join(entry.file_name());
+        match entry.file_type().unwrap().is_dir() {
+            true => copy_folder(&entry.path(), &there),
+            false => drop(fs::copy(entry.path(), there).unwrap()),
+        }
+    }
+}
+
+fn open_at(root: &std::path::Path, keys: &fotela_store::Keys, access: Access) -> Stores {
+    let client = Client::new(access, PATIENCE).unwrap();
+    SealedStore::open(root, root, Durability::Flush, Fence::new(), keys.clone())
+        .and_then(|store| store.with_storage(Some(Storage::new(client))))
+        .and_then(Stores::sealed)
+        .unwrap()
+}
+
+#[test]
+fn the_folder_is_the_first_ones_until_another_takes_it_over_and_no_record_is_replaced() {
+    let (storage, disk, stores) = begin();
+    assert_eq!(stores.owner().unwrap(), Owner::This);
+    assert_eq!(storage.names(), ["photos/owner/1"]);
+    let again = open(&disk, storage.access("photos"));
+    assert_eq!(again.owner().unwrap(), Owner::This, "also after a restart");
+
+    let copy = copy_of(&disk);
+    let second = open_at(copy.path(), &disk.keys, storage.access("photos"));
+    assert_eq!(second.owner().unwrap(), Owner::Another);
+    assert_eq!(storage.names(), ["photos/owner/1"], "asking takes nothing");
+    assert!(second.take_over().unwrap());
+    assert_eq!(second.owner().unwrap(), Owner::This);
+    assert_eq!(stores.owner().unwrap(), Owner::Another);
+    assert!(!second.take_over().unwrap(), "it has it already");
+    assert_eq!(storage.names(), ["photos/owner/1", "photos/owner/2"]);
+    assert!(stores.take_over().unwrap(), "and back");
+    assert_eq!(second.owner().unwrap(), Owner::Another);
+}
+
+#[test]
+fn an_owner_whose_answer_was_lost_or_who_cannot_ask_does_not_lose_the_folder() {
+    let (storage, _disk, stores) = begin();
+    storage.trouble(Trouble {
+        lost_answers: 1,
+        ..Default::default()
+    });
+    assert!(unreachable(stores.owner()));
+    assert_eq!(stores.owner().unwrap(), Owner::This);
+    assert_eq!(storage.names(), ["photos/owner/1"]);
+    storage.trouble(Trouble {
+        away: true,
+        ..Default::default()
+    });
+    assert!(unreachable(stores.owner()));
+    assert!(unreachable(stores.take_over().map(|_| ())));
+}
+
+#[test]
+fn of_two_that_take_the_folder_at_once_one_has_it() {
+    let (storage, disk, _) = begin();
+    let copies: Vec<_> = (0..4).map(|_| copy_of(&disk)).collect();
+    let stores: Vec<_> = (copies.iter())
+        .map(|copy| open_at(copy.path(), &disk.keys, storage.access("photos")))
+        .collect();
+    std::thread::scope(|scope| {
+        for store in &stores {
+            scope.spawn(|| store.take_over().unwrap());
+        }
+    });
+    let owners = stores.iter().filter(|store| store.owner().unwrap() == Owner::This).count();
+    assert_eq!(owners, 1);
 }

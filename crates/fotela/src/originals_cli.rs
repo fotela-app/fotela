@@ -21,6 +21,10 @@ pub enum OriginalsCommand {
     /// How many originals are not in the storage yet, before the data directory goes to another
     /// server. While `fotela serve` runs, the page and `fotela operator state` say it.
     Status,
+    /// Makes the folder in the storage this data directory's, on its new server or after it was
+    /// restored from a backup. A server that had it stops within a minute or so, and only the one
+    /// that has it deletes there. Stop the other server first where you can.
+    TakeOver,
 }
 
 #[derive(Args)]
@@ -70,6 +74,21 @@ struct Status {
     waiting_bytes: u64,
     /// Files in the storage that are still to be deleted.
     to_delete: u64,
+}
+
+#[derive(Serialize)]
+struct TakenOver {
+    /// Whether another data directory had it before.
+    from_another: bool,
+}
+
+pub fn take_over(inst: &Instance, json: bool) -> Result<bool, Failure> {
+    let from_another = inst.take_over_originals()?;
+    print(json, &TakenOver { from_another }, || match from_another {
+        true => println!("The folder in the storage is this data directory's now. The other one's server stops."),
+        false => println!("The folder in the storage is this data directory's."),
+    });
+    Ok(true)
 }
 
 /// `false`: something is not in the storage yet.

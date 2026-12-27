@@ -108,12 +108,12 @@ fn what_an_earlier_run_left_and_what_comes_in_go_to_the_storage_and_every_photo_
     drop(inst);
     let writer = Writer::start(open(&sb, 200));
     let mover = start(&writer).unwrap();
-    wait_for("the first three", || storage(&sb).names().len() == 3 && here(&sb) == 0);
+    wait_for("the first three", || storage(&sb).originals().len() == 3 && here(&sb) == 0);
 
     sb.write("later.jpg", &photo(9));
     let src = sb.src();
     writer.run(move |inst| inst.import("family", &src)).unwrap();
-    wait_for("the fourth", || storage(&sb).names().len() == 4 && here(&sb) == 0);
+    wait_for("the fourth", || storage(&sb).originals().len() == 4 && here(&sb) == 0);
     wait_until(&mover, "a quiet mover", |s| *s == MoverStatus::default());
     assert_eq!(verified(writer), []);
 }
@@ -171,7 +171,7 @@ fn a_storage_that_takes_nothing_is_left_alone_for_longer_each_time_and_used_when
 
     storage(&sb).trouble(Trouble::default());
     wait_until(&mover, "an empty waiting area", |s| *s == MoverStatus::default());
-    assert_eq!(storage(&sb).names().len(), 2);
+    assert_eq!(storage(&sb).originals().len(), 2);
 }
 
 #[test]
@@ -192,7 +192,7 @@ fn one_original_that_cannot_go_does_not_hold_up_the_others() {
     });
     let writer = Writer::start(inst);
     let _mover = start(&writer).unwrap();
-    wait_for("the small ones", || storage(&sb).names().len() == 3 && here(&sb) == 1);
+    wait_for("the small ones", || storage(&sb).originals().len() == 3 && here(&sb) == 1);
 }
 
 #[test]
@@ -200,7 +200,7 @@ fn what_was_purged_is_deleted_in_the_storage_once_that_answers() {
     let (sb, inst) = with_photos(2);
     let writer = Writer::start(inst);
     let mover = start(&writer).unwrap();
-    wait_for("both", || storage(&sb).names().len() == 2 && here(&sb) == 0);
+    wait_for("both", || storage(&sb).originals().len() == 2 && here(&sb) == 0);
     storage(&sb).trouble(Trouble {
         away: true,
         ..Default::default()
@@ -216,7 +216,7 @@ fn what_was_purged_is_deleted_in_the_storage_once_that_answers() {
     assert_eq!((status.waits.originals, status.waits.leaving), (0, 2), "{status:?}");
     storage(&sb).trouble(Trouble::default());
     wait_until(&mover, "no notes", |s| *s == MoverStatus::default());
-    assert_eq!(storage(&sb).names(), Vec::<String>::new());
+    assert_eq!(storage(&sb).originals(), Vec::<String>::new());
 }
 
 #[test]
@@ -236,11 +236,11 @@ fn an_original_no_sidecar_names_is_not_sent() {
     stores.commit(&lib, staged, &hint).unwrap();
     let writer = Writer::start(inst);
     let mover = start(&writer).unwrap();
-    wait_for("the photo", || storage(&sb).names().len() == 1);
+    wait_for("the photo", || storage(&sb).originals().len() == 1);
     let status = wait_until(&mover, "a look", |s| s.waits.originals == 1);
     assert_eq!(status.problem, None);
     std::thread::sleep(Duration::from_millis(100));
-    assert_eq!(storage(&sb).names().len(), 1);
+    assert_eq!(storage(&sb).originals().len(), 1);
 }
 
 #[test]
@@ -276,7 +276,7 @@ fn a_library_made_while_the_mover_runs_is_moved_too() {
     let (sb, inst) = with_photos(1);
     let writer = Writer::start(inst);
     let mover = start(&writer).unwrap();
-    wait_for("the first", || storage(&sb).names().len() == 1);
+    wait_for("the first", || storage(&sb).originals().len() == 1);
     let src = sb.src();
     writer
         .run_mut(move |inst| {
@@ -284,7 +284,7 @@ fn a_library_made_while_the_mover_runs_is_moved_too() {
             inst.import("travel", &src)
         })
         .unwrap();
-    wait_for("the other library's", || storage(&sb).names().len() == 2);
+    wait_for("the other library's", || storage(&sb).originals().len() == 2);
     wait_until(&mover, "a quiet mover", |s| *s == MoverStatus::default());
 }
 
@@ -332,7 +332,7 @@ fn files_of_a_watched_folder_stay_there_until_there_is_room_for_them() {
     });
     assert_eq!(here(&sb), 2);
     storage(&sb).trouble(Trouble::default());
-    wait_for("all five", || storage(&sb).names().len() == 5 && here(&sb) == 0);
+    wait_for("all five", || storage(&sb).originals().len() == 5 && here(&sb) == 0);
     wait_for("no problem", || watch.status()[0].problem.is_none());
 }
 
@@ -396,7 +396,7 @@ fn an_original_is_sent_at_once_and_stays_here_until_nothing_more_is_made_from_it
     let writer = Writer::start(inst);
     let used_up = Arc::new(AtomicBool::new(false));
     let mover = start_with(&writer, &used_up);
-    wait_for("both to be sent", || storage(&sb).names().len() == 2);
+    wait_for("both to be sent", || storage(&sb).originals().len() == 2);
     let status = wait_until(&mover, "no only copy", |s| s.waits.originals == 0);
     assert!(status.waits.sent_bytes > 0 && status.waits.oldest.is_none());
     assert_eq!(here(&sb), 2);
@@ -421,7 +421,7 @@ fn an_original_that_an_earlier_run_sent_is_not_sent_again() {
     wait_for("both to leave", || here(&sb) == 0);
     let asked = storage(&sb).asked();
     assert!(!asked.iter().any(|request| request.starts_with("PUT")), "{asked:?}");
-    assert_eq!(storage(&sb).names().len(), 2);
+    assert_eq!(storage(&sb).originals().len(), 2);
 }
 
 #[test]
@@ -438,7 +438,7 @@ fn an_original_purged_after_it_was_sent_leaves_both_places() {
         })
         .unwrap();
     assert_eq!(here(&sb), 0);
-    wait_for("the storage to be empty", || storage(&sb).names().is_empty());
+    wait_for("the storage to be empty", || storage(&sb).originals().is_empty());
 }
 
 #[test]
@@ -450,7 +450,7 @@ fn what_was_sent_does_not_stay_when_the_room_is_needed() {
     let src = sb.src();
     writer.run(move |inst| inst.import("family", &src)).unwrap();
     wait_for("all to be sent and only what fits in half of the room to stay", || {
-        storage(&sb).names().len() == 5 && here(&sb) == 1
+        storage(&sb).originals().len() == 5 && here(&sb) == 1
     });
 }
 

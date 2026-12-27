@@ -9,7 +9,7 @@ use crate::watch::remove::{ReadBack, read_back};
 use crate::{Error, Instance, Result, Writer, failpoint};
 use fotela_index as index;
 use fotela_protocol::{ContentHash, LibraryDoc, LibraryId, Locator, Timestamp};
-use fotela_store::{Moved, StoreError, Stores, Waiting, Waits};
+use fotela_store::{Moved, Owner, StoreError, Stores, Waiting, Waits};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -46,6 +46,7 @@ pub struct MoverHandle {
     problem: Arc<Mutex<Option<String>>>,
     stores: Arc<Stores>,
     pause: Duration,
+    taken_over: Arc<AtomicBool>,
     thread: JoinHandle<()>,
 }
 
@@ -64,12 +65,28 @@ impl MoverHandle {
         };
         let (stop, problem) = (Arc::<AtomicBool>::default(), Arc::<Mutex<Option<String>>>::default());
         let stores = Arc::new(stores);
+        let owned = match stores.owner() {
+            Ok(Owner::This) => Some(Instant::now()),
+            Ok(Owner::Another) => {
+                return Err(Error::Environment(format!(
+                    "{ANOTHERS}. If this one takes its place, stop the other server and run: fotela originals take-over"
+                )));
+            }
+            // It is asked again before anything is sent or deleted.
+            Err(StoreError::Unreachable(_)) => None,
+            Err(e) => return Err(e.into()),
+        };
+        let taken_over = Arc::<AtomicBool>::default();
         let mover = Mover {
+            owned,
+            pause,
+            taken_over: taken_over.clone(),
             writer: writer.clone(),
             stores: stores.clone(),
             is_used_up,
             stop: stop.clone(),
             problem: problem.clone(),
+            asking: Pace::new(pause),
             sending: Pace::new(pause),
             deleting: Pace::new(pause),
             tidied: false,
@@ -84,6 +101,7 @@ impl MoverHandle {
             problem,
             stores,
             pause,
+            taken_over,
             thread,
         }))
     }
@@ -98,6 +116,11 @@ impl MoverHandle {
             waits: self.stores.waits()?,
             problem,
         })
+    }
+
+    /// Why this server has to end, once another data directory has taken the folder over.
+    pub fn taken_over(&self) -> Option<&'static str> {
+        self.taken_over.load(Ordering::SeqCst).then_some(ANOTHERS)
     }
 
     /// How long anybody waits before trying a storage again that is away.
@@ -163,15 +186,27 @@ impl Pace {
     }
 }
 
+/// Two that delete in one folder would delete each other's photos.
+const ANOTHERS: &str = "the folder in the storage of the originals belongs to another data directory";
+
+const NOT_MOVED: &str = "originals cannot be moved to the storage";
+const NOT_ASKED: &str = "the storage does not say whose its folder is";
+
 /// The thread is to end: it was asked to, or this process may write no more.
 struct Ended;
 
 struct Mover {
+    /// When the folder in the storage was last seen to be this data directory's.
+    owned: Option<Instant>,
+    pause: Duration,
+    taken_over: Arc<AtomicBool>,
     writer: Writer,
     stores: Arc<Stores>,
     is_used_up: IsUsedUp,
     stop: Arc<AtomicBool>,
     problem: Arc<Mutex<Option<String>>>,
+    /// Whose the folder is.
+    asking: Pace,
     sending: Pace,
     deleting: Pace,
     /// The parts an earlier run left in the storage are gone.
@@ -183,8 +218,13 @@ struct Mover {
 impl Mover {
     fn run(mut self) {
         while self.round().is_ok() {
-            let due = [&self.sending, &self.deleting].into_iter().filter_map(|pace| pace.until);
-            let wait = due.min().map(|until| until.saturating_duration_since(Instant::now()));
+            let asks = self.asking.until.or(self.owned.map(|at| at + self.pause));
+            let due = [asks, self.sending.until, self.deleting.until];
+            let wait = due
+                .into_iter()
+                .flatten()
+                .min()
+                .map(|until| until.saturating_duration_since(Instant::now()));
             self.stores.wait_for_mover(wait.unwrap_or(LOOK_EVERY).min(LOOK_EVERY));
         }
     }
@@ -206,8 +246,11 @@ impl Mover {
                 self.stores.open_own_library(library);
             }
             let libraries: Vec<LibraryId> = libraries.into_iter().map(|l| l.library_id).collect();
-            self.delete(&libraries)?;
-            let more = self.send(&libraries)?;
+            if self.may_delete(&libraries)? {
+                self.delete(&libraries)?;
+            }
+            // To send takes no photo from anybody. It only has to be known that this server is to.
+            let more = self.owned.is_some() && self.send(&libraries)?;
             self.drop_sent(&libraries)?;
             self.publish();
             if !more {
@@ -216,10 +259,33 @@ impl Mover {
         }
     }
 
-    fn delete(&mut self, libraries: &[LibraryId]) -> std::result::Result<(), Ended> {
-        if !self.deleting.is_due() {
-            return Ok(());
+    /// Whether something is to be deleted and the folder is this data directory's, which is asked
+    /// then, and else once in a while so that a server that was replaced ends.
+    fn may_delete(&mut self, libraries: &[LibraryId]) -> std::result::Result<bool, Ended> {
+        let has_notes = |lib| self.stores.leaving(lib).map_or(true, |notes| !notes.is_empty());
+        let deletes = self.deleting.is_due() && (!self.tidied || libraries.iter().any(has_notes));
+        let recently = self.owned.is_some_and(|at| at.elapsed() < self.pause);
+        if (recently && !deletes) || !self.asking.is_due() {
+            return Ok(false);
         }
+        match self.stores.owner() {
+            Ok(Owner::This) => {
+                self.owned = Some(Instant::now());
+                self.asking.worked();
+                Ok(deletes)
+            }
+            Ok(Owner::Another) => {
+                self.taken_over.store(true, Ordering::SeqCst);
+                Err(Ended)
+            }
+            Err(e) => {
+                self.asking.failed(told(e)?);
+                Ok(false)
+            }
+        }
+    }
+
+    fn delete(&mut self, libraries: &[LibraryId]) -> std::result::Result<(), Ended> {
         if !self.tidied {
             match self.stores.give_up_parts(libraries) {
                 Ok(()) => self.tidied = true,
@@ -356,7 +422,8 @@ impl Mover {
     /// Says why nothing goes on, once each time that begins.
     fn publish(&self) {
         let stuck = [
-            (&self.sending, "originals cannot be moved to the storage"),
+            (&self.sending, NOT_MOVED),
+            (&self.asking, if self.owned.is_none() { NOT_MOVED } else { NOT_ASKED }),
             (&self.deleting, "nothing can be deleted in the storage"),
         ];
         let problem = (stuck.into_iter())

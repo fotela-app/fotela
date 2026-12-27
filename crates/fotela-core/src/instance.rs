@@ -779,6 +779,16 @@ impl Instance {
         Ok(Some((self.stores().waits()?, asked)))
     }
 
+    /// Makes the folder in the storage of the originals this data directory's. Says whether another
+    /// one had it. Waits for the network.
+    pub fn take_over_originals(&self) -> Result<bool> {
+        if !self.stores().is_storing() {
+            let why = "the originals of this data directory are in no storage: config.toml has no [originals]";
+            return Err(Error::Environment(why.into()));
+        }
+        Ok(self.stores().take_over()?)
+    }
+
     /// Whether an original is there with content of `size` bytes, as far as can be said at once:
     /// one in a storage is, unless somebody found that it is not.
     pub(crate) fn has_length(&self, lib: &LibraryId, locator: &Locator, size: u64) -> Result<bool> {

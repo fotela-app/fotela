@@ -6,8 +6,8 @@ use crate::upload::Area;
 use crate::vectors::Tables;
 use crate::{
     BlobRead, BlobStat, BlobStore, Capabilities, Committed, DerivedStore, DocScope, Durability, ExternalStore, Fence,
-    JournalEntry, JournalInfo, Keys, Known, MetaStore, Moved, NameHint, PlainStore, Promised, Result, SealedStore, SearchFolder,
-    SegmentText, SessionsFile, Staged, StoreError, UploadArea, UploadId, Waiting, Waits,
+    JournalEntry, JournalInfo, Keys, Known, MetaStore, Moved, NameHint, Owner, PlainStore, Promised, Result, SealedStore,
+    SearchFolder, SegmentText, SessionsFile, Staged, StoreError, UploadArea, UploadId, Waiting, Waits,
 };
 use crate::{FsChecks, ProbeOps, probe_dir};
 use fotela_protocol::{AssetId, ContentHash, LibraryDoc, LibraryId, Locator, SidecarKey};
@@ -384,6 +384,21 @@ impl Stores {
     pub fn failed_reads(&self) -> u64 {
         let storage = self.stored().and_then(SealedStore::storage);
         storage.map_or(0, |storage| storage.failed_reads())
+    }
+
+    /// See [`SealedStore::owner`].
+    pub fn owner(&self) -> Result<Owner> {
+        self.need_stored()?.owner()
+    }
+
+    /// See [`SealedStore::take_over`].
+    pub fn take_over(&self) -> Result<bool> {
+        self.need_stored()?.take_over()
+    }
+
+    fn need_stored(&self) -> Result<&SealedStore> {
+        self.stored()
+            .ok_or(StoreError::Unsupported("asking for the owner: there is no storage"))
     }
 
     /// See [`SealedStore::find_sent`].
