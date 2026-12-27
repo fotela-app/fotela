@@ -1,7 +1,7 @@
 ---
 title: The server and the web slice
 status: current
-last_reviewed: 2026-12-24
+last_reviewed: 2026-12-27
 applies_to: [crates/fotela/src/serve.rs, crates/fotela/src/invitations.rs, crates/fotela/src/folders.rs, crates/fotela/src/folder_dialog.rs, crates/fotela/src/resources.rs, crates/fotela/src/faces.rs, crates/fotela/src/search.rs, crates/fotela-core/src/view.rs, crates/fotela/tests/common/mod.rs, crates/fotela/src/maintenance.rs]
 ---
 

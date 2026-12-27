@@ -1,7 +1,7 @@
 ---
 title: How serve writes the journal
 status: current
-last_reviewed: 2026-12-25
+last_reviewed: 2026-12-27
 applies_to: [crates/fotela-core/src/writer.rs, crates/fotela/src/search.rs, crates/fotela/src/invitations.rs, crates/fotela-core/src/ops.rs, crates/fotela/src/maintenance.rs, crates/fotela/src/moving.rs]
 ---
 
@@ -11,7 +11,7 @@ applies_to: [crates/fotela-core/src/writer.rs, crates/fotela/src/search.rs, crat
 
 OpenSpec change `serve-write-ops`. Everything a person decides (tags, albums, favourites, field edits, trash) has an operation in the journal, and the running server is the writer that records them. Before this change (2026-11-27) `serve` was read-only and only `fotela debug op` could reach these operations. §11 is untouched: only existing operations are recorded, and the record format is unchanged, byte for byte.
 
-`serve` writes twenty things only, each added by the user; another is the user's decision:
+`serve` writes twenty-one things only, each added by the user; another is the user's decision:
 
 1. the journal, through the writer thread (`Writer`, which calls `Instance::submit_group`);
 2. thumbnails, face data and search vectors under `derived/` (face data by the face worker and vectors by the search worker, each off the writer thread: [faces](faces.md), [search](search.md); with [photo workers](workers.md) thumbnails by the threads that talk to them, and the other two by the same faces and search workers, from what a photo worker returned and `serve` checked);
@@ -32,7 +32,8 @@ OpenSpec change `serve-write-ops`. Everything a person decides (tags, albums, fa
 17. only where a backup is set up: a new data directory in an empty or new folder an administrator names, and beside it, when asked, a folder with the files of external libraries (both outside everything `serve` reads or writes), through restic and `backup::restore_with`, beside the writer thread and the job desk, from an administrator's `POST /api/backup/copy` with the password again (§34.6 of [backup](backup.md)); when the administrator names a storage for the originals of an encrypted copy, also those originals and an owner record in the empty folder named there, never in this server's own, and the storage's key, sealed, in the copy (`originals-key`);
 18. only where a backup is set up: an original or a sidecar of a library of fotela's own that was missing (or an original that was damaged), put back at its own place with the bytes its sidecar asks for, staged beside the writer and put in place inside a `Writer::run` closure, from an administrator's `POST /api/backup/put-back` (§34.6); a sidecar that no backup has is made again from its photo; with sidecars the index had forgotten, the marker `meta/<slug>/.returning` while they go back, and the index built again in place.
 19. what an administrator moves in from another photo service (`POST /api/admin/migrate`, with the password again): the same files and index rows as an upload's import, and journal records with the actor `takeout` or `migrate:<source>`, in batches, each a `Writer::run` closure, from a thread of its own beside the job desk; the export itself is only read ([importing](import-sources.md));
-20. only where `config.toml` has `[operator]`: the socket it names, outside the data directory and everything else `serve` reads or writes, made when it starts and replaced after a server that was killed ([the operator channel](operator-channel.md)).
+20. only where `config.toml` has `[operator]`: the socket it names, outside the data directory and everything else `serve` reads or writes, made when it starts and replaced after a server that was killed ([the operator channel](operator-channel.md));
+21. only where `config.toml` has `[originals]`, which only an encrypted data directory may have and which every build still refuses (approved 2026-12-24, OpenSpec `encrypted-store` Q7): the folder it names in an S3-compatible storage, with the originals and the owner records, written by the mover (`fotela-core/src/mover.rs`) on a thread of its own and never by the writer thread; it deletes there only while the newest owner record is this data directory's ([the encrypted mode](encrypted-mode.md#originals-in-a-storage)).
 
 No handler touches the index or the journal itself.
 

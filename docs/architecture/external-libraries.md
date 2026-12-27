@@ -1,7 +1,7 @@
 ---
 title: External libraries
 status: current
-last_reviewed: 2026-12-25
+last_reviewed: 2026-12-27
 applies_to: [crates/fotela-store/src/external.rs, crates/fotela-core/src/scan.rs, crates/fotela/src/libraries.rs]
 ---
 

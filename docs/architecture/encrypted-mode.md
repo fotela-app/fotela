@@ -160,5 +160,4 @@ A second drill the same day, with Debian's decoders, added a watched folder with
 
 ## Not built
 
-- Turning a storage on: `[originals]` is still refused, so originals are on the local disk.
-- Restoring into a storage from the page.
+- Turning a storage on: `[originals]` is still refused, so originals are on the local disk. The moving, the backup and the restore are built, the page's part too, but tried only with the stand-in storage of the tests; of real ones only [the check](storage.md#45-the-client-for-s3-compatible-storage) was run.

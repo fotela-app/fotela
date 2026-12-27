@@ -1,7 +1,7 @@
 ---
 title: Testing
 status: current
-last_reviewed: 2026-12-25
+last_reviewed: 2026-12-27
 applies_to: [crates/*/tests/integration.rs, crates/fotela-core/tests/, crates/fotela/tests/, crates/fotela-store/tests/, crates/fotela-media/tests/, crates/fotela-protocol/src/, web/walk/]
 ---
 
@@ -69,6 +69,7 @@ HEIC, DNG, video, faces, backup, NFS and the page depend on something that is no
 | `FOTELA_TEST_DOWNLOAD=works` | the one download test that goes out to the network, through the system's certificates (`crates/fotela-search/src/download.rs`); without it it says NOT TESTED |
 | `FOTELA_TEST_ENCRYPTED=1` | nothing by itself: the test data directories are encrypted ones. Run it with nextest's profile `encrypted`, which leaves out the tests that read plain files |
 | `FOTELA_TEST_WEB=works` | `crates/fotela/tests/page.rs` when the stand-in page is embedded instead of the built one |
+| `FOTELA_TEST_ORIGINALS=1`, with `FOTELA_TEST_ENCRYPTED=1` | nothing by itself: every original goes to a stand-in S3 storage inside the test program. Run it with nextest's profile `stored`; what that leaves out and why is in `.config/nextest.toml` |
 | `FOTELA_TEST_NFS=works` (with `FOTELA_TEST_NFS_DIR`, optionally `FOTELA_TEST_NFS_DIR_B`) | the NFS tests in `crates/fotela/tests/nfs.rs`; without it they print `NOT TESTED`. `scripts/test-nfs.sh` sets this up on Linux as root |
 
 Test binaries run from their crate's folder, so a path in these variables must be absolute. CI sets `FOTELA_TEST_RAW` and `FOTELA_TEST_WORKER`, and `FOTELA_TEST_BACKUP` with restic fetched by `scripts/fetch-restic.sh`; it has no HEIC decoder, so the HEIC tests there prove nothing. The release workflow runs the workspace tests again with the shipped helpers (`FOTELA_TEST_*=works`). Neither fetches the face models or the search model yet, so the face and search tests there print NOT TESTED (see [faces](../architecture/faces.md) and [search](../architecture/search.md)).
