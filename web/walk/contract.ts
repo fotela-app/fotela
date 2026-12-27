@@ -51,6 +51,7 @@ export const NEVER_SEEN_HERE: Record<string, string> = {
   "backup.last.problems.asset_id": "no backup was made in the samples",
   "backup.failed": "no backup was tried in the samples",
   "folderListing.free": "the disk of every platform the contract runs on says what is free",
+  "backups.into_storage": "the contract's libraries are not encrypted, so its server never offers it",
   "backups.backups": "no backup folder is set in the samples; the backup walk reads the list",
   "backups.bytes": "no backup folder is set in the samples; the backup walk reads the list",
   "backups.disk": "no backup folder is set in the samples; the backup walk reads the list",

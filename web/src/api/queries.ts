@@ -958,7 +958,8 @@ export function usePutBack() {
   );
 }
 
-export type BackupCopy = { backup_id: string; dir: string; external_dir?: string; password: string };
+export type BackupStorage = { endpoint: string; region: string; bucket: string; folder: string; key_id: string; secret: string };
+export type BackupCopy = { backup_id: string; dir: string; external_dir?: string; password: string; storage?: BackupStorage };
 
 export function useCopyBackup() {
   return useStartJob(

@@ -9,6 +9,7 @@ export const backup = {
   none: "Not backed up",
   needLogin: "Log in as an administrator to set it up.",
   notYet: "No backup yet",
+  firstFetches: "The first backup fetches about {size} of photos from the storage of the originals. Some storages charge for that.",
   incomplete: "Backup not complete",
   notCopied: { one: "1 file could not be copied", other: "{count} files could not be copied" },
   complete: "Backed up",

@@ -4,7 +4,7 @@ import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../api/queries";
 import { createAppRouter } from "../router";
-import { serverState } from "./console/world.test-helper";
+import { resources, serverState } from "./console/world.test-helper";
 
 vi.mock("../screens/Login", () => ({ Login: () => <main>login form</main> }));
 vi.mock("../screens/Timeline", () => ({ Timeline: ({ slug }: { slug: string }) => <main>timeline {slug}</main> }));
@@ -19,8 +19,9 @@ const base: State = { supported: true, settable: true, external_libraries: [] };
 const folderSet: State = { ...base, dir: "/mnt/backup", password: true, external: false };
 
 type Sent = { url: string; method: string; body: unknown };
+type Answer = { status: number; body?: unknown };
 
-function open(opts: { state?: State; account?: unknown; folderStatus?: number; folderError?: string; list?: State; look?: State; jobs?: State; encrypted?: boolean } = {}) {
+function open(opts: { state?: State; account?: unknown; folderStatus?: number; folderError?: string; list?: State; look?: State; jobs?: State; encrypted?: boolean; server?: State; copy?: () => Answer | Promise<Answer> } = {}) {
   const sent: Sent[] = [];
   const reads = { backup: 0 };
   const world = { state: opts.state ?? base, readStatus: 200, list: opts.list ?? { looking: false, backups: [] }, look: opts.look ?? {}, jobs: opts.jobs ?? { last: {} }, free: 900e9 };
@@ -31,6 +32,10 @@ function open(opts: { state?: State; account?: unknown; folderStatus?: number; f
       const method = init?.method ?? "GET";
       if (method !== "GET") {
         sent.push({ url, method, body: JSON.parse(String(init?.body)) });
+        if (url === "/api/backup/copy" && opts.copy) {
+          const answer = await opts.copy();
+          return json(answer.body ?? {}, answer.status);
+        }
         if (url === "/api/backup/start") return json({}, 202);
         if (url !== "/api/backup/folder" && !opts.folderStatus) return json({}, 202);
         if (opts.folderStatus) return json({ error: opts.folderError ?? "no" }, opts.folderStatus);
@@ -38,7 +43,7 @@ function open(opts: { state?: State; account?: unknown; folderStatus?: number; f
       }
       if (url === "/api/v1/session") return json({ setup: false, no_login: false, account: opts.account ?? admin });
       if (url === "/api/v1/libraries") return json({ libraries: [lib("family"), lib("trips")] });
-      if (url === "/api/admin/server" && opts.encrypted) return json(serverState({ mode: "encrypted" }));
+      if (url === "/api/admin/server" && (opts.encrypted || opts.server)) return json(serverState({ mode: "encrypted", ...opts.server }));
       if (url === "/api/backup/backups") return json(world.list);
       if (url === "/api/backup/look") return json(world.look);
       if (url === "/api/admin/jobs") return json(world.jobs);
@@ -653,5 +658,341 @@ describe("restoring", () => {
     open({ state: folderSet, list: listed([oneBackup(1)]), jobs: { last: { copy: { ...ended, ok: false, findings: { dir: "/mnt/copy", time } } } } });
     expect(await screen.findByRole("heading", { name: "The copy was not finished" })).toBeTruthy();
     expect(screen.getByText("said by the server")).toBeTruthy();
+  });
+});
+
+const secret = "s3cr3t-KEY/value";
+const into = (more: State = {}) => listed([oneBackup(1, { originals_bytes: 100e9, ...more })], { into_storage: true });
+const field = (dialog: HTMLElement, label: string) => within(dialog).getByLabelText(label) as HTMLInputElement;
+const press = (dialog: HTMLElement, name: string) => fireEvent.click(within(dialog).getByRole("button", { name }));
+
+/** The dialog on its first step, the storage chosen and the folder typed. */
+async function toStorage() {
+  fireEvent.click(await screen.findByRole("button", { name: "Restore…" }));
+  const dialog = await screen.findByRole("dialog");
+  fireEvent.click(within(dialog).getByLabelText("Copy to a new folder"));
+  fireEvent.click(within(dialog).getByLabelText("In an S3 storage"));
+  fill(dialog, "New folder on the server", "/mnt/copy");
+  return dialog;
+}
+
+function fillStorage(dialog: HTMLElement) {
+  fill(dialog, "Address", " https://s3.example.com ");
+  fill(dialog, "Bucket", "family-photos");
+  fill(dialog, "Folder", "fotela-copy");
+  fill(dialog, "Key ID", "FOTELA-COPY");
+  fill(dialog, "Secret key", secret);
+  fill(dialog, "Your password", "pw");
+}
+
+const cached = (client: ReturnType<typeof open>["client"]) => JSON.stringify([client.getMutationCache().getAll().map((one) => one.state), client.getQueryCache().getAll().map((one) => one.state.data)]);
+
+describe("copying into a storage", () => {
+  it("is not asked about where the server cannot do it, and a copy into a folder sends no storage", async () => {
+    const { sent } = open({ state: folderSet, list: listed([oneBackup(1, { originals_bytes: 100e9 })]) });
+    fireEvent.click(await screen.findByRole("button", { name: "Restore…" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByLabelText("Copy to a new folder"));
+    expect(within(dialog).queryByText("Keep its photos")).toBeNull();
+    fill(dialog, "New folder on the server", "/mnt/copy");
+    fill(dialog, "Your password", "pw");
+    press(dialog, "Make the copy");
+    await waitFor(() => expect(sent.map((one) => one.body)).toEqual([{ backup_id: "B1", dir: "/mnt/copy", password: "pw" }]));
+  });
+
+  it("begins with the new folder, and with a storage says what lands on this disk and what is sent", async () => {
+    const { world } = open({ state: folderSet, list: into() });
+    fireEvent.click(await screen.findByRole("button", { name: "Restore…" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByLabelText("Copy to a new folder"));
+    expect(field(dialog, "In the new folder").checked).toBe(true);
+    expect(within(dialog).getByText("The storage this library uses is not touched.")).toBeTruthy();
+    world.free = 20e9;
+    fill(dialog, "New folder on the server", "/mnt/copy");
+    fireEvent.click(within(dialog).getByLabelText("In an S3 storage"));
+    expect(await within(dialog).findByText("Needs 18.4 GB · 20 GB free")).toBeTruthy();
+    expect(within(dialog).getByText("100 GB are sent from the backup to a storage you name next. The new folder has the albums, tags and names.")).toBeTruthy();
+    expect(within(dialog).queryByLabelText("Your password")).toBeNull();
+    press(dialog, "Next");
+    expect(await screen.findByRole("dialog", { name: "Storage for the photos" })).toBeTruthy();
+    expect(within(dialog).getByText("Any S3-compatible storage. 100 GB are sent there, which can take hours.")).toBeTruthy();
+  });
+
+  it("leaves the sizes out when the size of the originals is not known", async () => {
+    open({ state: folderSet, list: listed([oneBackup(1)], { into_storage: true }) });
+    const dialog = await toStorage();
+    expect(within(dialog).getByText("Its photos are sent from the backup to a storage you name next. The new folder has the albums, tags and names.")).toBeTruthy();
+    expect(within(dialog).queryByText(/^Needs/)).toBeNull();
+    press(dialog, "Next");
+    expect(within(dialog).getByText("Any S3-compatible storage. Sending the photos there can take hours.")).toBeTruthy();
+  });
+
+  it("goes on only with a folder that has the room", async () => {
+    const { world } = open({ state: folderSet, list: into() });
+    world.free = 1e9;
+    const dialog = await toStorage();
+    fill(dialog, "New folder on the server", "");
+    press(dialog, "Next");
+    expect(within(dialog).getByText("Type the folder.")).toBeTruthy();
+    fill(dialog, "New folder on the server", "/mnt/copy");
+    await within(dialog).findByText(/ · 1 GB free$/);
+    press(dialog, "Next");
+    expect(within(dialog).getByText("There is not enough room in that folder.")).toBeTruthy();
+    expect(within(dialog).queryByLabelText("Address")).toBeNull();
+  });
+
+  it("says each empty field at the field, with the cursor in the first, and sends nothing", async () => {
+    const { sent } = open({ state: folderSet, list: into() });
+    const dialog = await toStorage();
+    press(dialog, "Next");
+    expect(field(dialog, "Region").value).toBe("auto");
+    for (const label of ["Address", "Bucket", "Folder"]) expect(field(dialog, label).value).toBe("");
+    fill(dialog, "Region", " ");
+    press(dialog, "Make the copy");
+    for (const words of ["Type the address.", "Type the region.", "Type the bucket.", "Type the folder.", "Type the key ID.", "Type the secret key.", "Type your own password."]) {
+      expect(within(dialog).getByText(words)).toBeTruthy();
+    }
+    await waitFor(() => expect(document.activeElement).toBe(field(dialog, "Address")));
+    expect(sent).toEqual([]);
+  });
+
+  it("sends the six fields, and keeps what was typed on both steps going back and forth", async () => {
+    const { sent } = open({ state: folderSet, list: into() });
+    const dialog = await toStorage();
+    press(dialog, "Next");
+    fillStorage(dialog);
+    press(dialog, "Back");
+    expect(field(dialog, "New folder on the server").value).toBe("/mnt/copy");
+    expect(field(dialog, "In an S3 storage").checked).toBe(true);
+    press(dialog, "Next");
+    expect(field(dialog, "Secret key").value).toBe(secret);
+    expect(field(dialog, "Secret key").type).toBe("password");
+    expect(field(dialog, "Secret key").autocomplete).toBe("off");
+    press(dialog, "Make the copy");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(sent).toEqual([
+      {
+        url: "/api/backup/copy",
+        method: "POST",
+        body: {
+          backup_id: "B1",
+          dir: "/mnt/copy",
+          password: "pw",
+          storage: { endpoint: "https://s3.example.com", region: "auto", bucket: "family-photos", folder: "fotela-copy", key_id: "FOTELA-COPY", secret },
+        },
+      },
+    ]);
+  });
+
+  it("holds the fields while the storage is tried, and forgets the secret key once it is answered", async () => {
+    let answer: (answer: Answer) => void = () => {};
+    const { client } = open({ state: folderSet, list: into(), copy: () => new Promise<Answer>((resolve) => (answer = resolve)) });
+    const dialog = await toStorage();
+    press(dialog, "Next");
+    fillStorage(dialog);
+    press(dialog, "Make the copy");
+    expect(await within(dialog).findByText("Trying the storage…")).toBeTruthy();
+    expect(field(dialog, "Address").closest("fieldset")?.disabled).toBe(true);
+    expect(cached(client)).toContain(secret);
+    for (const name of ["Back", "Make the copy"]) expect((within(dialog).getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => answer({ status: 202 }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(cached(client)).not.toContain(secret));
+  });
+
+  it("goes back a step with Escape, and closes with it while the storage is tried, keeping no secret key", async () => {
+    let answer: (answer: Answer) => void = () => {};
+    const { client } = open({ state: folderSet, list: into(), copy: () => new Promise<Answer>((resolve) => (answer = resolve)) });
+    const dialog = await toStorage();
+    const escape = () => fireEvent(dialog, new Event("cancel", { cancelable: true }));
+    press(dialog, "Next");
+    fillStorage(dialog);
+    escape();
+    expect(field(dialog, "New folder on the server").value).toBe("/mnt/copy");
+    press(dialog, "Next");
+    expect(field(dialog, "Secret key").value).toBe(secret);
+    press(dialog, "Make the copy");
+    await within(dialog).findByText("Trying the storage…");
+    escape();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await act(async () => answer({ status: 202 }));
+    await waitFor(() => expect(cached(client)).not.toContain(secret));
+  });
+
+  it.each<[string, string, string]>([
+    ["storage_silent", "Address", "No storage answers at this address."],
+    ["storage_address", "Address", "the server said so"],
+    ["storage_region", "Region", "the server said so"],
+    ["storage_bucket", "Bucket", "the server said so"],
+    ["storage_used", "Folder", "A fotela library uses this folder. Name an empty one."],
+    ["storage_folder", "Folder", "the server said so"],
+    ["storage_key", "Key ID", "The storage refuses this key."],
+  ])("says a refusal with the code %s at its field, with the cursor, and keeps what was typed", async (code, label, words) => {
+    const { client } = open({ state: folderSet, list: into(), copy: () => ({ status: 400, body: { error: "the server said so", code } }) });
+    const dialog = await toStorage();
+    press(dialog, "Next");
+    fillStorage(dialog);
+    press(dialog, "Make the copy");
+    expect(await within(dialog).findByText(words)).toBeTruthy();
+    const at = field(dialog, label);
+    expect(at.getAttribute("aria-invalid")).toBe("true");
+    expect(at.getAttribute("aria-describedby")).toBeTruthy();
+    expect(document.getElementById(at.getAttribute("aria-describedby")!)?.textContent).toBe(words);
+    await waitFor(() => expect(document.activeElement).toBe(at));
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    expect(field(dialog, "Secret key").value).toBe(secret);
+    expect(field(dialog, "Your password").value).toBe("pw");
+    await waitFor(() => expect(cached(client)).not.toContain(secret));
+  });
+
+  it.each<[string, string]>([
+    ["storage_replaces", "This storage writes over files it already has, so photos would not be safe there. Use another storage."],
+    ["something_else", "the server said so"],
+  ])("says a refusal with the code %s above the buttons", async (code, words) => {
+    open({ state: folderSet, list: into(), copy: () => ({ status: 400, body: { error: "the server said so", code } }) });
+    const dialog = await toStorage();
+    press(dialog, "Next");
+    fillStorage(dialog);
+    press(dialog, "Make the copy");
+    expect((await within(dialog).findByRole("alert")).textContent).toBe(words);
+    expect(field(dialog, "Secret key").value).toBe(secret);
+  });
+
+  it("empties and focuses a wrong own password, and keeps the storage", async () => {
+    open({ state: folderSet, list: into(), copy: () => ({ status: 403, body: { error: "the password is wrong" } }) });
+    const dialog = await toStorage();
+    press(dialog, "Next");
+    fillStorage(dialog);
+    press(dialog, "Make the copy");
+    expect((await within(dialog).findByRole("alert")).textContent).toBe("the password is wrong");
+    await waitFor(() => expect(document.activeElement).toBe(field(dialog, "Your password")));
+    expect(field(dialog, "Your password").value).toBe("");
+    expect(field(dialog, "Secret key").value).toBe(secret);
+  });
+});
+
+const storage = { endpoint: "https://s3.example.com", region: "auto", bucket: "family-photos", folder: "fotela-copy" };
+const where = "folder fotela-copy in bucket family-photos";
+const copyEnded = (findings: State, more: State = {}): State => ({ last: { copy: { ...ended, ...more, findings: { dir: "/mnt/copy", time, ...findings } } } });
+const made = (more: State = {}): State => ({ complete: true, made: true, not_checked: null, errors: 0, storage, not_sent: [], not_sent_count: 0, originals_set_aside: true, ...more });
+const stopped = (more: State = {}): State => ({ backup_id: "7fdff819", storage, sent: true, silent: true, done: 41.2e9, total: 118.4e9, ...more });
+
+describe("a copy into a storage, in the list", () => {
+  it("shows that the storage is tried, with an empty bar", async () => {
+    open({ state: folderSet, list: listed([oneBackup(1)]), jobs: { beside: { kind: "copy", started: time, step: "try", progress: { done: 0, total: 0 }, storage: { bucket: "family-photos", folder: "fotela-copy" } }, last: {} } });
+    expect((await screen.findByRole("progressbar", { name: "Trying the storage" })).hasAttribute("value")).toBe(false);
+    expect(screen.queryByText(/^To folder/)).toBeNull();
+  });
+
+  it("shows the bytes sent and where to, beside a running backup, and holds back restoring alone", async () => {
+    const state = { ...folderSet, running: { started: time, step: "files", files_done: 1, files_total: 4, bytes_done: 500, bytes_total: 2000 } };
+    const running = { kind: "backup", started: time, progress: { done: 500, total: 2000 } };
+    const beside = { kind: "copy", started: time, step: "send", progress: { done: 41.2e9, total: 118.4e9 }, storage: { bucket: "family-photos", folder: "fotela-copy" } };
+    open({ state, list: listed([oneBackup(1)]), jobs: { running, beside, last: {} } });
+    expect((await screen.findByRole("progressbar", { name: "Sending photos to the storage" })).getAttribute("max")).toBe("118400000000");
+    expect(screen.getByText("41.2 GB of 118.4 GB")).toBeTruthy();
+    expect(screen.getByText(`To ${where}. You can go on using fotela, but keep the server running.`)).toBeTruthy();
+    expect(screen.getByRole("progressbar", { name: "Progress of the backup" })).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Restore…" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("leaves a backup to be started while only a copy goes on", async () => {
+    const beside = { kind: "copy", started: time, step: "send", progress: { done: 1, total: 2 }, storage: { bucket: "family-photos", folder: "fotela-copy" } };
+    open({ state: folderSet, list: listed([oneBackup(1)]), jobs: { beside, last: {} } });
+    await screen.findByRole("progressbar", { name: "Sending photos to the storage" });
+    const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
+    expect(button("Back up now").disabled).toBe(false);
+    for (const name of ["Restore…", "Change the folder"]) expect(button(name).disabled).toBe(true);
+  });
+
+  it("says where the photos of a ready copy are", async () => {
+    open({ state: folderSet, list: listed([oneBackup(1)]), jobs: copyEnded(made({ watched: 1 })) });
+    expect(await screen.findByRole("heading", { name: "The copy is ready" })).toBeTruthy();
+    expect(screen.getByText(`Its photos are in ${where}. Each is there at its right size. Its watched folders and network address are switched off.`)).toBeTruthy();
+    expect(screen.queryByText("Show files")).toBeNull();
+    expect(screen.getByText('fotela --data "/mnt/copy" serve')).toBeTruthy();
+  });
+
+  const not_sent = [
+    { library: "family", file: "2019/06/a.heic", wrong: "damaged" },
+    { library: "family", file: "2024/01/b.mov", wrong: "missing" },
+  ];
+
+  it("says which photos were not sent, and why", async () => {
+    open({ state: folderSet, list: listed([oneBackup(1)]), jobs: copyEnded(made({ not_sent, not_sent_count: 2 }), { ok: false }) });
+    expect(await screen.findByRole("heading", { name: "The copy is ready, but 2 photos were not sent" })).toBeTruthy();
+    expect(screen.getByText(`Its photos are in ${where}. The rest are there at their right size.`)).toBeTruthy();
+    const files = within(screen.getByText("Show files").closest("details")!);
+    expect(files.getAllByText("Name family")).toHaveLength(2);
+    for (const words of ["2019/06/a.heic", "damaged in the backup", "2024/01/b.mov", "missing in the backup"]) expect(files.getByText(words)).toBeTruthy();
+  });
+
+  it("puts what the check found first, and still tells the photos not sent", async () => {
+    open({ state: folderSet, list: listed([oneBackup(1)]), jobs: copyEnded(made({ errors: 1, not_sent, not_sent_count: 2 }), { ok: false }) });
+    expect(await screen.findByRole("heading", { name: "The copy is made, but the check found 1 problem" })).toBeTruthy();
+    expect(screen.getByText(`Run fotela verify on the copy to see what is wrong. Its photos are in ${where}. The rest are there at their right size.`)).toBeTruthy();
+    expect(screen.getByText("Show files")).toBeTruthy();
+  });
+
+  it("says how far a copy came before the storage stopped answering, and how to go on with it", async () => {
+    open({ state: folderSet, list: listed([oneBackup(1)]), jobs: copyEnded(stopped(), { ok: false }) });
+    expect(await screen.findByRole("heading", { name: "The copy was not finished" })).toBeTruthy();
+    expect(screen.getByText("The storage stopped answering after 41.2 GB of 118.4 GB.")).toBeTruthy();
+    expect(screen.queryByText("said by the server")).toBeNull();
+    expect(screen.getByText(`What was sent stays in ${where}; fotela removes nothing there. To begin again from here, name two other empty folders.`)).toBeTruthy();
+    const details = screen.getByText("Go on with what was sent").closest("details")!;
+    expect(details.open).toBe(false);
+    // Neither the key ID nor the secret key is in it: the key is a file the person writes.
+    expect(details.querySelector("code")?.textContent).toBe(
+      'fotela backup restore "<new folder>" --from "/mnt/backup" --at 7fdff819 --originals storage --endpoint https://s3.example.com --bucket family-photos --folder fotela-copy --key-file <file with the key> --take-over',
+    );
+  });
+
+  it("names the region that is not auto, and no backup folder a shell would read into", async () => {
+    const findings = stopped({ silent: false, storage: { ...storage, region: "eu-1" } });
+    open({ state: { ...folderSet, dir: "/mnt/a$b" }, list: listed([oneBackup(1)]), jobs: copyEnded(findings, { ok: false }) });
+    expect(await screen.findByText("said by the server")).toBeTruthy();
+    expect(screen.getByText("Go on with what was sent").closest("details")!.querySelector("code")?.textContent).toContain(
+      '--from "<backup folder>" --at 7fdff819 --originals storage --endpoint https://s3.example.com --bucket family-photos --folder fotela-copy --region eu-1 --key-file',
+    );
+  });
+
+  it("says that nothing was sent, with no command", async () => {
+    open({ state: folderSet, list: listed([oneBackup(1)]), jobs: copyEnded(stopped({ sent: false, silent: false, done: 0 }), { ok: false }) });
+    expect(await screen.findByText("Nothing was sent. To begin again, name another empty folder.")).toBeTruthy();
+    expect(screen.getByText("said by the server")).toBeTruthy();
+    expect(screen.queryByText("Go on with what was sent")).toBeNull();
+    expect(screen.queryByText(/^What was sent stays/)).toBeNull();
+  });
+});
+
+describe("what is fetched from the storage of the originals", () => {
+  const originals = { waiting: 0, waiting_bytes: 0, late: false, to_delete: 0, away: false, damaged: 0 };
+  const stored = { originals, resources: resources({ originals_bytes: 118.4e9 }) };
+  const first = "The first backup fetches about 118.4 GB of photos from the storage of the originals. Some storages charge for that.";
+  const every = "Fetches about 118.4 GB of photos from the storage of the originals. Some storages charge for that.";
+
+  it("is said before the first backup and when every file is to be read", async () => {
+    open({ state: folderSet, list: listed([oneBackup(1)]), server: stored });
+    expect(await screen.findByText(first)).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "Restore…" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByText(every)).toBeNull();
+    fireEvent.click(within(dialog).getByLabelText("Read every file"));
+    expect(within(dialog).getByText(every)).toBeTruthy();
+  });
+
+  it.each<[string, State]>([
+    ["the originals are on the disk", { resources: resources({ originals_bytes: 118.4e9 }) }],
+    ["there are none yet", { originals, resources: resources({ originals_bytes: 0 }) }],
+  ])("is not said when %s", async (_, server) => {
+    const { client } = open({ state: folderSet, list: listed([oneBackup(1)]), server });
+    await screen.findByRole("heading", { name: "No backup yet" });
+    await waitFor(() => expect(client.getQueryData(["admin", "server"])).toBeTruthy());
+    expect(screen.queryByText(/storage of the originals/)).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "Restore…" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByLabelText("Read every file"));
+    expect(within(dialog).queryByText(/storage of the originals/)).toBeNull();
   });
 });
