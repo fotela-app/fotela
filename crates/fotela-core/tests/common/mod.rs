@@ -10,7 +10,7 @@ use fotela_media::testkit::{JpegSpec, MovSpec, jpeg, mov, png};
 use fotela_protocol::{ContentHash, LibraryId, Locator, SidecarKey, Timestamp};
 use fotela_store::s3::pretend::Pretend;
 use fotela_store::s3::{Client, Patience};
-use fotela_store::{BlobStore, DocScope, Durability, Fence, Keys, MetaStore, SealedStore, Storage, Stores};
+use fotela_store::{BlobStore, DocScope, Durability, Fence, Keys, MetaStore, NameHint, SealedStore, Storage, Stores};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -260,6 +260,18 @@ impl Sandbox {
     pub fn original_bytes(&self, file: &Path) -> Vec<u8> {
         let name = file.strip_prefix(self.data()).unwrap().to_string_lossy().replace('\\', "/");
         self.truth().into_iter().find(|(n, _)| *n == name).unwrap().1
+    }
+    /// Puts an original of `family` that is in neither place into the data directory, sealed anew.
+    pub fn seal_again(&self, content: &[u8]) {
+        let (stores, lib) = self.sealed().unwrap();
+        let staged = stores.stage(&lib, &mut &content[..]).unwrap();
+        let hint = NameHint {
+            captured: None,
+            ext: "jpg",
+            stem_of: None,
+            purged: 0,
+        };
+        stores.commit(&lib, staged, &hint).unwrap();
     }
     /// Where the sidecars say the original with this content is.
     pub fn locator_of(&self, hash: &ContentHash) -> Locator {

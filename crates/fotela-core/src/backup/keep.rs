@@ -6,10 +6,11 @@
 //! folder, a newest backup that cannot be placed. [`plan`] is a pure function
 //! of what the repository says; everything that runs restic is below it.
 
+use super::lists::{self, Gone, Lists};
 use super::{no_restic, tool_error};
 use crate::{Error, Result};
 use fotela_protocol::backup::{BackupTags, Part};
-use fotela_store::backup::{BackupTool, Repo, Snapshot};
+use fotela_store::backup::{BackupTool, Copies, Repo, Snapshot};
 use jiff::Timestamp;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -360,6 +361,12 @@ pub struct Pruned {
     pub foreign: usize,
     /// The snapshots removed: none unless applied.
     pub removed_snapshots: usize,
+    /// Copies of originals beside restic's files that no backup needs, and their bytes.
+    pub copies: u64,
+    pub copies_bytes: u64,
+    /// Why none of them was looked at.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub copies_kept: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -432,7 +439,10 @@ pub(super) fn listing(repo: &Repo, shown: &str) -> Result<Listing> {
                 .iter()
                 .filter(|(_, t)| t.part == Part::Cut)
                 .all(|(_, t)| t.complete == Some(true)),
-            figures: Figures::of(parts.iter().map(|(s, _)| *s)),
+            figures: Figures::of(parts.iter().map(|(s, _)| *s)).map(|mut figures| {
+                figures.bytes += cut_tags.copies.unwrap_or(0);
+                figures
+            }),
             parts: parts_sorted
                 .into_iter()
                 .map(|(s, t)| ListedPart {
@@ -446,10 +456,15 @@ pub(super) fn listing(repo: &Repo, shown: &str) -> Result<Listing> {
     Ok(listing)
 }
 
-/// `restic check`, with `full` reading every stored byte.
+/// `restic check`, with `full` reading every stored byte, and the same for the copies of originals
+/// beside its files.
 pub fn verify(tool_dir: Option<&Path>, dir: &Path, password: Option<&str>, full: bool) -> Result<Verified> {
     let (repo, shown) = open(tool_dir, dir, password)?;
-    let problems = repo.check(full).map_err(|e| tool_error(&shown, e))?;
+    let snapshots = all_snapshots(&repo, &shown)?;
+    let busy = if full { lists::take(dir, "verify")? } else { None };
+    let mut problems = repo.check(full).map_err(|e| tool_error(&shown, e))?;
+    let lists = Lists::read(&repo, dir, &snapshots)?;
+    problems.extend(lists::look_after(&Copies::at(dir, true), &lists, &snapshots, busy.as_ref())?);
     Ok(Verified {
         full,
         ok: problems.is_empty(),
@@ -457,7 +472,7 @@ pub fn verify(tool_dir: Option<&Path>, dir: &Path, password: Option<&str>, full:
     })
 }
 
-fn pruned(plan: &Plan, applied: bool, removed_snapshots: usize) -> Pruned {
+fn pruned(plan: &Plan, applied: bool, removed_snapshots: usize, gone: Gone) -> Pruned {
     Pruned {
         applied,
         remove: plan.remove.clone(),
@@ -474,11 +489,14 @@ fn pruned(plan: &Plan, applied: bool, removed_snapshots: usize) -> Pruned {
         kept_orphans: plan.kept_orphans,
         foreign: plan.foreign,
         removed_snapshots,
+        copies: gone.copies,
+        copies_bytes: gone.bytes,
+        copies_kept: gone.kept,
     }
 }
 
-fn planned(repo: &Repo, shown: &str) -> Result<Plan> {
-    let plan = plan(&all_snapshots(repo, shown)?, Timestamp::now());
+fn planned(snapshots: &[(Snapshot, Option<BackupTags>)], shown: &str) -> Result<Plan> {
+    let plan = plan(snapshots, Timestamp::now());
     if plan.mixed {
         return Err(Error::Rejected(format!(
             "backup folder {shown} holds backups of more than one data directory, so nothing is pruned from it"
@@ -487,28 +505,40 @@ fn planned(repo: &Repo, shown: &str) -> Result<Plan> {
     Ok(plan)
 }
 
-/// What would go, or with `apply` what goes. The plan is made again from a
-/// fresh listing right before anything is removed.
+/// What would go, or with `apply` what goes. The plan is made from a fresh
+/// listing right before anything is removed.
 pub fn prune(tool_dir: Option<&Path>, dir: &Path, password: Option<&str>, apply: bool) -> Result<Pruned> {
     let (repo, shown) = open(tool_dir, dir, password)?;
-    let first = planned(&repo, &shown)?;
-    if !apply {
-        return Ok(pruned(&first, false, 0));
-    }
-    let now = planned(&repo, &shown)?;
+    planned(&all_snapshots(&repo, &shown)?, &shown)?;
+    let copies = Copies::at(dir, true);
+    let busy = if apply { lists::take(dir, "prune")? } else { None };
+    // Of what is there now that nobody else makes a backup with copies.
+    let lists = Lists::read(&repo, dir, &all_snapshots(&repo, &shown)?)?;
+    let mut snapshots = all_snapshots(&repo, &shown)?;
+    lists.judge(&copies, &mut snapshots)?;
+    let now = planned(&snapshots, &shown)?;
     let ids: Vec<String> = now
         .remove
         .iter()
         .flat_map(|b| b.snapshots.iter().cloned())
         .chain(now.orphans.iter().cloned())
         .collect();
+    if !apply {
+        snapshots.retain(|(s, _)| !ids.contains(&s.id));
+        let gone = lists::remove_unnamed(dir, &copies, &lists, &snapshots, None)?;
+        return Ok(pruned(&now, false, 0, gone));
+    }
     // Either way what no snapshot uses goes too: an interrupted push leaves such data.
     match ids.is_empty() {
         true => repo.prune(),
         false => repo.forget(&ids),
     }
     .map_err(|e| tool_error(&shown, e))?;
-    Ok(pruned(&now, true, ids.len()))
+    let gone = match &busy {
+        Some(busy) => lists::remove_unnamed(dir, &copies, &lists, &all_snapshots(&repo, &shown)?, Some(busy))?,
+        None => Gone::default(),
+    };
+    Ok(pruned(&now, true, ids.len(), gone))
 }
 
 #[cfg(test)]

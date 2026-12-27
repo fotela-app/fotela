@@ -61,6 +61,11 @@ impl Busy {
         take_with(folder, what, timing)
     }
 
+    /// The time by the clock of the folder's disk, which dates its files.
+    pub fn now(&self) -> Result<SystemTime> {
+        disk_now(&self.dir)
+    }
+
     /// Whether it is still this one's: asks the disk each time.
     pub fn is_ours(&self) -> Result<bool> {
         if highest(&self.dir)? != self.number {

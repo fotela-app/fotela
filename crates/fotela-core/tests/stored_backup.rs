@@ -295,6 +295,29 @@ fn a_photo_that_came_while_it_copied_is_in_the_backup() {
 }
 
 #[test]
+fn what_was_copied_into_another_folder_is_not_taken_for_this_one() {
+    let Some(w) = World::new(2) else { return };
+    let inst = w.open();
+    let copied = ahead(&inst);
+    // Another backup folder is set up before the cut is taken.
+    let other = w.sb.dir.path().join("other");
+    fs::create_dir(&other).unwrap();
+    let id = InstanceId::parse(&inst.status().unwrap().instance_id).unwrap();
+    let setup = Setup {
+        encrypted: true,
+        ..Default::default()
+    };
+    let other = other.canonicalize().unwrap();
+    let doc = backup::prepare_known(w.tool_dir.as_deref(), &id, &other, setup, None).unwrap();
+    inst.backup_record(&doc).unwrap();
+    let report = inst.backup_begin().unwrap().with(Some(copied)).run(&quietly, &go()).unwrap();
+    is_whole(&report);
+    assert_eq!(report.copied, 2);
+    let there = list(&other.join("originals"));
+    assert_eq!(there.iter().filter(|name| !name.starts_with(".busy/")).count(), 2);
+}
+
+#[test]
 fn a_backup_without_a_copying_ahead_copies_all_the_same() {
     let Some(w) = World::new(3) else { return };
     let report = w.open().backup_begin().unwrap().run(&quietly, &go()).unwrap();
@@ -359,6 +382,48 @@ fn a_storage_that_is_away_gives_an_incomplete_backup_with_the_metadata() {
     drop(inst);
 
     w.storage().trouble(Trouble::default());
+    is_whole(&w.push());
+    assert_eq!(w.copies(), w.stored());
+}
+
+#[test]
+fn originals_that_wait_here_are_copied_though_the_storage_is_away() {
+    let Some(w) = World::new(3) else { return };
+    let inst = w.open_with(|env| env.storage.originals = OriginalsChoice::Moved);
+    let import = |n: u32| {
+        w.sb.write(&format!("{n}.jpg"), &photo(n));
+        inst.import("family", &w.sb.src().join(format!("{n}.jpg"))).unwrap();
+    };
+    import(20);
+    import(21);
+    w.storage().trouble(Trouble {
+        away: true,
+        ..Default::default()
+    });
+    let copied = ahead(&inst);
+    // The storage was given up by now.
+    import(22);
+    let report = inst.backup_begin().unwrap().with(Some(copied)).run(&quietly, &go()).unwrap();
+    assert_eq!(wrongs(&report), ["unreadable"; 3]);
+    assert_eq!((report.copied, w.copies().len()), (3, 3));
+    assert_eq!(
+        w.list()
+            .0
+            .iter()
+            .filter(|one| matches!(one.state, CopyState::Whole(_)))
+            .count(),
+        3
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_copy_nobody_listed_that_cannot_be_read_is_copied_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(w) = World::new(2) else { return };
+    drop(ahead(&w.open()));
+    let copy = w.copy(w.copies().keys().next().unwrap());
+    fs::set_permissions(&copy, fs::Permissions::from_mode(0o000)).unwrap();
     is_whole(&w.push());
     assert_eq!(w.copies(), w.stored());
 }
@@ -508,8 +573,405 @@ fn a_library_on_the_disk_makes_no_folder_of_copies() {
         assert!(!w.repo().list_files(&cut, "/").unwrap().contains(&"originals.txt".to_owned()));
         let (files, _) = w.snapshots(Part::Files).pop().unwrap();
         assert_eq!(w.repo().list_files(&files, "/originals").unwrap().len(), 1);
+        assert_eq!(verify(&w, true), [""; 0]);
+        assert_eq!(prune(&w, true).unwrap().copies, 0);
+        assert!(!w.folder().join("originals").exists());
         fs::remove_dir_all(w.folder()).unwrap();
     }
+}
+
+/// Has restic do something with the folder.
+fn restic(w: &World, args: &[&str]) {
+    let done = std::process::Command::new(w.tool_dir.as_ref().unwrap().join("restic"))
+        .args(["--no-cache", "--insecure-no-password", "-r"])
+        .arg(w.folder())
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{done:?}");
+}
+
+/// Dates the snapshots of the oldest backup `days` back, contents and tags as they were.
+fn make_oldest_old(w: &World, days: i64) {
+    let mut all = w.repo().snapshots().unwrap();
+    let backup = |tags: &[String]| BackupTags::parse(tags).unwrap().backup;
+    let oldest = all.iter().map(|s| backup(&s.tags)).min().unwrap();
+    all.retain(|s| backup(&s.tags) == oldest);
+    let at = jiff::Timestamp::now() - jiff::SignedDuration::from_hours(24 * days);
+    let at = at.strftime("%Y-%m-%d %H:%M:%S").to_string();
+    let ids = all.iter().map(|s| s.id.as_str());
+    restic(
+        w,
+        &["rewrite", "--forget", "--new-time", &at]
+            .into_iter()
+            .chain(ids)
+            .collect::<Vec<_>>(),
+    );
+}
+
+/// Dates a file `days` back.
+fn age(path: &Path, days: u64) {
+    let file = fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(days * 86_400))
+        .unwrap();
+}
+
+fn prune(w: &World, apply: bool) -> Result<backup::Pruned> {
+    backup::prune(w.tool_dir.as_deref(), &w.folder(), None, apply)
+}
+
+fn verify(w: &World, full: bool) -> Vec<String> {
+    let verified = backup::verify(w.tool_dir.as_deref(), &w.folder(), None, full).unwrap();
+    assert_eq!(verified.ok, verified.problems.is_empty());
+    verified.problems
+}
+
+fn is_whole_now(w: &World) -> bool {
+    let inst = w.open();
+    let is_whole = inst.backup_target().unwrap().unwrap().newest_is_whole().unwrap();
+    let status = inst.backup_status().unwrap().unwrap();
+    assert_eq!(status.problem, None);
+    assert_eq!(status.lacks_copies, status.newest.unwrap().complete && !is_whole);
+    is_whole
+}
+
+fn purge_one(w: &World) {
+    let inst = w.open();
+    let assets = vec![w.sb.asset_ids()[0].clone()];
+    inst.submit("family", Op::AssetTrash { assets }, None, "user:test").unwrap();
+    trash::empty(&inst, "family", 0, "user:test").unwrap();
+}
+
+#[test]
+fn a_copy_that_no_list_names_goes_after_thirty_days_and_not_before() {
+    let Some(w) = World::new(2) else { return };
+    is_whole(&w.push());
+    let bytes = w.copies().into_values().next().unwrap();
+    let folder = w
+        .copy(w.copies().keys().next().unwrap())
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_owned();
+    let mut names = Vec::new();
+    for (digit, end, days) in [("a", "", 31), ("b", "", 29), ("c", ".damaged", 31), ("d", ".damaged", 29)] {
+        let name = format!("{}{end}", digit.repeat(64));
+        fs::create_dir_all(folder.join(digit.repeat(2))).unwrap();
+        let path = folder.join(digit.repeat(2)).join(&name);
+        fs::write(&path, &bytes).unwrap();
+        age(&path, days);
+        names.push(name);
+    }
+    for (name, _) in w.stored() {
+        age(&w.copy(&name), 100);
+    }
+    let before = w.copies();
+    let would = prune(&w, false).unwrap();
+    assert_eq!((would.copies, would.copies_bytes), (2, 2 * bytes.len() as u64));
+    assert_eq!(w.copies(), before);
+    let done = prune(&w, true).unwrap();
+    assert_eq!(
+        (done.copies, done.copies_bytes, done.copies_kept),
+        (2, 2 * bytes.len() as u64, None)
+    );
+    let left = w.copies();
+    assert_eq!(left.len(), 4);
+    assert!(left.contains_key(&names[1]) && left.contains_key(&names[3]));
+    assert_eq!(prune(&w, true).unwrap().copies, 0);
+}
+
+#[test]
+fn a_copy_that_an_older_backup_still_names_stays() {
+    let Some(w) = World::new(3) else { return };
+    // One that is damaged, and one that nobody can have.
+    let mut stored = w.stored().into_iter();
+    let (damaged, bytes) = stored.next().unwrap();
+    w.storage().set_file(&w.there(&damaged), Some(&flipped(&bytes)));
+    let (absent, bytes) = stored.next().unwrap();
+    w.storage().set_file(&w.there(&absent), None);
+    assert_eq!(wrongs(&w.push()).len(), 2);
+    let extra = w.copy(&format!("{damaged}.damaged"));
+    let folder = extra.parent().unwrap().parent().unwrap().join(&absent[..2]);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join(&absent), bytes).unwrap();
+    for _ in 0..3 {
+        purge_one(&w);
+    }
+    let report = w.push();
+    is_whole(&report);
+    assert_eq!(w.list().0, []);
+    let before = w.copies();
+    assert_eq!(before.len(), 3);
+    for name in before.keys() {
+        age(&w.copy(name), 100);
+    }
+    let done = prune(&w, true).unwrap();
+    assert_eq!((done.copies, w.copies()), (0, before));
+
+    let old = w.snapshots(Part::Cut)[0].0.clone();
+    w.repo().forget(&[old]).unwrap();
+    assert_eq!(prune(&w, true).unwrap().copies, 3);
+    assert!(w.copies().is_empty());
+}
+
+#[test]
+fn no_copy_goes_when_one_list_cannot_be_read() {
+    let Some(w) = World::new(1) else { return };
+    is_whole(&w.push());
+    let name = w.copies().into_keys().next().unwrap();
+    let stray = w.copy(&name).with_file_name(format!("{}{}", &name[..2], "e".repeat(62)));
+    fs::write(&stray, b"nobody names it").unwrap();
+    age(&stray, 100);
+    // A cut whose list is of a version this fotela does not know.
+    let beside = tempfile::tempdir().unwrap();
+    fs::write(beside.path().join("originals.txt"), "fotela originals 2\n").unwrap();
+    let mut tags = w.snapshots(Part::Cut).pop().unwrap().1;
+    tags.backup = InstanceId::from_u128(u128::MAX >> 2).to_string();
+    let list = beside.path().join("originals.txt");
+    w.repo()
+        .push(fotela_store::backup::Push {
+            cwd: beside.path(),
+            files: &mut [list.file_name().unwrap().to_owned()].into_iter(),
+            tags: &tags.to_tags(),
+            parent: None,
+            progress: &|_| (),
+            stop: &go(),
+        })
+        .unwrap();
+    let done = prune(&w, true).unwrap();
+    assert_eq!(done.copies, 0);
+    assert!(done.copies_kept.unwrap().contains(&tags.backup));
+    assert!(stray.exists());
+    assert!(
+        verify(&w, false)
+            .iter()
+            .any(|p| p.contains("cannot be read") && p.contains(&tags.backup))
+    );
+    assert!(!is_whole_now(&w));
+
+    w.repo().forget(&[w.snapshots(Part::Cut).pop().unwrap().0]).unwrap();
+    assert_eq!(prune(&w, true).unwrap().copies, 1);
+    assert!(!stray.exists());
+}
+
+#[test]
+fn a_backup_that_lacks_a_copy_does_not_count_as_complete_so_the_older_one_stays() {
+    let Some(w) = World::new(2) else { return };
+    is_whole(&w.push());
+    purge_one(&w);
+    w.sb.write("later.jpg", &photo(50));
+    w.open().import("family", &w.sb.src().join("later.jpg")).unwrap();
+    is_whole(&w.push());
+    make_oldest_old(&w, 60);
+    assert!(is_whole_now(&w));
+    assert_eq!(prune(&w, false).unwrap().remove.len(), 1);
+
+    // The one that only the newer backup names.
+    let old = OriginalsList::parse(&w.repo().read(&w.snapshots(Part::Cut)[0].0, "originals.txt", &go()).unwrap());
+    let old = old.unwrap();
+    let only_new = w
+        .list()
+        .0
+        .into_iter()
+        .find(|one| old.0.iter().all(|before| before.name != one.name))
+        .unwrap();
+    let copy = w.copy(&only_new.name);
+    let bytes = fs::read(&copy).unwrap();
+    for state in [None, Some(&bytes[1..])] {
+        match state {
+            None => fs::remove_file(&copy).unwrap(),
+            Some(bytes) => fs::write(&copy, bytes).unwrap(),
+        }
+        assert!(!is_whole_now(&w));
+        assert_eq!(prune(&w, true).unwrap().remove, []);
+        assert_eq!(w.snapshots(Part::Cut).len(), 2);
+        assert!(
+            w.snapshots(Part::Cut).iter().all(|(_, tags)| tags.complete == Some(true)),
+            "the tag stays"
+        );
+    }
+    is_whole(&w.push());
+    assert!(is_whole_now(&w));
+    assert_eq!(prune(&w, true).unwrap().remove.len(), 1);
+}
+
+#[test]
+fn an_older_backup_that_has_the_photo_in_restic_stays_while_the_newer_copy_is_missing() {
+    let Some(w) = World::new(1) else { return };
+    is_whole(&w.push());
+    // As one from before the originals went to a storage: no list, and no tag that tells of one.
+    let (cut, tags) = w.snapshots(Part::Cut).pop().unwrap();
+    restic(&w, &["rewrite", "--forget", "--exclude", "originals.txt", &cut]);
+    let cut = w.snapshots(Part::Cut).pop().unwrap().0;
+    restic(&w, &["tag", "--remove", &format!("copies={}", tags.copies.unwrap()), &cut]);
+    let cut = w.snapshots(Part::Cut).pop().unwrap();
+    assert_eq!((cut.1.copies, cut.1.complete), (None, Some(true)));
+    assert_eq!(w.repo().list_files(&cut.0, "/originals.txt").unwrap(), [""; 0]);
+
+    is_whole(&w.push());
+    make_oldest_old(&w, 60);
+    let copies = w.folder().join("originals");
+    let away = w.sb.dir.path().join("away");
+    fs::rename(&copies, &away).unwrap();
+    assert!(!is_whole_now(&w));
+    assert_eq!(prune(&w, true).unwrap().remove, []);
+    fs::rename(&away, &copies).unwrap();
+    assert!(is_whole_now(&w));
+    assert_eq!(prune(&w, true).unwrap().remove.len(), 1);
+}
+
+#[test]
+fn verify_finds_a_copy_that_is_missing_or_too_short_and_changes_nothing() {
+    let Some(w) = World::new(12) else { return };
+    is_whole(&w.push());
+    assert_eq!(verify(&w, false), [""; 0]);
+    let names: Vec<String> = w.copies().into_keys().collect();
+    fs::remove_file(w.copy(&names[0])).unwrap();
+    let short = w.copy(&names[1]);
+    fs::write(&short, b"short").unwrap();
+    let before = list(&w.folder());
+    let problems = verify(&w, false);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains(": 2 of its copies") && problems[0].contains(&names[0]) && problems[0].contains(&names[1]));
+    for name in &names[2..] {
+        fs::remove_file(w.copy(name)).unwrap();
+    }
+    let problems = verify(&w, false);
+    assert!(
+        problems[0].contains(": 12 of its copies") && problems[0].ends_with(", ..."),
+        "{problems:?}"
+    );
+    let after = list(&w.folder());
+    assert_eq!(after.len(), before.len() - 10, "and no .busy file is made");
+}
+
+#[test]
+fn a_copy_with_one_wrong_byte_is_put_aside_by_a_full_verify_and_the_next_backup_mends_it() {
+    let Some(w) = World::new(3) else { return };
+    is_whole(&w.push());
+    assert_eq!(verify(&w, true), [""; 0]);
+    let (name, sound) = w.copies().pop_first().unwrap();
+    let wrong = flipped(&sound);
+    fs::write(w.copy(&name), &wrong).unwrap();
+    assert_eq!(verify(&w, false), [""; 0], "its length says nothing");
+    assert!(is_whole_now(&w));
+
+    let problems = verify(&w, true);
+    assert!(
+        problems.iter().any(|p| p.contains(&name) && p.contains("make a backup")),
+        "{problems:?}"
+    );
+    let copies = w.copies();
+    assert_eq!(
+        (copies.get(&name), copies.get(&format!("{name}.damaged"))),
+        (None, Some(&wrong))
+    );
+    assert!(!is_whole_now(&w));
+
+    let report = w.push();
+    is_whole(&report);
+    assert_eq!(report.copied, 1);
+    assert_eq!(w.copies(), w.stored());
+    assert!(is_whole_now(&w));
+    assert_eq!(verify(&w, true), [""; 0]);
+}
+
+#[test]
+fn a_backup_whose_copy_was_put_aside_does_not_count_as_complete_until_the_next_backup() {
+    let Some(w) = World::new(2) else { return };
+    is_whole(&w.push());
+    is_whole(&w.push());
+    make_oldest_old(&w, 60);
+    let (name, sound) = w.copies().pop_first().unwrap();
+    fs::write(w.copy(&name), flipped(&sound)).unwrap();
+    assert!(!verify(&w, true).is_empty());
+    // Every byte of it is there, under the name of a damaged one.
+    assert_eq!(
+        fs::metadata(w.copy(&format!("{name}.damaged"))).unwrap().len(),
+        sound.len() as u64
+    );
+    assert!(!is_whole_now(&w));
+    assert_eq!(prune(&w, true).unwrap().remove, []);
+    is_whole(&w.push());
+    assert_eq!(prune(&w, true).unwrap().remove.len(), 1);
+}
+
+#[test]
+fn a_copy_that_was_put_aside_and_is_whole_gets_its_name_back() {
+    let Some(w) = World::new(1) else { return };
+    is_whole(&w.push());
+    let before = w.copies();
+    let copy = w.copy(before.keys().next().unwrap());
+    fs::rename(&copy, copy.with_extension("damaged")).unwrap();
+    assert!(!is_whole_now(&w));
+    assert_eq!(verify(&w, true), [""; 0]);
+    assert_eq!(w.copies(), before);
+    assert!(is_whole_now(&w));
+}
+
+#[test]
+fn a_photo_that_was_put_back_with_other_bytes_is_whole_under_both_hashes() {
+    let Some(w) = World::new(1) else { return };
+    is_whole(&w.push());
+    let (name, first) = w.stored().pop_first().unwrap();
+    // Sealed again: the same photo and length, other bytes.
+    w.storage().set_file(&w.there(&name), None);
+    w.sb.seal_again(&photo(0));
+    let second = fs::read(&w.sb.original_files()[0]).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(first.len(), second.len());
+    fs::remove_file(w.copy(&name)).unwrap();
+    is_whole(&w.push());
+    assert_eq!(w.copies()[&name], second);
+    for bytes in [&second, &first] {
+        fs::write(w.copy(&name), bytes).unwrap();
+        assert_eq!(verify(&w, true), [""; 0]);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_error_while_reading_a_copy_renames_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(w) = World::new(2) else { return };
+    is_whole(&w.push());
+    let name = w.copies().into_keys().next().unwrap();
+    let copy = w.copy(&name);
+    let before = list(&w.folder().join("originals"));
+    fs::set_permissions(&copy, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(&copy).is_ok() {
+        eprintln!("run by somebody who may read everything: NOT TESTED");
+        return;
+    }
+    let problems = verify(&w, true);
+    assert!(
+        problems.len() == 1 && problems[0].contains(&name) && problems[0].contains("cannot be read"),
+        "{problems:?}"
+    );
+    fs::set_permissions(&copy, fs::Permissions::from_mode(0o600)).unwrap();
+    let after = list(&w.folder().join("originals"));
+    let copies = |all: &[String]| all.iter().filter(|n| !n.starts_with(".busy")).cloned().collect::<Vec<_>>();
+    assert_eq!(copies(&after), copies(&before));
+}
+
+#[test]
+fn pruning_and_a_full_verify_wait_for_nobody_who_works_in_the_copies() {
+    let Some(w) = World::new(1) else { return };
+    is_whole(&w.push());
+    let Taken::Got(backup) = Busy::take(&w.folder(), "backup").unwrap() else {
+        panic!("held")
+    };
+    let refused = prune(&w, true).unwrap_err().to_string();
+    assert!(refused.contains("another program (backup)"), "{refused}");
+    let refused = backup::verify(w.tool_dir.as_deref(), &w.folder(), None, true)
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("another program (backup)"), "{refused}");
+    prune(&w, false).unwrap();
+    assert_eq!(verify(&w, false), [""; 0]);
+    drop(backup);
+    prune(&w, true).unwrap();
 }
 
 #[test]

@@ -9,6 +9,7 @@
 //! writes it readable by its owner only.
 
 mod keep;
+mod lists;
 mod originals;
 mod push;
 mod put_back;
@@ -18,7 +19,7 @@ use crate::{Error, Instance, Result, io_err};
 use fotela_protocol::backup::{BACKUP_DOC, BACKUP_VERSION, BackupTags, Part};
 use fotela_protocol::{BackupDoc, InstanceId, LibraryDoc, Mode, Slug};
 pub use fotela_store::backup::Progress;
-use fotela_store::backup::{BackupTool, Held, Repo, ToolError};
+use fotela_store::backup::{BackupTool, Copies, Held, Repo, ToolError};
 use fotela_store::{DocScope, Keys};
 pub use keep::{Backup, Figures, Kept, Listed, ListedPart, Listing, Plan, Pruned, Reason, Verified, list, plan, prune, verify};
 pub use originals::{Ahead, Copied, ToFetch};
@@ -162,6 +163,9 @@ pub struct BackupStatus {
     pub external: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub newest: Option<Newest>,
+    /// The newest backup was complete, and copies of originals that it needs are gone since.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub lacks_copies: bool,
     /// Why the folder could not be read, when it could not.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
@@ -365,11 +369,18 @@ impl Instance {
             password: doc.password.is_some(),
             external: doc.external,
             newest: None,
+            lacks_copies: false,
             problem: None,
         };
         let instance = &self.doc.instance_id;
-        match newest(self.env.storage.backup_tool.as_deref(), instance, &doc) {
-            Ok(found) => status.newest = found,
+        let tool_dir = self.env.storage.backup_tool.as_deref();
+        let found = newest(tool_dir, instance, &doc).and_then(|found| {
+            let is_complete = found.as_ref().is_some_and(|found| found.complete);
+            let lacks_copies = is_complete && !newest_is_whole(&looking(tool_dir, &doc)?, instance, &doc)?;
+            Ok((found, lacks_copies))
+        });
+        match found {
+            Ok((found, lacks_copies)) => (status.newest, status.lacks_copies) = (found, lacks_copies),
             Err(e) => status.problem = Some(e.to_string()),
         }
         Ok(Some(status))
@@ -434,6 +445,12 @@ impl Target {
     /// The newest backup in the folder. Runs restic, and waits as long as the folder does.
     pub fn newest(&self) -> Result<Option<Newest>> {
         newest(self.tool_dir.as_deref(), &self.instance, &self.doc)
+    }
+
+    /// Whether every copy that the newest backup calls whole is there: it counts as complete only
+    /// then, whatever it was when it was made. False without a backup.
+    pub fn newest_is_whole(&self) -> Result<bool> {
+        newest_is_whole(&self.look_only()?, &self.instance, &self.doc)
     }
 
     pub fn dir(&self) -> &Path {
@@ -522,6 +539,25 @@ fn looking(tool_dir: Option<&Path>, doc: &BackupDoc) -> Result<Repo> {
         )));
     }
     Ok(repo)
+}
+
+fn newest_is_whole(repo: &Repo, instance: &InstanceId, doc: &BackupDoc) -> Result<bool> {
+    let dir = Path::new(&doc.dir);
+    let cuts = own_snapshots(repo, &doc.dir, instance)?
+        .into_iter()
+        .filter(|(_, t)| t.part == Part::Cut);
+    let Some((snapshot, tags)) = cuts.max_by(|a, b| a.1.backup.cmp(&b.1.backup)) else {
+        return Ok(false);
+    };
+    let mut newest = [(
+        snapshot,
+        Some(BackupTags {
+            complete: Some(true),
+            ..tags
+        }),
+    )];
+    lists::Lists::read(repo, dir, &newest)?.judge(&Copies::at(dir, true), &mut newest)?;
+    Ok(newest[0].1.as_ref().is_some_and(|tags| tags.complete == Some(true)))
 }
 
 fn newest(tool_dir: Option<&Path>, instance: &InstanceId, doc: &BackupDoc) -> Result<Option<Newest>> {

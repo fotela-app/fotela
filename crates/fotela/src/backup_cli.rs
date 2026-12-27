@@ -209,7 +209,8 @@ pub fn run(command: BackupCommand, json: bool, data: Option<PathBuf>) -> Result<
             note_recovery(&inst);
             let tty = !json && std::io::stderr().is_terminal();
             let progress = move |_: Step, p: Progress| {
-                if tty {
+                // A step that only begins says nothing to count.
+                if tty && p.files_total > 0 {
                     eprint!(
                         "\r{} of {} files, {} of {}   ",
                         p.files_done,
@@ -272,6 +273,11 @@ pub fn run(command: BackupCommand, json: bool, data: Option<PathBuf>) -> Result<
                     ),
                     None if status.problem.is_none() => println!("no backup has been made yet"),
                     None => {}
+                }
+                if status.lacks_copies {
+                    println!(
+                        "copies of originals that this backup needs are missing in the folder: make a backup, which copies them again"
+                    );
                 }
             });
         }
@@ -505,6 +511,17 @@ fn print_pruned(pruned: &fotela_core::backup::Pruned) {
     }
     if pruned.foreign > 0 {
         println!("leaves {} snapshot(s) that are not fotela's alone", pruned.foreign);
+    }
+    if pruned.copies > 0 {
+        println!(
+            "{} {} copies of originals that no backup needs any more ({})",
+            if pruned.applied { "removed" } else { "would remove" },
+            pruned.copies,
+            human_bytes(pruned.copies_bytes)
+        );
+    }
+    if let Some(why) = &pruned.copies_kept {
+        println!("keeps every copy of an original: {why}");
     }
     if pruned.remove.is_empty() && pruned.orphans.is_empty() {
         println!("no backup to remove");

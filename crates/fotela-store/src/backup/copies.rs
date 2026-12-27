@@ -3,11 +3,12 @@
 //! `<name>.damaged` is one that is known not to be whole, `<name>.part` one that is being written.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
+use std::fs::{self, File, Metadata};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::SystemTime;
 
 use fotela_protocol::{ContentHash, LibraryId};
 use fotela_seal::{ContainerReader, Kind, Scope};
@@ -35,6 +36,17 @@ pub struct Copies {
 pub struct Have {
     pub whole: Option<u64>,
     pub damaged: Option<u64>,
+}
+
+/// One file among the copies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub name: String,
+    /// It is `<name>.damaged`.
+    pub damaged: bool,
+    pub len: u64,
+    /// When it was written, by the clock of the folder's disk; none where that is not known.
+    pub written: Option<SystemTime>,
 }
 
 /// What became of a copy.
@@ -80,8 +92,15 @@ impl Copies {
         Ok(self.library(library).join(&name[..2]).join(name))
     }
 
-    /// Every file in the folders of one library: its folder, its name and its length.
-    fn files(&self, library: &LibraryId) -> Result<Vec<(PathBuf, String, u64)>> {
+    /// The libraries that have a folder here.
+    pub fn libraries(&self) -> Result<Vec<LibraryId>> {
+        let all = folders(&self.folder.join(ORIGINALS))?;
+        let id = |dir: PathBuf| LibraryId::parse(dir.file_name()?.to_str()?).ok();
+        Ok(all.into_iter().filter_map(id).collect())
+    }
+
+    /// Every file in the folders of one library: its folder, its name and what else is known.
+    fn files(&self, library: &LibraryId) -> Result<Vec<(PathBuf, String, Metadata)>> {
         let mut out = Vec::new();
         for dir in folders(&self.library(library))? {
             for entry in fs::read_dir(&dir).map_err(io_err(&dir))? {
@@ -90,17 +109,17 @@ impl Copies {
                 if meta.is_file()
                     && let Some(name) = entry.file_name().to_str()
                 {
-                    out.push((dir.clone(), name.to_owned(), meta.len()));
+                    out.push((dir.clone(), name.to_owned(), meta));
                 }
             }
         }
         Ok(out)
     }
 
-    /// Everything of one library, from listing its folders once.
-    pub fn have(&self, library: &LibraryId) -> Result<BTreeMap<String, Have>> {
-        let mut out: BTreeMap<String, Have> = BTreeMap::new();
-        for (dir, file, len) in self.files(library)? {
+    /// Every copy of one library, from listing its folders once.
+    pub fn found(&self, library: &LibraryId) -> Result<Vec<Found>> {
+        let mut out = Vec::new();
+        for (dir, file, meta) in self.files(library)? {
             let (name, damaged) = match file.strip_suffix(".damaged") {
                 Some(name) => (name, true),
                 None => (file.as_str(), false),
@@ -109,10 +128,64 @@ impl Copies {
             if !self.path(library, name).is_ok_and(|path| path.parent() == Some(&dir)) {
                 continue;
             }
-            let have = out.entry(name.to_owned()).or_default();
-            *(if damaged { &mut have.damaged } else { &mut have.whole }) = Some(len);
+            out.push(Found {
+                name: name.to_owned(),
+                damaged,
+                len: meta.len(),
+                written: meta.modified().ok(),
+            });
         }
         Ok(out)
+    }
+
+    /// The same, by name.
+    pub fn have(&self, library: &LibraryId) -> Result<BTreeMap<String, Have>> {
+        let mut out: BTreeMap<String, Have> = BTreeMap::new();
+        for one in self.found(library)? {
+            let have = out.entry(one.name).or_default();
+            *(if one.damaged { &mut have.damaged } else { &mut have.whole }) = Some(one.len);
+        }
+        Ok(out)
+    }
+
+    fn file(&self, library: &LibraryId, name: &str, damaged: bool) -> Result<PathBuf> {
+        let path = self.path(library, name)?;
+        Ok(if damaged { path.with_extension(DAMAGED) } else { path })
+    }
+
+    fn changed(&self, path: &Path) {
+        let dir = path.parent().expect("a folder of names");
+        self.dirty.lock().unwrap().insert(dir.to_owned());
+    }
+
+    pub fn remove(&self, library: &LibraryId, name: &str, damaged: bool) -> Result<()> {
+        let path = self.file(library, name, damaged)?;
+        remove_optional(&path)?;
+        self.changed(&path);
+        Ok(())
+    }
+
+    /// Calls the copy damaged, in place of one that was called so before, or whole again.
+    pub fn call(&self, library: &LibraryId, name: &str, damaged: bool) -> Result<()> {
+        let (from, to) = (self.file(library, name, !damaged)?, self.file(library, name, damaged)?);
+        fs::rename(&from, &to).map_err(io_err(&from))?;
+        self.changed(&to);
+        Ok(())
+    }
+
+    /// The BLAKE3 of a copy as it lies, read to the end it has. Needs no key.
+    pub fn blake3(&self, library: &LibraryId, name: &str, damaged: bool) -> Result<[u8; 32]> {
+        let path = self.file(library, name, damaged)?;
+        let read = || {
+            let mut file = File::open(&path)?;
+            let len = file.metadata()?.len();
+            let mut hasher = blake3::Hasher::new();
+            match io::copy(&mut file, &mut hasher)? {
+                read if read == len => Ok(*hasher.finalize().as_bytes()),
+                _ => Err(io::Error::new(ErrorKind::UnexpectedEof, "it ended before its length")),
+            }
+        };
+        read().map_err(io_err(&path))
     }
 
     /// The same for one name.
@@ -185,7 +258,7 @@ impl Copies {
         // A damaged one takes no name: a whole copy that is there stays.
         let to = if is_whole { &path } else { &damaged };
         fs::rename(&part.0, to).map_err(io_err(to))?;
-        self.dirty.lock().unwrap().insert(dir.to_owned());
+        self.changed(&path);
         if is_whole {
             remove_optional(&damaged)?;
         }
