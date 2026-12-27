@@ -263,8 +263,9 @@ impl Cli {
     fn sidecar_files(&self) -> Vec<(String, Vec<u8>)> {
         let Some((stores, lib)) = self.sealed() else {
             let root = self.data().join("meta/family/assets");
-            let read = |f: String| (f.clone(), std::fs::read(root.join(f)).unwrap());
-            return list(&root).into_iter().map(read).collect();
+            // Not one that a running server is just writing, which is renamed when it is whole.
+            let whole = list(&root).into_iter().filter(|f| f.ends_with(".json"));
+            return whole.map(|f| (f.clone(), std::fs::read(root.join(f)).unwrap())).collect();
         };
         let keys = stores.list_sidecars(&lib).unwrap().map(|k| k.unwrap());
         keys.map(|k| (k.to_string(), stores.get_sidecar(&lib, &k).unwrap().unwrap()))
