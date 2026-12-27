@@ -308,11 +308,9 @@ const busy = (running: Running): string =>
           ? t("jobs.busyDownload")
           : running.kind === "look"
             ? t("jobs.busyLook")
-            : running.kind === "put_back"
-              ? t("jobs.busyPutBack")
-              : running.kind === "copy"
-                ? t("jobs.busyCopy")
-                : t("jobs.busyTrash");
+            : running.kind === "copy"
+              ? t("jobs.busyCopy")
+              : t("jobs.busyTrash");
 
 /** Which job runs, when it is not one this section shows: none of its own can start until it ends. */
 export function Busy({ jobs, shown }: { jobs: Jobs | undefined; shown: JobKind[] }) {

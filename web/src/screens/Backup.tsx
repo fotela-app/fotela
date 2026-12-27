@@ -229,7 +229,8 @@ function Progress({ status }: { status: Extract<Status, { kind: "running" }> }) 
   return <progress aria-label={t("backup.progressName")} className={`${progressBar} w-full`} {...(known ? { value: Math.min(status.done, status.total), max: status.total } : {})} />;
 }
 
-function Settings({ answer, fixed, onChange }: { answer: BackupAnswer; fixed: boolean; onChange: () => void }) {
+/** `putting`: missing files are being put back, and the server refuses another folder until it ends. */
+function Settings({ answer, fixed, putting, onChange }: { answer: BackupAnswer; fixed: boolean; putting: boolean; onChange: () => void }) {
   const set = answer.dir !== undefined;
   const encrypted = useEncrypted();
   return (
@@ -243,7 +244,7 @@ function Settings({ answer, fixed, onChange }: { answer: BackupAnswer; fixed: bo
           <span className="text-muted">{t("backup.folderKinds")}</span>
         )}
         {set && !fixed && answer.settable && answer.running === undefined ? (
-          <Button variant="bare" aria-label={t("backup.changeFolder")} className="-my-2 -mr-3 min-h-11 flex-none px-3 rail:min-h-9" onClick={onChange}>
+          <Button variant="bare" aria-label={t("backup.changeFolder")} className="-my-2 -mr-3 min-h-11 flex-none px-3 rail:min-h-9" disabled={putting} onClick={onChange}>
             {t("backup.change")}
           </Button>
         ) : null}
@@ -393,6 +394,8 @@ export function Backup() {
   const status = statusOf(answer);
   const look = LOOK[status.kind];
   const busy = jobs.data?.running !== undefined;
+  // A backup starts beside a putting back; nothing that restores does.
+  const putting = jobs.data?.beside !== undefined;
   return (
     <SettingsPage title={t("backup.title")}>
       <StatusCard
@@ -404,7 +407,7 @@ export function Backup() {
           answer.running !== undefined ? null : dir !== undefined ? (
             <>
               {status.kind === "incomplete" ? (
-                <Button disabled={busy} onClick={() => setRestoring(true)}>
+                <Button disabled={busy || putting} onClick={() => setRestoring(true)}>
                   {t("backup.putBack")}
                 </Button>
               ) : null}
@@ -427,7 +430,7 @@ export function Backup() {
       <Busy jobs={jobs.data} shown={["backup", ...RESTORE_KINDS]} />
       {dir !== undefined ? <Backups list={list.data} jobs={jobs.data} libraries={known} onRestore={() => setRestoring(true)} /> : null}
       <Group title={t("backup.where")}>
-        <Settings answer={answer} fixed={fixed} onChange={() => setChanging(true)} />
+        <Settings answer={answer} fixed={fixed} putting={putting} onChange={() => setChanging(true)} />
         {dir !== undefined && !fixed ? <Prune dir={dir} password={answer.password === true} /> : null}
       </Group>
       {changing ? <FolderDialog current={answer} onClose={() => setChanging(false)} /> : null}

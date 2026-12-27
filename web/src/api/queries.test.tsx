@@ -467,6 +467,41 @@ describe("the jobs of the console", () => {
     }
   });
 
+  it("are read every 2 seconds while only one beside runs, and what its end changed is read again", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const beside = { kind: "put_back", started: "2026-12-04T10:00:00Z", progress: { done: 1, total: 4 } };
+      let now: unknown = { beside, last: {} };
+      const calls = serve((path) => (path === "/api/admin/jobs" ? json(now) : json({ libraries: [] })));
+      const { wrapper } = setup();
+      const { result } = renderHook(() => ({ jobs: useJobs(), libraries: useLibraries() }), { wrapper });
+      const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+      const reads = (path: string) => calls.filter((call) => call === `GET ${path}`).length;
+      await settle();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2100);
+      });
+      await settle();
+      expect(result.current.jobs.data?.beside?.kind).toBe("put_back");
+      expect(reads("/api/admin/jobs")).toBe(2);
+      expect(reads("/api/v1/libraries")).toBe(1);
+      now = { last: { put_back: verified("2026-12-04T10:00:05Z") } };
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2100);
+      });
+      await settle();
+      expect(result.current.jobs.data?.beside).toBeUndefined();
+      expect(reads("/api/v1/libraries")).toBe(2);
+      const after = reads("/api/admin/jobs");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20_000);
+      });
+      expect(reads("/api/admin/jobs")).toBe(after);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("read again what a job changed when one has ended since the last reading, even one never seen running", async () => {
     let now: unknown = { last: { verify: verified("2026-12-04T10:00:05Z") } };
     const calls = serve((path) => (path === "/api/admin/jobs" ? json(now) : path === "/api/admin/verify" ? json({}, 202) : json({ libraries: [] })));

@@ -609,9 +609,12 @@ const copyFindings = object({
   "external_not_restored?": list(str),
 });
 
-/** `GET /api/admin/jobs`: the job that runs, and how the last of each kind ended; each kind finds its own things. */
+const job = object({ kind: str, "library?": str, started: str, "step?": str, progress: object({ done: num, total: num }) });
+
+/** `GET /api/admin/jobs`: the job that runs, the putting back that goes on `beside` it, and how the last of each kind ended; each kind finds its own things. */
 export const jobs = object({
-  "running?": object({ kind: str, "library?": str, started: str, "step?": str, progress: object({ done: num, total: num }) }),
+  "running?": job,
+  "beside?": job,
   last: object({
     "backup?": object(ended),
     "scan?": object({ ...ended, "findings?": list(scanFinding) }),

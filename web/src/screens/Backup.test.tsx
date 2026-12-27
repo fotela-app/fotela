@@ -574,6 +574,27 @@ describe("restoring", () => {
     for (const name of ["Restore…", "Back up now"]) expect((screen.getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it("shows a putting back with its progress and holds back restoring and the folder, not a backup", async () => {
+    const beside = { kind: "put_back", started: time, progress: { done: 3, total: 12 } };
+    const { sent } = open({ state: { ...folderSet, last: { ...last, complete: false } }, list: listed([oneBackup(1)]), jobs: { beside, last: {} } });
+    expect((await screen.findByRole("progressbar", { name: "Putting back missing files" })).getAttribute("max")).toBe("12");
+    expect(screen.getByText("3 of 12")).toBeTruthy();
+    const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
+    for (const name of ["Restore…", "Put back…", "Change the folder"]) expect(button(name).disabled).toBe(true);
+    expect(button("Back up now").disabled).toBe(false);
+    fireEvent.click(button("Back up now"));
+    await waitFor(() => expect(sent).toEqual([{ url: "/api/backup/start", method: "POST", body: {} }]));
+  });
+
+  it("shows a backup that runs beside a putting back, both of them", async () => {
+    const state = { ...folderSet, running: { started: time, step: "files", files_done: 1, files_total: 4, bytes_done: 500, bytes_total: 2000 } };
+    const running = { kind: "backup", started: time, progress: { done: 500, total: 2000 } };
+    const beside = { kind: "put_back", started: time, progress: { done: 3, total: 12 } };
+    open({ state, list: listed([oneBackup(1)]), jobs: { running, beside, last: {} } });
+    expect(await screen.findByRole("progressbar", { name: "Putting back missing files" })).toBeTruthy();
+    expect(screen.getByRole("progressbar", { name: "Progress of the backup" })).toBeTruthy();
+  });
+
   it("shows what a look found, then puts back what is in a backup", async () => {
     const files = [
       { library: "family", file: "originals/family/a.mov", wrong: "missing" },

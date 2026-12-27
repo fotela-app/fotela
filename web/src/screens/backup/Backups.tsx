@@ -233,6 +233,8 @@ function latest(last: Last): { kind: Kind; finished: string } | undefined {
 function Work({ jobs, nameOf }: { jobs: Jobs; nameOf: (slug: string) => string }) {
   const [read, setRead] = useReadJob();
   const look = useBackupLook();
+  // A putting back goes on beside the other jobs, and none of ours starts meanwhile.
+  if (jobs.beside !== undefined) return <Working running={jobs.beside} />;
   if (jobs.running !== undefined && isOurs(jobs.running.kind)) return <Working running={jobs.running} />;
   const end = latest(jobs.last);
   if (end === undefined || end.finished === read) return null;
@@ -316,7 +318,7 @@ export function Backups({ list, jobs, libraries, onRestore }: { list: List | und
       foot={backups.length > 1 ? t("restore.note") : undefined}
       action={
         backups.length > 0 ? (
-          <Button variant="bare" className="min-h-11 px-3 rail:min-h-9" disabled={jobs?.running !== undefined} onClick={onRestore}>
+          <Button variant="bare" className="min-h-11 px-3 rail:min-h-9" disabled={jobs?.running !== undefined || jobs?.beside !== undefined} onClick={onRestore}>
             {t("restore.open")}
           </Button>
         ) : undefined

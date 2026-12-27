@@ -69,6 +69,7 @@ export const NEVER_SEEN_HERE: Record<string, string> = {
   "albums.albums.cover.name": "every sample is imported from a file, which gives it a name",
   "timelinePage.items.name": "every sample is imported from a file, which gives it a name",
   "jobs.running": "the contract's jobs are short, and the answer is read once each has ended",
+  "jobs.beside": "nothing is put back while the contract reads the jobs; the backup walk puts a file back",
   "jobs.last.backup": "no backup is made in the contract",
   "jobs.last.look": "no backup folder is set in the contract; the backup walk looks for a missing file",
   "jobs.last.put_back": "no backup folder is set in the contract; the backup walk puts a file back",
