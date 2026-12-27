@@ -299,7 +299,11 @@ fn while_a_copy_runs_a_backup_is_made_and_a_library_and_what_reads_the_backups_i
         let page = Page::open(&world.cli, &[HELD]);
         let id = page.newest();
         let storage = into_storage.then(|| named(world.storage(), "elsewhere"));
-        page.begin_copy(&id, &world.at("copy"), storage);
+        // A folder with nothing else in it, so that only the copy speaks against it.
+        let around = world.at("around");
+        std::fs::create_dir(&around).unwrap();
+        let copy = around.join("copy");
+        page.begin_copy(&id, &copy, storage);
         until("the copy to be held up", || {
             page.log.has_said("failpoint backup.restored_files reached")
         });
@@ -339,13 +343,12 @@ fn while_a_copy_runs_a_backup_is_made_and_a_library_and_what_reads_the_backups_i
         ] {
             let name = if path.ends_with("watch") { "dir" } else { "external_root" };
             body["password"] = PASSWORD.into();
-            for dir in [world.at("copy"), world.at("copy").parent().unwrap().to_owned()] {
+            for dir in [&copy, &around] {
                 body[name] = dir.to_str().into();
                 let reply = page.post(path, body.clone());
                 let said = String::from_utf8_lossy(&reply.body).into_owned();
                 assert_eq!(reply.status, 400, "{path}: {said}");
-                let copy = dir.ends_with("copy");
-                assert!(!copy || said.contains("a backup is being copied to"), "{path}: {said}");
+                assert!(said.contains("a backup is being copied to"), "{path}: {said}");
             }
         }
         let jobs = page.jobs();
@@ -460,12 +463,28 @@ fn the_list_says_the_bytes_of_the_originals_and_whether_a_copy_may_go_into_a_sto
     let found = page.backups();
     assert!(found.get("into_storage").is_none(), "{found:#}");
     assert!(found["backups"][0].get("originals_bytes").is_none(), "{found:#}");
-    // Nor is a copy of it made into one that is named all the same.
+    not_made_into_a_storage(&world, &page);
+}
+
+#[test]
+fn a_server_that_was_not_told_to_use_storages_offers_none_and_makes_no_copy_into_one() {
+    let Some(world) = world_of(Cli::on_the_disk) else {
+        return;
+    };
+    let page = Page::open(&world.cli, &[("FOTELA_DEBUG_ORIGINALS", "")]);
+    let found = page.backups();
+    assert!(found.get("into_storage").is_none(), "{found:#}");
+    not_made_into_a_storage(&world, &page);
+    page.begin_copy(&page.newest(), &world.at("copy"), None);
+    assert_eq!(page.ended()["ok"], true);
+}
+
+/// A copy into a storage that is named although none is offered.
+fn not_made_into_a_storage(world: &World, page: &Page) {
     let storage = Pretend::start();
     let reply = page.copy(&page.newest(), &world.at("copy"), Some(named(&storage, "elsewhere")));
     let said = String::from_utf8_lossy(&reply.body).into_owned();
     assert_eq!(reply.status, 400, "{said}");
-    eprintln!("refused: {said}");
     assert!(!world.at("copy").exists());
     assert!(storage.names().is_empty(), "{:?}", storage.names());
 }

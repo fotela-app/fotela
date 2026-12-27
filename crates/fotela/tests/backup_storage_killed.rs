@@ -222,7 +222,8 @@ fn a_backup_that_slept_makes_no_cut_when_another_computer_pruned_meanwhile() {
     s.cli.import().ok();
     let before = backups(&s);
 
-    let slept = paused(&s, &["backup", "push"], "backup.files_pushed", 4000);
+    // Longer than the prune takes, which is several runs of restic: it is done when this one wakes.
+    let slept = paused(&s, &["backup", "push"], "backup.files_pushed", 15_000);
     lapse(&s.repo);
     prune(&s).ok();
     let (code, said) = slept();

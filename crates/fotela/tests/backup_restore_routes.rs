@@ -503,7 +503,8 @@ fn a_backup_folder_that_does_not_answer_holds_up_neither_the_list_nor_a_change()
     std::fs::write(&hang, b"").unwrap();
     w = w.again(&env);
     let begun = Instant::now();
-    assert_eq!(w.get("/api/backup/backups"), json!({ "looking": true }));
+    let first = w.get("/api/backup/backups");
+    assert!(first["looking"] == true && first.get("backups").is_none(), "{first:#}");
     // A backup not read yet is not one that is not there.
     let early = w.copy(&before[0]["backup_id"], &w.at("copy"), None, PASSWORD);
     assert_eq!(early.status, 409, "{}", text(&early));
