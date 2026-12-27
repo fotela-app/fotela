@@ -449,6 +449,11 @@ impl Captured {
         self.has_said_times(text, 1)
     }
 
+    /// What standard error has said so far.
+    pub fn so_far(&self) -> String {
+        String::from_utf8_lossy(&self.err.lock().unwrap()).into_owned()
+    }
+
     /// Whether standard error has said `text` at least `times` times yet.
     pub fn has_said_times(&self, text: &str, times: usize) -> bool {
         String::from_utf8_lossy(&self.err.lock().unwrap()).matches(text).count() >= times

@@ -209,6 +209,26 @@ fn a_reload_that_cannot_read_watch_json_says_why_and_the_folders_and_the_writer_
 }
 
 #[test]
+fn a_library_json_that_cannot_be_read_holds_up_the_folder_and_not_the_writer() {
+    let sb = Sandbox::new();
+    let (writer, handle, phone) = start(&sb, 70);
+    wait_for_quiet(&handle);
+    let doc = sb.data().join("meta/family/library.json");
+    let good = fs::read(&doc).unwrap();
+    fs::write(&doc, "damaged").unwrap();
+    put(&phone, "a.jpg", &photo(1));
+    wait_until(
+        "the folder to say what is wrong",
+        || handle.status()[0].problem.is_some() || writer.stopped(),
+        || format!("{:?}", handle.status()),
+    );
+    assert!(!writer.stopped(), "the writer stopped");
+    writer.run(|_| Ok(())).unwrap();
+    fs::write(&doc, good).unwrap();
+    wait_for_assets(&sb, &handle, 1);
+}
+
+#[test]
 fn with_no_folder_a_reload_that_cannot_read_watch_json_is_said_on_the_handle() {
     let sb = Sandbox::new();
     let (inst, _) = open(&sb, 52, false);
