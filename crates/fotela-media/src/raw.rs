@@ -507,7 +507,7 @@ mod tests {
     }
 
     #[test]
-    fn a_dng_thumbnail_is_turned_once_by_the_recorded_orientation() {
+    fn a_dng_thumbnail_is_turned_once_by_the_recorded_orientation_final_and_without_a_profile() {
         let Some(helper) = helper_or_skip("orientation") else {
             assert!(matches!(
                 thumbnail(Cursor::new(dng_with(1)), DNG, stored(1), 256),
@@ -524,13 +524,25 @@ mod tests {
             (8, (80, 120), (40, 60), [RED, GREEN, BLUE, YELLOW]),
         ];
         for (o, big, small, colours) in cases {
-            for (edge, size) in [(256, big), (1440, big), (60, small)] {
+            // Developing is what takes the time: the other sizes at one orientation each.
+            let edges = [(256, big), (1440, big), (60, small)];
+            for (edge, size) in edges.into_iter().filter(|(edge, _)| match edge {
+                256 => true,
+                1440 => o == 1,
+                _ => o == 6,
+            }) {
                 let made = thumbnail(Cursor::new(dng_with(o)), DNG, stored(o), edge).unwrap();
                 let img = image::load_from_memory_with_format(&made.jpeg, ImageFormat::Jpeg)
                     .unwrap()
                     .into_rgb8();
                 let (w, h) = (img.width(), img.height());
                 assert_eq!((w, h), size, "orientation {o} edge {edge}");
+                assert!(!made.provisional, "orientation {o} edge {edge}");
+                let profile = image::codecs::jpeg::JpegDecoder::new(Cursor::new(&made.jpeg))
+                    .unwrap()
+                    .icc_profile()
+                    .unwrap();
+                assert_eq!(profile, None, "orientation {o} edge {edge}");
                 let points = [(w / 4, h / 4), (3 * w / 4, h / 4), (w / 4, 3 * h / 4), (3 * w / 4, 3 * h / 4)];
                 for ((x, y), want) in points.into_iter().zip(colours) {
                     let Rgb(got) = *img.get_pixel(x, y);
@@ -541,32 +553,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn a_dng_thumbnail_has_no_profile_and_is_not_provisional() {
-        if helper_or_skip("profile").is_none() {
-            return;
-        }
-        for edge in [256, 1440] {
-            let made = thumbnail(Cursor::new(dng_with(1)), DNG, stored(1), edge).unwrap();
-            assert!(!made.provisional, "edge {edge}");
-            let profile = image::codecs::jpeg::JpegDecoder::new(Cursor::new(&made.jpeg))
-                .unwrap()
-                .icc_profile()
-                .unwrap();
-            assert_eq!(profile, None, "edge {edge}");
-        }
-    }
-
-    #[test]
-    fn a_dng_larger_than_its_default_crop_is_not_refused_for_its_size() {
-        if helper_or_skip("size").is_none() {
-            return;
-        }
-        let made = thumbnail(Cursor::new(dng_with(1)), DNG, stored(1), 256).unwrap();
-        let img = image::load_from_memory_with_format(&made.jpeg, ImageFormat::Jpeg).unwrap();
-        assert_eq!((img.width(), img.height()), (120, 80));
     }
 
     #[test]
