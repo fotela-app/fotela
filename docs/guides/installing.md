@@ -2,7 +2,7 @@
 title: Installing fotela
 status: current
 last_reviewed: 2026-12-26
-applies_to: [install.sh, docker/Dockerfile, docker/compose.yaml, docker/compose.worker.yaml, docker/compose.households.yaml, scripts/build-mac-app.sh]
+applies_to: [install.sh, docker/Dockerfile, docker/fotela-start, docker/compose.yaml, docker/compose.worker.yaml, docker/compose.households.yaml, scripts/build-mac-app.sh]
 ---
 
 # Installing fotela
@@ -126,28 +126,50 @@ test. The script is POSIX `sh`, checked with `shellcheck -s sh`.
 
 ## Docker
 
+**This is how the image starts from 0.2.0 on.** For 0.1.0 use
+[its own guide and Compose file](https://github.com/fotela-app/fotela/blob/v0.1.0/docs/guides/installing.md#docker): with an empty data
+directory it does not start by itself.
+
 The image is `ghcr.io/fotela-app/fotela`: the unchanged folder of the Linux archive on
 `debian:trixie-slim`, for `linux/amd64` and `linux/arm64` (`docker/Dockerfile`). Its entry point is
-`fotela` under `tini`, and `FOTELA_DATA` is `/data`, a volume. Without `tini`, fotela as PID 1
-ignores `docker stop`'s SIGTERM and is killed 10 seconds later. It runs as uid 1000.
+`docker/fotela-start` under `tini`, and `FOTELA_DATA` is `/data`, a volume. Without `tini`, fotela as PID 1
+ignores `docker stop`'s SIGTERM and is killed 10 seconds later. It runs as uid 1000, or as any other
+with `--user`. On Unraid it is an app to install from a form: [fotela on Unraid](unraid.md).
 
-The image starts `serve` listening on every address, and `serve` refuses that with no account, so
-the first account is made on the command line. With `docker/compose.yaml`:
+With `docker/compose.yaml`, after its `FOTELA_ORIGIN` is set to the address you open fotela at:
 
 ```sh
-docker compose run --rm fotela init /data
-docker compose run --rm fotela library create photos
-docker compose run --rm -it fotela account create anna --admin   # asks for the password
 docker compose up -d
+docker compose logs fotela      # has a link that sets the first password
 ```
 
-An administrator who forgot their password stops the container and sets a new one the same way:
-`docker compose stop`, then `docker compose run --rm -it fotela account password anna`, then
+**Started without arguments, the image serves.** While the data directory has no account it first makes
+what is missing: the data directory, a library `photos`, and an administrator who has no password yet
+(`admin`, or the name in `FOTELA_ADMIN`). The log then has a link that sets the password. It works once,
+for 24 hours; a restart makes a new one until there is a password, and none after. Whoever reads the log
+before you can use the link, so open it at once where others can. For the link the script turns on the
+[operator's socket](../architecture/operator-channel.md), inside the container, in `config.toml`.
+
+**Started with arguments, it is `fotela` with them**, and nothing is made. So a Compose file from before
+0.2.0, with a `command:`, works as it did. A new one that needs a `command:`, for `--trust-proxy` say, is started once
+without it; or make the three by hand with `docker compose run --rm -it fotela` and `init /data`, `library create photos`
+and `account create <login> --admin`.
+
+| Variable | |
+| --- | --- |
+| `FOTELA_ORIGIN` | Every address fotela is reached by, a space between two. `http://localhost:8470` when it is not set; empty is refused |
+| `FOTELA_ADMIN` | The login name of the first administrator, `admin` when it is not set. It counts only when the account is made |
+
+Before anything is made in the folder for `/data`, it is refused when it is in memory, on a FUSE mount, or not given at all.
+In that last case Docker keeps the photos in a volume without a name, which the container of the next image does not get.
+
+An administrator who forgot their password stops the container and sets a new one:
+`docker compose stop`, then `docker compose run --rm -it fotela account password <login>`, then
 `docker compose up -d`.
 
-- **Names.** Every name a browser or the phone app uses, with the port it sees, goes in an
-  `--origin` in `command:`. The image keeps these flags, as a port inside a container means nothing
-  outside it, so the page shows where fotela listens as set on the command line and does not
+- **Names.** Every name a browser or the phone app uses, with the port it sees, goes in `FOTELA_ORIGIN`,
+  or in an `--origin` where there is a `command:`. They stay outside the data directory, as a port inside a
+  container means nothing outside it, and the page shows where fotela listens but does not
   change it there. `localhost:<port inside>` is always accepted, so if you publish another
   port (`9000:8470`), add `http://localhost:9000`. HTTPS is left to a reverse proxy
   ([listening](../architecture/listening-and-devices.md)).
@@ -164,6 +186,7 @@ An administrator who forgot their password stops the container and sets a new on
   there) needs two more lines under the service: `stdin_open: true`, since the passphrase comes on
   standard input, and `shm_size: 2gb`, since photos and parts of videos are decoded in memory and a container has 64 MB
   for that unless told. Make it with `docker compose run --rm -it fotela init --encrypted /data`.
+  Its first account is made by hand too: `docker compose run --rm -it fotela account create <login> --admin`.
   After each start fotela waits, and nothing is served, until it gets the passphrase:
   `docker attach --sig-proxy=false <container>`, the passphrase and Enter (it shows on
   the screen as you type), then Ctrl-C, which leaves fotela running. The memory counts towards the
@@ -193,6 +216,9 @@ An administrator who forgot their password stops the container and sets a new on
 A tag `v<version>` pushes `:<version>`, and `:latest` unless the version is a prerelease. This
 happens when the tag is pushed, before a person publishes the draft release. The package is public
 since 2026-12-19.
+
+`scripts/test-container.sh <image>` starts an image in each of these ways and checks what it makes, prints and refuses.
+`release.yml` runs it on the image it has built, before one is pushed.
 
 ## Photo workers
 

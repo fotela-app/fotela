@@ -19,6 +19,8 @@ on:
       - scripts/fetch-face-models.sh
       - scripts/face-models/**
       - docker/Dockerfile
+      - docker/fotela-start
+      - scripts/test-container.sh
   workflow_dispatch:
 
 permissions:
@@ -196,6 +198,7 @@ jobs:
             tar -xzf "dist/fotela-$VERSION-$target.tar.gz" -C "image/linux/$platform"
             mv "image/linux/$platform/fotela-$VERSION-$target" "image/linux/$platform/fotela"
           done
+          cp docker/fotela-start image/
       - uses: docker/setup-qemu-action@v4
       - uses: docker/setup-buildx-action@v4
       - name: check the amd64 image as a person would run it
@@ -222,6 +225,8 @@ jobs:
           # tini: docker stop ends fotela at once rather than after 10 s and SIGKILL.
           docker stop --timeout 30 check
           [ "$(docker inspect check --format '{{.State.ExitCode}}')" != 137 ] || { echo "::error::SIGTERM did not stop fotela"; exit 1; }
+      - name: start it with a folder and an address and nothing else
+        run: scripts/test-container.sh fotela:check
       - if: github.ref_type == 'tag'
         uses: docker/login-action@v4
         with:

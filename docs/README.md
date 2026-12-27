@@ -72,6 +72,7 @@ write and file a doc is in [AUTHORING.md](AUTHORING.md). Code comments cite "des
 - [ci-and-releases.md](guides/ci-and-releases.md): what CI runs where, and how a release is made and checked.
 - [writing-an-import-source.md](guides/writing-an-import-source.md): adding another photo service that people can move in from, step by step.
 - [installing.md](guides/installing.md): installing a release with `install.sh` or the Docker image, upgrading and removing it.
+- [unraid.md](guides/unraid.md): fotela as an app on Unraid: which folder, which address, the first password, what goes wrong.
 
 ## Decisions
 

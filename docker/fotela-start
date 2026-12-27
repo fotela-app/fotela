@@ -1,0 +1,98 @@
+#!/bin/sh
+# What the container image runs (docker/Dockerfile), under tini.
+#
+# With arguments: `fotela` with them, and nothing else.
+# Without: `fotela serve`, for whoever has only a form to fill in, as on a NAS. While the data
+# directory has no account, what is missing is made first: the data directory, a library "photos"
+# and an administrator who sets their password with a link printed in the log.
+#
+#   FOTELA_ORIGIN  every address fotela is reached by, separated by spaces, with the port the
+#                  browser sees; http://localhost:8470 when it is not set
+#   FOTELA_ADMIN   the login name of that first administrator; "admin" when it is not set
+#
+# docs/guides/installing.md, "Docker".
+set -euf
+
+[ $# = 0 ] || exec fotela "$@"
+
+die() {
+  echo "error: $*" >&2
+  exit 2
+}
+
+data=$FOTELA_DATA
+admin=${FOTELA_ADMIN:-admin}
+accounts=$data/meta/system/accounts.json
+FOTELA_ORIGIN=${FOTELA_ORIGIN-http://localhost:8470}
+first=${FOTELA_ORIGIN%% *}
+[ -n "$first" ] ||
+  die "FOTELA_ORIGIN is empty. Give it the address you open fotela at, such as http://192.168.1.20:8470; more than one with a space between"
+
+# Whether photos put in the data directory would still be there after an update of the image.
+# Asked only before anything is in it: what is there already is fotela's to judge.
+check_place() {
+  mount=$(stat -c %m "$data") || die "there is no folder $data"
+  kind=$(stat -f -c %T "$data")
+  case $kind in
+    tmpfs | ramfs | rootfs)
+      die "the folder given for $data is in memory: everything in it would be gone after a restart of the computer. Give it a folder on a disk. On a NAS, check that the disk or pool in its path exists" ;;
+    fuse*)
+      [ -n "${FOTELA_LOCK:-}" ] ||
+        die "the folder given for $data is on a FUSE mount, where fotela cannot keep photos safely. On Unraid that is everything under /mnt/user: give it a folder on one pool or one disk, such as /mnt/cache/fotela or /mnt/disk1/fotela. With Docker on macOS or Windows, use a named volume" ;;
+  esac
+  # The mount's own folder: the fourth field; the fifth is where it is mounted.
+  from=$(awk -v at="$mount" '$5 == at { from = $4 } END { print from }' /proc/self/mountinfo)
+  # A volume nobody named has 64 hexadecimal digits for a name.
+  if [ "$mount" = / ] || printf '%s\n' "$from" | grep -Eq '/volumes/[0-9a-f]{64}/_data$'; then
+    die "no folder is given for $data, and what is kept in the container is left behind by the next update. Give $data a folder or a named volume"
+  fi
+}
+
+if [ ! -e "$data/instance.json" ]; then
+  check_place
+  fotela init "$data"
+fi
+
+# Not in an encrypted data directory: its first account is made by whoever knows the passphrase.
+# The account comes last, so that a first start that was cut off is finished by the next one.
+if [ ! -e "$accounts" ] && grep -q '"mode": *"plain"' "$data/instance.json"; then
+  # The link is asked for on this socket. In the container's own /tmp: it is no part of the data.
+  grep -q '^\[operator\]' "$data/config.toml" 2>/dev/null ||
+    printf '\n[operator]\nsocket = "/tmp/fotela/operator.sock"\n' >>"$data/config.toml"
+  [ -n "$(find "$data/meta" -mindepth 2 -maxdepth 2 -name library.json)" ] || fotela library create photos
+  fotela account create "$admin" --admin --no-password
+fi
+
+# Ask the server for the link once it answers, and print it with the address before it.
+print_link() {
+  login=$(sed -n 's/.*"login": *"\([^"]*\)".*/\1/p' "$accounts" | head -n 1)
+  for _ in $(seq 120); do
+    sleep 1
+    path=$(fotela operator first-link --json 2>/dev/null | sed -n 's/.*"path": *"\([^"]*\)".*/\1/p')
+    [ -n "$path" ] || continue
+    cat <<LINK
+
+  Open this link to choose the password for the first account. It works once, for 24 hours.
+  A restart of the container makes a new one until there is a password.
+
+    $first$path
+
+  Then log in as $login.
+
+LINK
+    return
+  done
+  echo "fotela did not give a link for the first password; ask for one with: docker exec <container> fotela operator first-link" >&2
+}
+
+if grep -q '"password": *"unset"' "$accounts" 2>/dev/null; then
+  mkdir -p /tmp/fotela
+  # Twice in the background, so that tini and not fotela is left with it when it ends.
+  (print_link &)
+fi
+
+set -- serve --listen 0.0.0.0:8470
+for origin in $FOTELA_ORIGIN; do
+  set -- "$@" --origin "$origin"
+done
+exec fotela "$@"

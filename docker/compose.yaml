@@ -1,10 +1,9 @@
-# fotela with Docker Compose. Before the first start, once:
+# fotela 0.2.0 or later with Docker Compose (for 0.1.0, take this file from the tag v0.1.0):
 #
-#   docker compose run --rm fotela init /data
-#   docker compose run --rm fotela library create photos
-#   docker compose run --rm -it fotela account create <login> --admin
+#   docker compose up -d
+#   docker compose logs fotela
 #
-# then `docker compose up -d`, and open one of the names in `command:`.
+# The log has a link that sets the first account's password. Open it, then log in as admin.
 # Commands that change the data directory need fotela stopped first
 # (`docker compose stop`). More in docs/guides/installing.md.
 services:
@@ -20,16 +19,16 @@ services:
       - fotela-data:/data
       # A folder a phone syncs into, to import from (`fotela watch add /watch/phone --library photos`):
       # - /path/to/phone-sync:/watch/phone
-    # Every name a browser or the phone app reaches fotela by, with the port
-    # it sees: fotela answers no other.
-    command:
-      - serve
-      - --listen
-      - 0.0.0.0:8470
-      - --origin
-      - http://localhost:8470
-      # - --origin
-      # - http://nas.local:8470
+    environment:
+      # Every address a browser or the phone app reaches fotela by, with the port it sees and a
+      # space between two: fotela answers no other. The link in the log begins with the first.
+      FOTELA_ORIGIN: "http://localhost:8470"
+      # FOTELA_ORIGIN: "http://192.168.1.20:8470 http://nas.local:8470"
+      # The login name of the first administrator, "admin" when it is not given:
+      # FOTELA_ADMIN: anna
+    # For any other flag of `fotela serve`, give the whole command. The two above then count for nothing and
+    # nothing is made at the start, so start it once without, and set the password, before you add it:
+    # command: ["serve", "--listen", "0.0.0.0:8470", "--origin", "https://photos.example", "--trust-proxy", "172.18.0.1"]
 
   # The search helper, when fotela runs on a computer too small for its model (about 4 GB): run
   # this service on another one, read its pairing code (`docker compose logs fotela-search`), and
