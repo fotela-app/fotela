@@ -6,7 +6,7 @@
 //! what still has to be deleted, so a restart goes on where the last run ended.
 
 use crate::watch::remove::{ReadBack, read_back};
-use crate::{Error, Instance, Result, Writer};
+use crate::{Error, Instance, Result, Writer, failpoint};
 use fotela_index as index;
 use fotela_protocol::{ContentHash, LibraryDoc, LibraryId, Locator, Timestamp};
 use fotela_store::{Moved, StoreError, Stores, Waiting, Waits};
@@ -274,6 +274,7 @@ impl Mover {
             let moved = self.stores.send_original(&lib, &original);
             let why = match moved {
                 Ok(Moved::Done) => {
+                    failpoint::hit("mover.sent");
                     self.failed.remove(&(lib, original));
                     self.sending.worked();
                     continue;

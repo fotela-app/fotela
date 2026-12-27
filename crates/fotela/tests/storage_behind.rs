@@ -7,10 +7,10 @@ use serde_json::json;
 use std::ffi::OsStr;
 use std::time::{Duration, Instant};
 
-const UPLOADS: &str = "/api/v1/libraries/family/uploads";
-const TUNED: &str = "durable=0,password_memory_kib=64,password_passes=1,originals_pause_ms=300,originals_waiting_bytes=60000";
+pub const UPLOADS: &str = "/api/v1/libraries/family/uploads";
+pub const TUNED: &str = "durable=0,password_memory_kib=64,password_passes=1,originals_pause_ms=300,originals_waiting_bytes=60000";
 
-fn start(cli: &Cli) -> Server {
+pub fn start(cli: &Cli) -> Server {
     let env = [
         ("FOTELA_DEBUG_TUNING", OsStr::new(TUNED)),
         ("FOTELA_DEBUG_ORIGINALS", OsStr::new("on")),
@@ -31,7 +31,7 @@ fn send(server: &Server, n: u32) -> Reply {
     server.post_bytes(UPLOADS, &large(n), &headers)
 }
 
-fn wait_for(what: &str, done: impl Fn() -> bool) {
+pub fn wait_for(what: &str, done: impl Fn() -> bool) {
     let end = Instant::now() + Duration::from_secs(30);
     while !done() {
         assert!(Instant::now() < end, "timed out waiting for {what}");
@@ -114,7 +114,7 @@ fn thumbnails_are_made_before_an_original_leaves_so_that_it_is_not_fetched_back_
     }
 }
 
-fn moved(cli: &Cli, count: usize) {
+pub fn moved(cli: &Cli, count: usize) {
     let storage = cli.storage.as_ref().unwrap();
     let here = || cli.original_paths().iter().filter(|path| path.exists()).count();
     wait_for("the originals to leave", || storage.names().len() == count && here() == 0);
