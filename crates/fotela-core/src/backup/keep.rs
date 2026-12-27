@@ -460,11 +460,19 @@ pub(super) fn listing(repo: &Repo, shown: &str) -> Result<Listing> {
 /// beside its files.
 pub fn verify(tool_dir: Option<&Path>, dir: &Path, password: Option<&str>, full: bool) -> Result<Verified> {
     let (repo, shown) = open(tool_dir, dir, password)?;
-    let snapshots = all_snapshots(&repo, &shown)?;
     let busy = if full { lists::take(dir, "verify")? } else { None };
     let mut problems = repo.check(full).map_err(|e| tool_error(&shown, e))?;
-    let lists = Lists::read(&repo, dir, &snapshots)?;
-    problems.extend(lists::look_after(&Copies::at(dir, true), &lists, &snapshots, busy.as_ref())?);
+    // Listed with the claim held: a copy that a backup made anew is not judged by older lists.
+    let looked = all_snapshots(&repo, &shown).and_then(|snapshots| {
+        let lists = Lists::read(&repo, dir, &snapshots)?;
+        lists::look_after(&Copies::at(dir, true), &lists, &snapshots, busy.as_ref())
+    });
+    match looked {
+        Ok(more) => problems.extend(more),
+        // What restic found is still told: a repository it finds fault with may not be listed.
+        Err(e) if !problems.is_empty() => problems.push(e.to_string()),
+        Err(e) => return Err(e),
+    }
     Ok(Verified {
         full,
         ok: problems.is_empty(),
@@ -509,12 +517,19 @@ fn planned(snapshots: &[(Snapshot, Option<BackupTags>)], shown: &str) -> Result<
 /// listing right before anything is removed.
 pub fn prune(tool_dir: Option<&Path>, dir: &Path, password: Option<&str>, apply: bool) -> Result<Pruned> {
     let (repo, shown) = open(tool_dir, dir, password)?;
-    planned(&all_snapshots(&repo, &shown)?, &shown)?;
+    let mut snapshots = all_snapshots(&repo, &shown)?;
+    planned(&snapshots, &shown)?;
     let copies = Copies::at(dir, true);
     let busy = if apply { lists::take(dir, "prune")? } else { None };
-    // Of what is there now that nobody else makes a backup with copies.
-    let lists = Lists::read(&repo, dir, &all_snapshots(&repo, &shown)?)?;
-    let mut snapshots = all_snapshots(&repo, &shown)?;
+    if apply {
+        // Listed again, now that nobody else makes a backup with copies.
+        snapshots = all_snapshots(&repo, &shown)?;
+    }
+    let lists = Lists::read(&repo, dir, &snapshots)?;
+    if apply && !lists.is_empty() {
+        // Reading them takes long, and the plan is made from what is there right before.
+        snapshots = all_snapshots(&repo, &shown)?;
+    }
     lists.judge(&copies, &mut snapshots)?;
     let now = planned(&snapshots, &shown)?;
     let ids: Vec<String> = now
@@ -527,6 +542,14 @@ pub fn prune(tool_dir: Option<&Path>, dir: &Path, password: Option<&str>, apply:
         snapshots.retain(|(s, _)| !ids.contains(&s.id));
         let gone = lists::remove_unnamed(dir, &copies, &lists, &snapshots, None)?;
         return Ok(pruned(&now, false, 0, gone));
+    }
+    // Reading the lists takes long: whoever has the folder by now may have found copies damaged.
+    if let Some(busy) = &busy
+        && !busy.is_ours()?
+    {
+        return Err(Error::Environment(format!(
+            "backup folder {shown}: this pruning stood still for so long that another program took the folder over; nothing was removed"
+        )));
     }
     // Either way what no snapshot uses goes too: an interrupted push leaves such data.
     match ids.is_empty() {

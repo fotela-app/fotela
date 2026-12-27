@@ -19,7 +19,7 @@ use crate::{Error, Instance, Result, io_err};
 use fotela_protocol::backup::{BACKUP_DOC, BACKUP_VERSION, BackupTags, Part};
 use fotela_protocol::{BackupDoc, InstanceId, LibraryDoc, Mode, Slug};
 pub use fotela_store::backup::Progress;
-use fotela_store::backup::{BackupTool, Copies, Held, Repo, ToolError};
+use fotela_store::backup::{BackupTool, Copies, Held, Repo, Snapshot, ToolError};
 use fotela_store::{DocScope, Keys};
 pub use keep::{Backup, Figures, Kept, Listed, ListedPart, Listing, Plan, Pruned, Reason, Verified, list, plan, prune, verify};
 pub use originals::{Ahead, Copied, ToFetch};
@@ -153,6 +153,16 @@ pub struct Newest {
     pub backup_id: String,
     pub time: String,
     pub complete: bool,
+}
+
+impl Newest {
+    fn of(cut: &Snapshot, tags: &BackupTags) -> Newest {
+        Newest {
+            backup_id: tags.backup.clone(),
+            time: utc(&cut.time),
+            complete: tags.complete == Some(true),
+        }
+    }
 }
 
 /// `fotela backup status`.
@@ -374,14 +384,18 @@ impl Instance {
         };
         let instance = &self.doc.instance_id;
         let tool_dir = self.env.storage.backup_tool.as_deref();
-        let found = newest(tool_dir, instance, &doc).and_then(|found| {
-            let is_complete = found.as_ref().is_some_and(|found| found.complete);
-            let lacks_copies = is_complete && !newest_is_whole(&looking(tool_dir, &doc)?, instance, &doc)?;
-            Ok((found, lacks_copies))
+        let looked = looking(tool_dir, &doc).and_then(|repo| {
+            let Some((snapshot, tags)) = newest_cut(&repo, instance, &doc)? else {
+                return Ok(());
+            };
+            let newest = status.newest.insert(Newest::of(&snapshot, &tags));
+            if newest.complete {
+                status.lacks_copies = !is_whole(&repo, &doc, snapshot, tags)?;
+            }
+            Ok(())
         });
-        match found {
-            Ok((found, lacks_copies)) => (status.newest, status.lacks_copies) = (found, lacks_copies),
-            Err(e) => status.problem = Some(e.to_string()),
+        if let Err(e) = looked {
+            status.problem = Some(e.to_string());
         }
         Ok(Some(status))
     }
@@ -450,7 +464,11 @@ impl Target {
     /// Whether every copy that the newest backup calls whole is there: it counts as complete only
     /// then, whatever it was when it was made. False without a backup.
     pub fn newest_is_whole(&self) -> Result<bool> {
-        newest_is_whole(&self.look_only()?, &self.instance, &self.doc)
+        let repo = self.look_only()?;
+        match newest_cut(&repo, &self.instance, &self.doc)? {
+            Some((snapshot, tags)) => is_whole(&repo, &self.doc, snapshot, tags),
+            None => Ok(false),
+        }
     }
 
     pub fn dir(&self) -> &Path {
@@ -541,36 +559,31 @@ fn looking(tool_dir: Option<&Path>, doc: &BackupDoc) -> Result<Repo> {
     Ok(repo)
 }
 
-fn newest_is_whole(repo: &Repo, instance: &InstanceId, doc: &BackupDoc) -> Result<bool> {
-    let dir = Path::new(&doc.dir);
-    let cuts = own_snapshots(repo, &doc.dir, instance)?
+/// The cut of this instance's newest backup, the one with the highest id.
+fn newest_cut(repo: &Repo, instance: &InstanceId, doc: &BackupDoc) -> Result<Option<(Snapshot, BackupTags)>> {
+    Ok(own_snapshots(repo, &doc.dir, instance)?
         .into_iter()
-        .filter(|(_, t)| t.part == Part::Cut);
-    let Some((snapshot, tags)) = cuts.max_by(|a, b| a.1.backup.cmp(&b.1.backup)) else {
-        return Ok(false);
-    };
-    let mut newest = [(
+        .filter(|(_, t)| t.part == Part::Cut)
+        .max_by(|a, b| a.1.backup.cmp(&b.1.backup)))
+}
+
+/// Whether every copy that the list of this cut calls whole is there.
+fn is_whole(repo: &Repo, doc: &BackupDoc, snapshot: Snapshot, tags: BackupTags) -> Result<bool> {
+    let dir = Path::new(&doc.dir);
+    let mut one = [(
         snapshot,
         Some(BackupTags {
             complete: Some(true),
             ..tags
         }),
     )];
-    lists::Lists::read(repo, dir, &newest)?.judge(&Copies::at(dir, true), &mut newest)?;
-    Ok(newest[0].1.as_ref().is_some_and(|tags| tags.complete == Some(true)))
+    lists::Lists::read(repo, dir, &one)?.judge(&Copies::at(dir, true), &mut one)?;
+    Ok(one[0].1.as_ref().is_some_and(|tags| tags.complete == Some(true)))
 }
 
 fn newest(tool_dir: Option<&Path>, instance: &InstanceId, doc: &BackupDoc) -> Result<Option<Newest>> {
     let repo = looking(tool_dir, doc)?;
-    Ok(own_snapshots(&repo, &doc.dir, instance)?
-        .into_iter()
-        .filter(|(_, t)| t.part == Part::Cut)
-        .max_by(|a, b| a.1.backup.cmp(&b.1.backup))
-        .map(|(s, t)| Newest {
-            backup_id: t.backup,
-            time: utc(&s.time),
-            complete: t.complete == Some(true),
-        }))
+    Ok(newest_cut(&repo, instance, doc)?.map(|(snapshot, tags)| Newest::of(&snapshot, &tags)))
 }
 
 /// Off the writer thread: open the repository in the folder, or make one in an

@@ -580,6 +580,18 @@ fn a_library_on_the_disk_makes_no_folder_of_copies() {
     }
 }
 
+#[test]
+fn what_restic_finds_wrong_is_told_though_the_snapshots_cannot_be_listed() {
+    let Some(w) = World::new(1) else { return };
+    is_whole(&w.push());
+    let folder = w.folder().join("snapshots");
+    let snapshot = fs::read_dir(&folder).unwrap().next().unwrap().unwrap().path();
+    fs::remove_file(&snapshot).unwrap();
+    fs::write(&snapshot, b"not what restic wrote").unwrap();
+    let problems = verify(&w, false);
+    assert!(problems.iter().any(|p| p.contains("damaged snapshot")), "{problems:?}");
+}
+
 /// Has restic do something with the folder.
 fn restic(w: &World, args: &[&str]) {
     let done = std::process::Command::new(w.tool_dir.as_ref().unwrap().join("restic"))
@@ -715,14 +727,20 @@ fn a_copy_that_an_older_backup_still_names_stays() {
     assert!(w.copies().is_empty());
 }
 
-#[test]
-fn no_copy_goes_when_one_list_cannot_be_read() {
-    let Some(w) = World::new(1) else { return };
-    is_whole(&w.push());
+/// An old copy that no list names.
+fn stray_copy(w: &World) -> PathBuf {
     let name = w.copies().into_keys().next().unwrap();
     let stray = w.copy(&name).with_file_name(format!("{}{}", &name[..2], "e".repeat(62)));
     fs::write(&stray, b"nobody names it").unwrap();
     age(&stray, 100);
+    stray
+}
+
+#[test]
+fn no_copy_goes_when_one_list_cannot_be_read() {
+    let Some(w) = World::new(1) else { return };
+    is_whole(&w.push());
+    let stray = stray_copy(&w);
     // A cut whose list is of a version this fotela does not know.
     let beside = tempfile::tempdir().unwrap();
     fs::write(beside.path().join("originals.txt"), "fotela originals 2\n").unwrap();
@@ -749,10 +767,52 @@ fn no_copy_goes_when_one_list_cannot_be_read() {
             .any(|p| p.contains("cannot be read") && p.contains(&tags.backup))
     );
     assert!(!is_whole_now(&w));
-
     w.repo().forget(&[w.snapshots(Part::Cut).pop().unwrap().0]).unwrap();
     assert_eq!(prune(&w, true).unwrap().copies, 1);
     assert!(!stray.exists());
+}
+
+#[test]
+fn no_copy_goes_when_a_backup_that_says_it_has_a_list_gives_none() {
+    let Some(w) = World::new(1) else { return };
+    is_whole(&w.push());
+    let name = w.copies().into_keys().next().unwrap();
+    age(&w.copy(&name), 100);
+    let cut = w.snapshots(Part::Cut).pop().unwrap().0;
+    restic(&w, &["rewrite", "--forget", "--exclude", "originals.txt", &cut]);
+    let done = prune(&w, true).unwrap();
+    assert_eq!(done.copies, 0);
+    assert!(done.copies_kept.unwrap().contains("cannot be read"));
+    assert!(w.copies().contains_key(&name));
+    assert!(!is_whole_now(&w));
+}
+
+#[test]
+fn what_somebody_else_keeps_in_the_folder_holds_no_copy_back() {
+    let Some(w) = World::new(1) else { return };
+    is_whole(&w.push());
+    let stray = stray_copy(&w);
+    let theirs = tempfile::tempdir().unwrap();
+    fs::write(theirs.path().join("holiday.txt"), b"theirs").unwrap();
+    restic(&w, &["backup", "--tag", "holiday", theirs.path().to_str().unwrap()]);
+    let done = prune(&w, true).unwrap();
+    assert_eq!((done.copies, done.copies_kept), (1, None));
+    assert!(!stray.exists());
+}
+
+#[test]
+fn a_snapshot_whose_tags_cannot_be_read_keeps_every_copy() {
+    let Some(w) = World::new(1) else { return };
+    is_whole(&w.push());
+    let name = w.copies().into_keys().next().unwrap();
+    age(&w.copy(&name), 100);
+    // Two answers to which part it is are no answer.
+    let cut = w.snapshots(Part::Cut).pop().unwrap().0;
+    restic(&w, &["tag", "--add", "part=files", &cut]);
+    let done = prune(&w, true).unwrap();
+    assert_eq!(done.copies, 0);
+    assert!(done.copies_kept.unwrap().contains("cannot be read"));
+    assert!(w.copies().contains_key(&name));
 }
 
 #[test]

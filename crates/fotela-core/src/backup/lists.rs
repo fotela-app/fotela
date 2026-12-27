@@ -110,6 +110,25 @@ impl Lists {
         }
     }
 
+    /// Why it is not known which copies all of these name, and with which bytes.
+    fn unknown(&self, snapshots: &Snapshots) -> Option<String> {
+        snapshots.iter().find_map(|(snapshot, tags)| {
+            let Some(tags) = tags else {
+                // One of a newer fotela, or with tags that were changed, may have a list. What somebody
+                // else keeps in the folder has none.
+                let is_fotelas = snapshot.tags.iter().any(|tag| tag.starts_with("fotela-"));
+                return is_fotelas.then(|| format!("the tags of snapshot {} cannot be read", snapshot.id));
+            };
+            let is_known = tags.part != Part::Cut
+                || match self.read.get(&snapshot.id) {
+                    Some(Read::None | Read::Whole(_)) => true,
+                    Some(Read::Unreadable) => false,
+                    None => tags.copies.is_none(),
+                };
+            (!is_known).then(|| format!("the list of originals of backup {} cannot be read", tags.backup))
+        })
+    }
+
     pub fn is_empty(&self) -> bool {
         self.read.values().all(|read| matches!(read, Read::None))
     }
@@ -214,24 +233,19 @@ pub(super) struct Gone {
 /// thirty days ago; without `busy` it only counts them.
 pub(super) fn remove_unnamed(dir: &Path, copies: &Copies, lists: &Lists, left: &Snapshots, busy: Option<&Busy>) -> Result<Gone> {
     let mut gone = Gone::default();
-    let mut stay = Vec::new();
-    for (snapshot, tags) in left {
-        let Some(tags) = tags.as_ref().filter(|tags| tags.part == Part::Cut) else {
-            continue;
-        };
-        match lists.read.get(&snapshot.id) {
-            Some(Read::Whole(n)) => stay.push(*n),
-            Some(Read::None) => {}
-            None if tags.copies.is_none() => {}
-            Some(Read::Unreadable) | None => {
-                gone.kept = Some(format!(
-                    "the list of originals of backup {} cannot be read, so it is not known which copies are still needed",
-                    tags.backup
-                ));
-                return Ok(gone);
-            }
-        }
+    if !Copies::is_there(dir)? {
+        return Ok(gone);
     }
+    if let Some(why) = lists.unknown(left) {
+        gone.kept = Some(format!("{why}, so it is not known which copies are still needed"));
+        return Ok(gone);
+    }
+    let stay: Vec<u32> = (left.iter())
+        .filter_map(|(snapshot, _)| match lists.read.get(&snapshot.id) {
+            Some(Read::Whole(n)) => Some(*n),
+            _ => None,
+        })
+        .collect();
     let is_named = |key: &Key| {
         let Some(named) = lists.named.get(key) else { return false };
         let mut by = named.other.iter().chain(named.whole.iter().flat_map(|(.., lists)| lists));
@@ -241,8 +255,17 @@ pub(super) fn remove_unnamed(dir: &Path, copies: &Copies, lists: &Lists, left: &
         Some(busy) => busy.now()?,
         None => std::time::SystemTime::now(),
     };
+    let still_ours = |busy: &Busy, removed: u64| match busy.is_ours()? {
+        true => Ok(()),
+        false => Err(Error::Environment(format!(
+            "backup folder {}: this pruning stood still for so long that another program took the folder over; it ended after {removed} copies of originals",
+            dir.display()
+        ))),
+    };
     for library in copies.libraries()? {
-        if busy.is_some() {
+        if let Some(busy) = busy {
+            // A `.part` may be what whoever took the folder over is writing.
+            still_ours(busy, gone.copies)?;
             copies.tidy(&library)?;
         }
         for one in copies.found(&library)? {
@@ -252,13 +275,7 @@ pub(super) fn remove_unnamed(dir: &Path, copies: &Copies, lists: &Lists, left: &
                 continue;
             }
             if let Some(busy) = busy {
-                if !busy.is_ours()? {
-                    return Err(Error::Environment(format!(
-                        "backup folder {}: this pruning stood still for so long that another program took the folder over; it ended after {} copies of originals",
-                        dir.display(),
-                        gone.copies
-                    )));
-                }
+                still_ours(busy, gone.copies)?;
                 copies.remove(&library, &key.1, one.damaged)?;
             }
             gone.copies += 1;
@@ -344,6 +361,8 @@ mod tests {
             let file = File::create(copies.join(digit.repeat(2)).join(digit.repeat(64))).unwrap();
             file.set_modified(SystemTime::now() - 2 * KEEP).unwrap();
         }
+        // What the other one is writing.
+        File::create(copies.join("aa").join(format!("{}.part", "a".repeat(64)))).unwrap();
         let left = || files_below(&copies);
         let (lists, all) = (
             Lists {
@@ -357,7 +376,7 @@ mod tests {
         fs::write(dir.join("originals/.busy/9"), "another\nbackup\n1\n").unwrap();
         let lost = remove_unnamed(dir, &all, &lists, &[], Some(&busy));
         assert!(matches!(lost, Err(Error::Environment(_))), "{lost:?}");
-        assert_eq!(left(), 2);
+        assert_eq!(left(), 3);
         fs::remove_file(dir.join("originals/.busy/9")).unwrap();
         assert_eq!(remove_unnamed(dir, &all, &lists, &[], Some(&busy)).unwrap().copies, 2);
         assert_eq!(left(), 0);

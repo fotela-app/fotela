@@ -105,7 +105,12 @@ impl Copies {
         for dir in folders(&self.library(library))? {
             for entry in fs::read_dir(&dir).map_err(io_err(&dir))? {
                 let entry = entry.map_err(io_err(&dir))?;
-                let meta = entry.metadata().map_err(io_err(&entry.path()))?;
+                let meta = match entry.metadata() {
+                    Ok(meta) => meta,
+                    // Renamed or removed meanwhile, by a backup that runs.
+                    Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                    Err(e) => return Err(io_err(&entry.path())(e)),
+                };
                 if meta.is_file()
                     && let Some(name) = entry.file_name().to_str()
                 {
