@@ -320,7 +320,7 @@ fn open_store(root: &Path, cache_dir: &Path, env: &Env, fence: Fence, keys: Opti
 fn knows_its_storage(doc: &InstanceDoc, store: &Stores) -> Result<()> {
     if doc.originals_elsewhere && !store.is_storing() {
         return Err(Error::Environment(format!(
-            "the originals of this data directory are in a storage, and {CONFIG} does not say which: its [originals] is missing"
+            "the originals of this data directory are in a storage, and {CONFIG} does not say which: its [originals] is missing, or the file cannot be read"
         )));
     }
     Ok(())

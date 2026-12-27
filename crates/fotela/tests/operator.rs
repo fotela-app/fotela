@@ -17,8 +17,12 @@ const ENV: [(&str, &str); 1] = [("FOTELA_DEBUG_TUNING", "durable=0,password_memo
 /// In every name a library has in [`no_answer_of_the_channel_holds_a_word_from_a_library`].
 const WORD: &str = "zebrafinch";
 
+/// The settings are `text`, and where the originals are when they are in a storage.
 fn configure(cli: &Cli, text: &str) {
-    std::fs::write(cli.data().join("config.toml"), text).unwrap();
+    let config = cli.data().join("config.toml");
+    let before = std::fs::read_to_string(&config).unwrap();
+    let originals = before.find("[originals]").map_or("", |at| &before[at..]);
+    std::fs::write(config, format!("{text}\n{originals}")).unwrap();
 }
 
 /// A data directory with an operator, and where the socket is made.
