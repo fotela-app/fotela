@@ -21,6 +21,7 @@ set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$2"
 OUT=$(cd "$2" && pwd)
-[ -x "$OUT/python/bin/python" ] || python3 -m venv "$OUT/python"
+# pip comes last: without it the environment was begun and not finished.
+[ -x "$OUT/python/bin/pip" ] || python3 -m venv --clear "$OUT/python"
 "$OUT/python/bin/pip" install --quiet --disable-pip-version-check cryptography==51.0.1
 "$OUT/python/bin/python" "$HERE/restic-for-tests.py" setup "$1/restic" "$OUT"
