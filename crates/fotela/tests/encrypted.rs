@@ -27,7 +27,10 @@ impl Bare {
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_fotela"))
             .args(args)
             .env("FOTELA_DATA", self.data())
-            .env("FOTELA_DEBUG_TUNING", "durable=0,password_memory_kib=64,password_passes=1")
+            .env(
+                "FOTELA_DEBUG_TUNING",
+                "durable=0,password_memory_kib=64,password_passes=1,keyring_costs_nothing=1",
+            )
             .stdin(std::fs::File::open(typed).unwrap())
             .output()
             .unwrap();
@@ -202,7 +205,7 @@ const WORD: &str = "zanzibar";
 fn until_said(said: &Captured, what: &str) {
     let began = std::time::Instant::now();
     while !said.has_said(what) {
-        assert!(began.elapsed().as_secs() < 30, "never said: {what}");
+        assert!(began.elapsed().as_secs() < 30, "never said: {what}; only:\n{}", said.errors());
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
 }

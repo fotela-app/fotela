@@ -19,7 +19,8 @@ const PASSWORD: &str = "correct horse";
 const ID: &str = "user-0001";
 const ISSUER: &str = "https://id.example";
 /// Nobody waits after a refused answer, except where a test says so.
-const QUIET: &str = "durable=0,password_memory_kib=64,password_passes=1,login_delay_after=1000,login_lock_after=1000";
+const QUIET: &str =
+    "durable=0,password_memory_kib=64,password_passes=1,login_delay_after=1000,login_lock_after=1000,sign_in_wait_ms=300";
 /// Made for these tests with `openssl genpkey` and used nowhere else: ring signs with an RSA key, and
 /// makes none.
 const RSA_KEY: &[u8] = include_bytes!("fixtures/sign-in/test-only-rsa-2048.pk8");

@@ -6,6 +6,7 @@ use crate::common;
 use common::*;
 use serde_json::{Value, json};
 use std::ffi::OsStr;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 const NO_ENV: &[(&str, &OsStr)] = &[];
 const PASSWORD: &str = "correct horse";
@@ -15,14 +16,20 @@ fn create_account(cli: &Cli) {
         .ok();
 }
 
-/// A port nothing listens on now. Another process could take it before the
-/// test does; on this machine, in a test, it is not expected to.
+/// A port nothing listens on, never the same one twice. It is below those the system gives out by
+/// itself: such a one, let go here, could go to another test before the server takes it.
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    static ASKED: AtomicU32 = AtomicU32::new(0);
+    loop {
+        // Test processes that run at once have numbers of their own, sixteen apart.
+        let n = std::process::id()
+            .wrapping_mul(16)
+            .wrapping_add(ASKED.fetch_add(1, Ordering::Relaxed));
+        let port = 20_000 + (n % 12_000) as u16;
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
 }
 
 fn config(cli: &Cli) -> String {

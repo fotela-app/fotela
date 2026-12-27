@@ -165,6 +165,7 @@ impl OnNfs {
         Server {
             child,
             addr: url.strip_prefix("http://").unwrap().to_owned(),
+            lock: self.data.join("LOCK"),
         }
     }
     fn newest(&self) -> serde_json::Value {

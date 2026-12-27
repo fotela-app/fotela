@@ -73,6 +73,9 @@ pub struct Tuning {
     pub password_memory_kib: u32,
     /// Argon2id passes for a password hash.
     pub password_passes: u32,
+    /// A new encrypted data directory opens at once, its passphrase unprotected. For tests: a
+    /// release build does not listen.
+    pub keyring_costs_nothing: bool,
     /// From this many failed logins in a row on, the next attempt must wait ...
     pub login_delay_after: u32,
     /// ... at most this long.
@@ -163,6 +166,7 @@ impl Default for Tuning {
             watch_batch_files: 64,
             password_memory_kib: 19_456,
             password_passes: 2,
+            keyring_costs_nothing: false,
             login_delay_after: 5,
             login_delay_max_ms: 30_000,
             login_lock_after: 20,
@@ -301,6 +305,7 @@ mod tests {
     fn a_password_hash_costs_19_mib_and_two_passes_unless_told_otherwise() {
         let t = Tuning::default();
         assert_eq!((t.password_memory_kib, t.password_passes), (19_456, 2));
+        assert!(!t.keyring_costs_nothing);
     }
 
     #[test]

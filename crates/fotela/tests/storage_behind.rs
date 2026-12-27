@@ -142,8 +142,10 @@ fn a_video_in_the_storage_is_jumped_about_in_without_being_fetched_whole() {
         assert_eq!(piece.status, 206);
         assert!(piece.body == bytes[from..=to], "{from}-{to}");
     }
-    let asked = storage.asked();
-    assert!(asked.len() <= 3 * jumps.len(), "{asked:?}");
+    // The server also looks now and then whether the storage is still its own.
+    let mut asked = storage.asked();
+    asked.retain(|line| !line.contains("/owner/") && !line.ends_with("/greeting"));
+    assert!(!asked.is_empty() && asked.len() <= 3 * jumps.len(), "{asked:?}");
     let whole = server.get(&path);
     assert_eq!(whole.status, 200);
     assert!(whole.body == bytes);

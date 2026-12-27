@@ -10,8 +10,19 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 use crate::keys::{LibraryKey, MasterKey, Secret, SystemKey};
 use crate::{Dice, Result, SealError, VERSION, roll, system_dice};
 
-const M_KIB: u32 = 64 * 1024;
-const PASSES: u32 = 3;
+/// What it takes to try one passphrase. The keyring says it, so it is opened as it was made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cost {
+    m_kib: u32,
+    t: u32,
+}
+
+impl Cost {
+    pub const REAL: Self = Self { m_kib: 64 * 1024, t: 3 };
+    /// No protection at all: for tests, which open an encrypted data directory many times over.
+    pub const NONE: Self = Self { m_kib: 8, t: 1 };
+}
+
 /// What a keyring may ask for at most, so that a damaged one does not take the whole memory.
 const MAX_M_KIB: u32 = 1024 * 1024;
 const MAX_PASSES: u32 = 16;
@@ -144,17 +155,22 @@ impl RecoveryCode {
 
 impl Keyring {
     /// A new keyring with new keys, opened by `passphrase` or by `recovery`.
-    pub fn create(passphrase: &Passphrase, recovery: &RecoveryCode) -> Result<(Self, MasterKey)> {
-        Self::rolled(passphrase, recovery, &mut system_dice)
+    pub fn create(passphrase: &Passphrase, recovery: &RecoveryCode, cost: Cost) -> Result<(Self, MasterKey)> {
+        Self::rolled(passphrase, recovery, cost, &mut system_dice)
     }
 
-    pub(crate) fn rolled(passphrase: &Passphrase, recovery: &RecoveryCode, dice: &mut Dice) -> Result<(Self, MasterKey)> {
+    pub(crate) fn rolled(
+        passphrase: &Passphrase,
+        recovery: &RecoveryCode,
+        cost: Cost,
+        dice: &mut Dice,
+    ) -> Result<(Self, MasterKey)> {
         let master = MasterKey::rolled(dice)?;
         let system = SystemKey::rolled(dice)?;
         let ring = Self {
             v: VERSION,
-            passphrase: Locked::seal(&master, &passphrase.0, "/passphrase", dice)?,
-            recovery: Locked::seal(&master, &recovery.typed(), "/recovery", dice)?,
+            passphrase: Locked::seal(&master, &passphrase.0, "/passphrase", cost, dice)?,
+            recovery: Locked::seal(&master, &recovery.typed(), "/recovery", cost, dice)?,
             system: Sealed::seal(&master.0, &system.0, "/system", dice)?,
             libraries: Vec::new(),
         };
@@ -191,7 +207,7 @@ impl Keyring {
     pub fn set_passphrase(&mut self, master: &MasterKey, new: &Passphrase) -> Result<()> {
         // The key has to be this keyring's, or the new passphrase would open nothing.
         self.system_key(master)?;
-        self.passphrase = Locked::seal(master, &new.0, "/passphrase", &mut system_dice)?;
+        self.passphrase = Locked::seal(master, &new.0, "/passphrase", Cost::REAL, &mut system_dice)?;
         Ok(())
     }
 
@@ -236,14 +252,14 @@ fn library_role(id: &LibraryId) -> String {
 }
 
 impl Locked {
-    fn seal(master: &MasterKey, typed: &Typed, role: &str, dice: &mut Dice) -> Result<Self> {
+    fn seal(master: &MasterKey, typed: &Typed, role: &str, cost: Cost, dice: &mut Dice) -> Result<Self> {
         let salt = Hex(roll(dice)?);
-        let under = stretch(typed, &salt, M_KIB, PASSES, 1)?;
+        let under = stretch(typed, &salt, cost.m_kib, cost.t, 1)?;
         let Sealed { nonce, sealed } = Sealed::seal(&under, &master.0, role, dice)?;
         Ok(Self {
             kdf: Kdf::Argon2id,
-            m_kib: M_KIB,
-            t: PASSES,
+            m_kib: cost.m_kib,
+            t: cost.t,
             p: 1,
             salt,
             nonce,
@@ -350,7 +366,7 @@ mod tests {
 
     fn ring() -> (Keyring, MasterKey, RecoveryCode) {
         let code = RecoveryCode::random().unwrap();
-        let (mut ring, master) = Keyring::create(&own(OWN), &code).unwrap();
+        let (mut ring, master) = Keyring::create(&own(OWN), &code, Cost::NONE).unwrap();
         ring.add_library(&master, &library_id()).unwrap();
         (ring, master, code)
     }
@@ -463,7 +479,8 @@ mod tests {
         let other = text.replace("\"v\": 0", "\"v\": 1");
         assert_eq!(Keyring::parse(other.as_bytes()), Err(SealError::Version(1)));
         assert_eq!(Keyring::parse(b"{\"v\": 0}"), Err(SealError::Keyring));
-        let huge = text.replace("65536", "4000000000");
+        let huge = text.replace("\"m_kib\": 8,", "\"m_kib\": 4000000000,");
+        assert_ne!(huge, text);
         let huge = Keyring::parse(huge.as_bytes()).unwrap();
         assert_eq!(huge.unlock(&Typed::new(OWN)).err(), Some(SealError::Keyring));
     }

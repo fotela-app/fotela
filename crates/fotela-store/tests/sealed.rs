@@ -6,7 +6,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use fotela_protocol::{ContentHash, LibraryDoc, LibraryId, Locator, Slug, Timestamp};
-use fotela_seal::{RecoveryCode, Typed};
+use fotela_seal::{Cost, RecoveryCode, Typed};
 use fotela_store::{
     BlobStore, DerivedStore, DocScope, Durability, Fence, Keys, MetaStore, NameHint, SealedStore, SearchFolder, SessionsFile,
     Staged, StoreError, Stores, UploadId, UploadState, VectorSpace, VectorStore,
@@ -35,7 +35,7 @@ impl Disk {
     pub fn new() -> (Self, Stores) {
         let dir = tempfile::tempdir().unwrap();
         let passphrase = Typed::new(PASSPHRASE).new_passphrase().unwrap();
-        let keys = Keys::create(dir.path(), &passphrase, &RecoveryCode::random().unwrap()).unwrap();
+        let keys = Keys::create(dir.path(), &passphrase, &RecoveryCode::random().unwrap(), Cost::NONE).unwrap();
         let lib = LibraryId::from_u128(42 << 64 | 7);
         let disk = Self { dir, keys, lib };
         let mut stores = disk.open();
@@ -151,7 +151,7 @@ fn everything_is_read_again_after_a_restart_with_the_passphrase_and_nothing_with
     let (stranger, _) = Disk::new();
     assert_ne!(stranger.keys.database_key(), database);
     let passphrase = Typed::new(PASSPHRASE).new_passphrase().unwrap();
-    assert!(Keys::create(disk.root(), &passphrase, &RecoveryCode::random().unwrap()).is_err());
+    assert!(Keys::create(disk.root(), &passphrase, &RecoveryCode::random().unwrap(), Cost::NONE).is_err());
     assert!(disk.open_with(stranger.keys.clone(), Fence::new()).is_err());
 }
 
@@ -556,8 +556,9 @@ const WORD: &[u8] = b"Marmalade";
 const TEXT: &[u8] = b"{\"title\":\"Marmalade\"}";
 const VECTOR: [f32; 64] = [0.125; 64];
 
+/// More than one sealed piece of a megabyte.
 fn marked_photo() -> Vec<u8> {
-    WORD.iter().copied().cycle().take(3 << 20).collect()
+    WORD.iter().copied().cycle().take((1 << 20) + 5000).collect()
 }
 
 /// Every way the store writes, each with words that can be looked for: the design's table of what

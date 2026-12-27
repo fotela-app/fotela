@@ -147,8 +147,8 @@ fn world(link: bool, guests: usize) -> (World, String) {
     let mut ids: Vec<String> = cli.assets().into_iter().map(|(id, _)| id).collect();
     ids.sort();
     ids.truncate(3);
+    let mut server = Server::start(&cli);
     let link_id = {
-        let server = Server::start(&cli);
         let anna = server.setup("anna", "Anna", "anna-password-1");
         let make = |name: &str, grant: Option<&str>| {
             let password = format!("{name}-password-1");
@@ -190,14 +190,17 @@ fn world(link: bool, guests: usize) -> (World, String) {
             String::new()
         }
     };
-    for id in ids.iter().take(guests) {
-        let args = json!({
-            "asset_id": id, "album_id": ALBUM, "link_id": link_id, "guest_id": GUEST, "name": "Rose", "waiting": true
-        });
-        cli.run(&["debug", "op", "--library", "family", "asset.guest", &args.to_string()])
-            .ok();
+    if guests > 0 {
+        drop(server);
+        for id in ids.iter().take(guests) {
+            let args = json!({
+                "asset_id": id, "album_id": ALBUM, "link_id": link_id, "guest_id": GUEST, "name": "Rose", "waiting": true
+            });
+            cli.run(&["debug", "op", "--library", "family", "asset.guest", &args.to_string()])
+                .ok();
+        }
+        server = Server::start(&cli);
     }
-    let server = Server::start(&cli);
     let (anna, cleo, ben, eve) = (
         server.login("anna", "anna-password-1"),
         server.login("cleo", "cleo-password-1"),
@@ -310,12 +313,13 @@ fn a_collect_link_switches_off_and_on_and_changes_its_end_and_keeps_the_rest() {
     let link = on.json()["link"].clone();
     assert_eq!((link["on"].as_bool(), link["guests_see"].as_bool()), (Some(true), Some(true)));
     assert!(link.get("ends").is_none(), "{link}");
-    let sooner = w.writer("POST", &path, json!({ "ends": later(3600) }));
-    assert_eq!(sooner.json()["link"]["ends"], later(3600).as_str());
+    let end = later(3600);
+    let sooner = w.writer("POST", &path, json!({ "ends": end }));
+    assert_eq!(sooner.json()["link"]["ends"], end.as_str());
     let read = w
         .writer("GET", &format!("/api/v1/albums/{ALBUM}/collect"), Value::Null)
         .json();
-    assert_eq!(read["link"]["ends"], later(3600).as_str());
+    assert_eq!(read["link"]["ends"], end.as_str());
     assert!(read["token"].is_string(), "the same link, the same token");
     assert_eq!(w.writer("POST", &path, json!({ "on": "yes" })).status, 400);
     assert_eq!(w.ask("POST", &path, "{}", &w.ben).status, 403);

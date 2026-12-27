@@ -305,6 +305,7 @@ fn is_told_to_wait(reply: &Reply, what: &str) {
         .parse()
         .unwrap();
     assert!(seconds >= 1, "{what}: retry-after {seconds}");
+    assert!(reply.header("set-cookie").is_none(), "{what}");
 }
 
 fn without_date(reply: &Reply) -> Vec<(String, String)> {
@@ -796,6 +797,7 @@ fn a_disabled_account_cannot_log_in_and_gets_the_answer_of_a_wrong_password() {
         &with(&people.anna.cookie),
     );
     assert_eq!(disabled.status, 200, "{}", text(&disabled));
+    assert_eq!(disabled.json()["account"]["disabled"], true);
     let right = attempt(&server, "ben", BEN);
     let wrong = attempt(&server, "ben", "not his password");
     let unknown = attempt(&server, "nobody", "not his password");
@@ -831,7 +833,8 @@ fn a_session_ends_on_logout_on_disable_and_on_reset_but_not_on_restart() {
             who.login
         );
     }
-    // Logout.
+    // Logout, of one of two sessions.
+    let bens_other = server.login("ben", BEN);
     let out = ask(&server, "DELETE", "/api/v1/session", "{}", &people.ben.cookie);
     assert_eq!(out.status, 204, "{}", text(&out));
     // Disabled.
@@ -851,23 +854,25 @@ fn a_session_ends_on_logout_on_disable_and_on_reset_but_not_on_restart() {
     for (how, who) in [("logout", &people.ben), ("disable", &people.cleo), ("reset", &people.dan)] {
         assert_eq!(ask(&server, "GET", "/api/v1/libraries", "", &who.cookie).status, 401, "{how}");
     }
+    let still = ask(&server, "GET", "/api/v1/libraries", "", &bens_other).status;
+    assert_eq!(still, 200, "the other session of the one who logged out");
     // Restart: the tokens, under the new server's cookie name. A restart ends no session, and
     // brings back none that had ended.
     assert_eq!(ask(&server, "GET", "/api/v1/libraries", "", &people.eve.cookie).status, 200);
-    let tokens: Vec<(&str, String)> = [
-        ("logout", &people.ben),
-        ("disable", &people.cleo),
-        ("reset", &people.dan),
-        ("restart", &people.eve),
+    let tokens: Vec<(&str, u16, String)> = [
+        ("logout", 401, &people.ben.cookie),
+        ("the other session of the one who logged out", 200, &bens_other),
+        ("disable", 401, &people.cleo.cookie),
+        ("reset", 401, &people.dan.cookie),
+        ("restart", 200, &people.eve.cookie),
     ]
     .into_iter()
-    .map(|(how, who)| (how, token_of(&who.cookie).to_owned()))
+    .map(|(how, expected, cookie)| (how, expected, token_of(cookie).to_owned()))
     .collect();
     drop(server);
     let server = Server::start(&cli);
-    for (how, token) in tokens {
+    for (how, expected, token) in tokens {
         let cookie = format!("fotela_session_{}={token}", port(&server));
-        let expected = if how == "restart" { 200 } else { 401 };
         assert_eq!(
             ask(&server, "GET", "/api/v1/libraries", "", &cookie).status,
             expected,
@@ -1073,7 +1078,7 @@ fn guessed() -> (Cli, Server) {
 }
 
 #[test]
-fn after_the_lock_out_number_of_wrong_passwords_the_right_one_is_refused_until_the_period_ends() {
+fn after_the_lock_out_number_of_wrong_passwords_the_right_one_is_refused_until_the_period_ends_and_nobody_else_is() {
     let (_cli, server) = guessed();
     for n in 1..=6 {
         // Longer than any delay under this tuning, so that every attempt is checked and counts.
@@ -1081,21 +1086,11 @@ fn after_the_lock_out_number_of_wrong_passwords_the_right_one_is_refused_until_t
         is_wrong_login(&attempt(&server, "ben", "wrong password"), &format!("failure {n}"));
     }
     is_told_to_wait(&attempt(&server, "ben", BEN), "the right password, locked");
+    let other = attempt(&server, "anna", ANNA);
+    assert_eq!(other.status, 200, "anna, while ben is locked: {}", text(&other));
     std::thread::sleep(Duration::from_millis(2200));
     let reply = attempt(&server, "ben", BEN);
     assert_eq!(reply.status, 200, "{}", text(&reply));
-}
-
-#[test]
-fn guessing_one_persons_password_does_not_lock_another_person_out() {
-    let (_cli, server) = guessed();
-    for n in 1..=6 {
-        std::thread::sleep(Duration::from_millis(250));
-        is_wrong_login(&attempt(&server, "ben", "wrong password"), &format!("failure {n}"));
-    }
-    is_told_to_wait(&attempt(&server, "ben", BEN), "ben, locked");
-    let reply = attempt(&server, "anna", ANNA);
-    assert_eq!(reply.status, 200, "anna: {}", text(&reply));
 }
 
 // ---- An administrator's password is asked again before giving power away ----------------------
@@ -1387,23 +1382,6 @@ fn without_any_account_everything_answers_and_operations_name_the_web() {
     assert_eq!(listed["accounts"].as_array().unwrap().len(), 1, "{listed}");
 }
 
-#[test]
-fn the_last_administrator_cannot_be_disabled_or_made_a_member() {
-    let cli = family_and_trips();
-    let server = Server::start(&cli);
-    let people = people(&server);
-    let before = accounts_file(&cli);
-    for body in [json!({ "disabled": true }), json!({ "role": "member" })] {
-        let reply = server.post(
-            &format!("/api/v1/accounts/{}", people.anna.id),
-            &body.to_string(),
-            &with(&people.anna.cookie),
-        );
-        assert_eq!(reply.status, 409, "{body}: {}", text(&reply));
-        assert_eq!(accounts_file(&cli), before, "{body}");
-    }
-}
-
 // ---- Ends, removal and one's own name -------------------------------------------------------
 
 /// Seconds since 1970 by the system clock, as the server reads it.
@@ -1445,7 +1423,7 @@ fn device_attempt(server: &Server, login: &str, password: &str) -> Reply {
 }
 
 #[test]
-fn once_an_accounts_end_passes_its_session_and_device_are_refused_and_it_cannot_log_in_with_nothing_written() {
+fn an_end_that_passes_refuses_the_session_device_and_login_and_moving_it_lets_the_account_log_in_but_not_what_was_open() {
     let cli = family_and_trips();
     let server = Server::start(&cli);
     let people = people(&server);
@@ -1477,6 +1455,50 @@ fn once_an_accounts_end_passes_its_session_and_device_are_refused_and_it_cannot_
     is_wrong_login(&attempt(&server, "ben", BEN), "the right password of an ended account");
     is_wrong_login(&device_attempt(&server, "ben", BEN), "a device login of an ended account");
     assert_eq!(accounts_file(&cli), before, "the end passing wrote something");
+
+    // The end passed on its own, so nothing ended the session when it was set. It is moved a day
+    // ahead: what was open before the end stays shut.
+    let moved = change_account(
+        &server,
+        &people.ben.id,
+        json!({ "ends": from_now(86_400) }),
+        &people.anna.cookie,
+    );
+    assert_eq!(moved.status, 200, "{}", text(&moved));
+    assert_eq!(
+        ask(&server, "GET", "/api/v1/libraries", "", &people.ben.cookie).status,
+        401,
+        "the session from before the end"
+    );
+    assert_eq!(
+        by_token(&server, "GET", "/api/v1/libraries", "", &token).status,
+        401,
+        "the device from before the end"
+    );
+    let cookie = server.login("ben", BEN);
+    assert_eq!(slugs(&server, &cookie), ["family"]);
+
+    // Taking the end away does the same.
+    let end = unix_now() + 3;
+    let set = change_account(
+        &server,
+        &people.ben.id,
+        json!({ "ends": fotela_protocol::Timestamp::from_unix_seconds(end).to_string() }),
+        &people.anna.cookie,
+    );
+    assert_eq!(set.status, 200, "{}", text(&set));
+    while unix_now() <= end {
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let none = change_account(&server, &people.ben.id, json!({ "ends": null }), &people.anna.cookie);
+    assert_eq!(none.status, 200, "{}", text(&none));
+    assert_eq!(
+        ask(&server, "GET", "/api/v1/libraries", "", &cookie).status,
+        401,
+        "the session from before the end that was taken away"
+    );
+    let fresh = server.login("ben", BEN);
+    assert_eq!(slugs(&server, &fresh), ["family"]);
     // Nobody else is touched.
     assert_eq!(ask(&server, "GET", "/api/v1/libraries", "", &people.cleo.cookie).status, 200);
 }
@@ -1522,70 +1544,6 @@ fn an_end_already_past_ends_the_sessions_at_once_and_moving_it_into_the_future_l
         assert_eq!(reply.status, 400, "{wrong}: {}", text(&reply));
     }
     assert_eq!(accounts_file(&cli), before);
-}
-
-#[test]
-fn moving_an_end_that_has_passed_lets_the_account_log_in_again_but_not_its_old_session_or_device() {
-    let cli = family_and_trips();
-    let server = Server::start(&cli);
-    let people = people(&server);
-    let (token, _) = server.device_login("ben", BEN, "phone");
-    let end = unix_now() + 3;
-    let ends = fotela_protocol::Timestamp::from_unix_seconds(end).to_string();
-    let set = change_account(&server, &people.ben.id, json!({ "ends": ends }), &people.anna.cookie);
-    assert_eq!(set.status, 200, "{}", text(&set));
-    assert_eq!(ask(&server, "GET", "/api/v1/libraries", "", &people.ben.cookie).status, 200);
-
-    // The end passes on its own, so nothing ended the session when it was set.
-    while unix_now() <= end {
-        std::thread::sleep(Duration::from_millis(250));
-    }
-    assert_eq!(ask(&server, "GET", "/api/v1/libraries", "", &people.ben.cookie).status, 401);
-
-    // The end is moved a day ahead: what was open before the end stays shut.
-    let moved = change_account(
-        &server,
-        &people.ben.id,
-        json!({ "ends": from_now(86_400) }),
-        &people.anna.cookie,
-    );
-    assert_eq!(moved.status, 200, "{}", text(&moved));
-    assert_eq!(
-        ask(&server, "GET", "/api/v1/libraries", "", &people.ben.cookie).status,
-        401,
-        "the session from before the end"
-    );
-    assert_eq!(
-        by_token(&server, "GET", "/api/v1/libraries", "", &token).status,
-        401,
-        "the device from before the end"
-    );
-    let cookie = server.login("ben", BEN);
-    assert_eq!(slugs(&server, &cookie), ["family"]);
-
-    // Taking the end away does the same.
-    let ends = unix_now() + 3;
-    let set = change_account(
-        &server,
-        &people.ben.id,
-        json!({ "ends": fotela_protocol::Timestamp::from_unix_seconds(ends).to_string() }),
-        &people.anna.cookie,
-    );
-    assert_eq!(set.status, 200, "{}", text(&set));
-    while unix_now() <= ends {
-        std::thread::sleep(Duration::from_millis(250));
-    }
-    let none = change_account(&server, &people.ben.id, json!({ "ends": null }), &people.anna.cookie);
-    assert_eq!(none.status, 200, "{}", text(&none));
-    assert_eq!(
-        ask(&server, "GET", "/api/v1/libraries", "", &cookie).status,
-        401,
-        "the session from before the end that was taken away"
-    );
-    let fresh = server.login("ben", BEN);
-    assert_eq!(slugs(&server, &fresh), ["family"]);
-    // Nobody else is touched.
-    assert_eq!(ask(&server, "GET", "/api/v1/libraries", "", &people.cleo.cookie).status, 200);
 }
 
 #[test]
@@ -1783,20 +1741,6 @@ fn a_member_changes_their_own_name_and_the_session_reads_it_back_but_not_their_r
         assert_eq!(reply.status, 403, "{own}: {}", text(&reply));
     }
     assert_eq!(accounts_file(&cli), before);
-}
-
-#[test]
-fn a_member_asking_for_the_accounts_is_refused_by_cookie_and_by_token() {
-    let cli = family_and_trips();
-    let server = Server::start(&cli);
-    let people = people(&server);
-    let (token, _) = server.device_login("ben", BEN, "phone");
-    let by_cookie = ask(&server, "GET", "/api/v1/accounts", "", &people.ben.cookie);
-    assert_eq!(by_cookie.status, 403, "{}", text(&by_cookie));
-    let by_device = by_token(&server, "GET", "/api/v1/accounts", "", &token);
-    assert_eq!(by_device.status, 403, "{}", text(&by_device));
-    assert!(!text(&by_device).contains("anna"), "{}", text(&by_device));
-    assert_eq!(ask(&server, "GET", "/api/watch", "", &people.ben.cookie).status, 403);
 }
 
 #[test]

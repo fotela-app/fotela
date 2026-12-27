@@ -1,7 +1,7 @@
 ---
 title: Testing
 status: current
-last_reviewed: 2026-12-25
+last_reviewed: 2026-12-27
 applies_to: [crates/*/tests/integration.rs, crates/fotela-core/tests/, crates/fotela/tests/, crates/fotela-store/tests/, crates/fotela-media/tests/, crates/fotela-protocol/src/, web/walk/]
 ---
 
@@ -67,11 +67,12 @@ HEIC, DNG, video, faces, backup, NFS and the page depend on something that is no
 | `FOTELA_TEST_SEARCH=works` | the tests of the real search helper and pack when `fotela-search` or the pack is missing or fails its check (`FOTELA_SEARCH_DIR`, absolute, names the folder holding `fotela-search`; `FOTELA_SEARCH_MODELS` the models folder with `eg2q8`, `eg2` or both installed; each one there is tested) |
 | `FOTELA_TEST_WORKER=works` | the comparison with the real photo worker (`crates/fotela/tests/workers.rs`) when `fotela-worker` is not beside `fotela` (`FOTELA_WORKER_DIR`, absolute, names another folder) |
 | `FOTELA_TEST_DOWNLOAD=works` | the one download test that goes out to the network, through the system's certificates (`crates/fotela-search/src/download.rs`); without it it says NOT TESTED |
-| `FOTELA_TEST_ENCRYPTED=1` | nothing by itself: the test data directories are encrypted ones. Run it with nextest's profile `encrypted`, which leaves out the tests that read plain files |
+| `FOTELA_DEBUG_TUNING` | nothing: it is how a test makes a cost or a wait small (`crates/fotela/src/main.rs` lists the names). A password hash and a new keyring cost next to nothing in the tests' `Cli` and `Sandbox`; a release build ignores the keyring's (`keyring_costs_nothing`) |
+| `FOTELA_TEST_ENCRYPTED=1` | nothing by itself: the test data directories are encrypted ones. Run it with nextest's profile `encrypted`, which names the files and tests that such a directory can make a difference to (`.config/nextest.toml` says how to choose) |
 | `FOTELA_TEST_WEB=works` | `crates/fotela/tests/page.rs` when the stand-in page is embedded instead of the built one |
 | `FOTELA_TEST_NFS=works` (with `FOTELA_TEST_NFS_DIR`, optionally `FOTELA_TEST_NFS_DIR_B`) | the NFS tests in `crates/fotela/tests/nfs.rs`; without it they print `NOT TESTED`. `scripts/test-nfs.sh` sets this up on Linux as root |
 
-Test binaries run from their crate's folder, so a path in these variables must be absolute. CI sets `FOTELA_TEST_RAW` and `FOTELA_TEST_WORKER`, and `FOTELA_TEST_BACKUP` with restic fetched by `scripts/fetch-restic.sh`; it has no HEIC decoder, so the HEIC tests there prove nothing. The release workflow runs the workspace tests again with the shipped helpers (`FOTELA_TEST_*=works`). Neither fetches the face models or the search model yet, so the face and search tests there print NOT TESTED (see [faces](../architecture/faces.md) and [search](../architecture/search.md)).
+Test binaries run from their crate's folder, so a path in these variables must be absolute. CI sets `FOTELA_TEST_RAW` and `FOTELA_TEST_WORKER`, and `FOTELA_TEST_BACKUP` with restic fetched by `scripts/fetch-restic.sh`; it has no HEIC decoder, so the HEIC tests there prove nothing. On Linux that restic goes through `scripts/restic-for-tests.sh <folder of the real one> <output-dir>`, whose new repositories open at once; locally it makes the backup tests about three times as fast, and they pass without it. The release workflow runs the workspace tests again with the shipped helpers (`FOTELA_TEST_*=works`). Neither fetches the face models or the search model yet, so the face and search tests there print NOT TESTED (see [faces](../architecture/faces.md) and [search](../architecture/search.md)).
 
 ### The server, the routes and the page
 

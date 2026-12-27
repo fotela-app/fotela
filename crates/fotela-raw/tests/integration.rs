@@ -3,4 +3,3 @@
 //! `autotests = false` in Cargo.toml; the files that stay programs of their own are named there.
 
 mod develop;
-mod known_dng;

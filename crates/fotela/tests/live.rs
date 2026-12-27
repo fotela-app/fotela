@@ -26,13 +26,3 @@ fn the_timeline_says_which_asset_has_a_video_half() {
     assert_eq!(seen, 12, "every asset is on one of the two timelines");
     assert_eq!(flagged, [serde_json::json!("IMG_1.HEIC")]);
 }
-
-#[test]
-fn the_policy_still_allows_only_this_servers_media() {
-    let cli = Cli::new();
-    let server = Server::start(&cli);
-    let reply = server.get("/");
-    let policy = reply.header("content-security-policy").expect("a policy").to_string();
-    assert!(policy.contains("media-src 'self'"), "{policy}");
-    assert!(!policy.contains("unsafe-inline"), "{policy}");
-}

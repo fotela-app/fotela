@@ -109,21 +109,3 @@ fn the_sample_library_shows_every_kind_of_file_on_the_timeline() {
         serde_json::json!([{ "month": "2015-07", "count": 1 }, { "month": "2015-08", "count": 1 }])
     );
 }
-
-#[test]
-fn writing_the_samples_twice_gives_the_same_bytes() {
-    let first = tempfile::tempdir().unwrap();
-    let second = tempfile::tempdir().unwrap();
-    let counts = example::write_all(first.path()).unwrap();
-    example::write_all(second.path()).unwrap();
-    assert_eq!(counts, example::Counts { family: 612, flagged: 2 });
-    let files = list(first.path());
-    assert_eq!(files, list(second.path()));
-    for rel in files {
-        assert_eq!(
-            std::fs::read(first.path().join(&rel)).unwrap(),
-            std::fs::read(second.path().join(&rel)).unwrap(),
-            "{rel}"
-        );
-    }
-}

@@ -50,7 +50,6 @@ fn family() -> Cli {
 
 struct People {
     anna: String,
-    anna_id: String,
     ben: String,
     ben_id: String,
 }
@@ -58,8 +57,6 @@ struct People {
 /// Administrator `anna`, and `ben` with a grant on `family` only, both logged in.
 fn people(server: &Server) -> People {
     let anna = server.setup("anna", "Anna", ANNA);
-    let listed = server.request("/api/v1/accounts", &with(&anna)).json();
-    let anna_id = listed["accounts"][0]["account_id"].as_str().unwrap().to_owned();
     let body = json!({ "login": "ben", "name": "ben", "role": "member", "password": BEN });
     let created = server.post("/api/v1/accounts", &body.to_string(), &with(&anna));
     assert_eq!(created.status, 201, "{}", text(&created));
@@ -71,12 +68,7 @@ fn people(server: &Server) -> People {
     );
     assert_eq!(granted.status, 200, "{}", text(&granted));
     let ben = server.login("ben", BEN);
-    People {
-        anna,
-        anna_id,
-        ben,
-        ben_id,
-    }
+    People { anna, ben, ben_id }
 }
 
 fn op(id: &str, asset: &str) -> String {
@@ -103,10 +95,13 @@ fn same(reply: &Reply) -> (u16, Value) {
 }
 
 #[test]
-fn what_is_supported_is_said_without_logging_in() {
+fn what_is_supported_is_said_to_anyone_and_a_request_that_cannot_be_answered_gets_an_error_with_its_code() {
     let cli = family();
     let server = Server::start(&cli);
-    let _ = people(&server);
+    let people = people(&server);
+    let (anna, ben) = (with(&people.anna), with(&people.ben));
+
+    // What is supported, without logging in, and with no name of anything here.
     assert_eq!(server.get("/api/v1/libraries").status, 401);
     let reply = server.get("/api/v1");
     assert_eq!(reply.status, 200, "{}", text(&reply));
@@ -119,42 +114,115 @@ fn what_is_supported_is_said_without_logging_in() {
         })
     );
     assert_eq!(reply.header("cache-control"), Some("no-store"));
+    assert_eq!(reply.header("fotela-code"), None);
     let said = text(&reply);
     for name in ["family", "trips", "anna", "ben", env!("CARGO_PKG_VERSION")] {
         assert!(!said.contains(name), "{name} in {said}");
     }
-}
 
-#[test]
-fn every_error_answer_carries_its_code_in_a_fotela_code_header() {
-    let cli = family();
-    let server = Server::start(&cli);
-    let p = people(&server);
+    // Every error carries its code, in the body and in the `Fotela-Code` header.
     let bad = [("Authorization", "Bearer not-a-token")];
-    let anna = with(&p.anna);
-    let cases = [
-        (server.request("/api/v1/libraries", &bad), 401, "log_in"),
-        (server.request("/api/v1", &bad), 401, "log_in"),
-        (server.get("/api/v1/no-such-route"), 404, "not_found"),
+    let timeline = "/api/v1/libraries/family/timeline?limit=abc";
+    for (what, reply, status, code) in [
+        ("a bad token", server.request("/api/v1/libraries", &bad), 401, "log_in"),
+        ("a bad token on an open route", server.request("/api/v1", &bad), 401, "log_in"),
+        ("an unknown path", server.get("/api/v1/no-such-route"), 404, "not_found"),
+        ("a malformed query", server.request(timeline, &anna), 400, "bad_request"),
         (
-            server.request("/api/v1/libraries/family/timeline?limit=abc", &anna),
+            "a malformed address",
+            server.request("/t/some-asset/abc", &anna),
             400,
             "bad_request",
         ),
-        (server.change("DELETE", "/api/v1", "", &[]), 405, "method_not_allowed"),
-    ];
-    for (reply, status, code) in cases {
-        assert_eq!(reply.status, status, "{}", text(&reply));
-        assert_eq!(reply.json()["code"], code, "{}", text(&reply));
-        assert_eq!(reply.header("fotela-code"), Some(code), "{}", text(&reply));
+        (
+            "a wrong method",
+            server.change("DELETE", "/api/v1", "", &[]),
+            405,
+            "method_not_allowed",
+        ),
+        (
+            "another wrong method",
+            server.change("PUT", "/api/v1", "{}", &[]),
+            405,
+            "method_not_allowed",
+        ),
+    ] {
+        assert_eq!(reply.status, status, "{what}: {}", text(&reply));
+        assert_eq!(reply.header("content-type"), Some("application/json"), "{what}");
+        assert_eq!(reply.json()["code"], code, "{what}: {}", text(&reply));
+        assert!(reply.json()["error"].is_string(), "{what}: {}", text(&reply));
+        assert_eq!(reply.header("fotela-code"), Some(code), "{what}");
     }
     // An answer to HEAD has no body, but keeps the header.
     let head = server.head("/api/v1/libraries", &bad);
-    assert_eq!(head.status, 401);
-    assert_eq!(head.header("fotela-code"), Some("log_in"));
-    let fine = server.get("/api/v1");
-    assert_eq!(fine.status, 200, "{}", text(&fine));
-    assert_eq!(fine.header("fotela-code"), None);
+    assert_eq!(head.status, 401, "HEAD with a bad token");
+    assert_eq!(head.header("fotela-code"), Some("log_in"), "HEAD with a bad token");
+
+    // An asset id that is well formed, and not in any library, is 404. One that is there answers.
+    for who in [&anna, &ben] {
+        let reply = server.request("/api/v1/assets/01JDXN00000000000000000999", who);
+        assert_eq!(reply.status, 404, "an unknown asset: {}", text(&reply));
+        assert_eq!(reply.header("cache-control"), Some("no-store"), "an unknown asset");
+    }
+    let id = first_item(&server, "family", &people.anna)["id"].as_str().unwrap().to_owned();
+    let there = server.request(&format!("/api/v1/assets/{id}"), &anna);
+    assert_eq!(there.status, 200, "an asset that is there");
+
+    // Text that is not a position is 400. A real position is not refused.
+    for after in [
+        "",
+        "x",
+        "a.b",
+        "a.1",
+        "a.1.b.c",
+        "a.-1.b",
+        "a.1.b%20c",
+        "%00",
+        "a.99999999999999999999999.b",
+    ] {
+        let reply = changes_at(&server, "family", &format!("?after={after}"), &people.ben);
+        assert_eq!(reply.status, 400, "the position {after:?}: {}", text(&reply));
+        assert_eq!(reply.header("cache-control"), Some("no-store"), "the position {after:?}");
+        assert!(reply.json()["error"].is_string(), "the position {after:?}");
+    }
+    let page = changes_at(&server, "family", "", &people.ben).json();
+    let real = format!("?after={}", page["next"].as_str().unwrap());
+    let ok = changes_at(&server, "family", &real, &people.ben);
+    assert_eq!(ok.status, 200, "a real position");
+
+    // What is not a month, or not a place in one, is 400. A month with nothing in it is empty.
+    for bad in [
+        "2024-13",
+        "last",
+        "2024-1",
+        "2024-00",
+        "20240-1",
+        "2020-01?after=2019-06-01T08:00:00.abc",
+        "2020-01?after=junk",
+    ] {
+        let reply = server.request(&format!("/api/v1/libraries/family/months/{bad}"), &ben);
+        assert_eq!(reply.status, 400, "the month {bad}: {}", text(&reply));
+    }
+    let empty = server.request("/api/v1/libraries/family/months/1999-01", &ben);
+    assert_eq!(empty.status, 200, "an empty month: {}", text(&empty));
+    assert_eq!(empty.json(), json!({ "items": [], "more": false }), "an empty month");
+    assert_eq!(empty.header("cache-control"), Some("no-store"), "an empty month");
+
+    // A collection needs exactly one filter.
+    for route in ["assets", "assets/ids"] {
+        let ask = |query: &str| server.request(&format!("/api/v1/libraries/family/{route}{query}"), &ben);
+        for query in ["", "?album=A1&tag=x", "?favorite=1&undated=1", "?favorite=2", "?undated=yes"] {
+            let reply = ask(query);
+            assert_eq!(reply.status, 400, "{route}{query}: {}", text(&reply));
+        }
+        let no_album = ask("?album=nosuch");
+        assert_eq!(no_album.status, 404, "{route}, an unknown album: {}", text(&no_album));
+        let no_tag = ask("?tag=nobody%20has%20this");
+        assert_eq!(no_tag.status, 200, "{route}, an unknown tag: {}", text(&no_tag));
+        let answer = no_tag.json();
+        let empty = answer.get("items").or(answer.get("ids")).unwrap();
+        assert_eq!(empty, &json!([]), "{route}, an unknown tag");
+    }
 }
 
 /// The addresses the page used before it had `/api/v1`, removed on 2026-11-30: not even a session is asked for.
@@ -293,63 +361,6 @@ fn a_library_says_what_the_one_who_asks_may_do_there() {
 }
 
 #[test]
-fn an_operation_at_the_version_1_address_is_recorded() {
-    let cli = family();
-    let server = Server::start(&cli);
-    let people = people(&server);
-    let items = server.request("/api/v1/libraries/family/timeline", &with(&people.ben)).json();
-    let asset = items["items"][0]["id"].as_str().unwrap().to_owned();
-    let id = "01JDXN00000000000000000777";
-    let reply = server.post("/api/v1/libraries/family/ops", &op(id, &asset), &with(&people.ben));
-    assert_eq!(reply.status, 200, "{}", text(&reply));
-    let recorded = journal(&cli);
-    let line = recorded
-        .lines()
-        .find(|l| l.contains(id))
-        .expect("the operation is in the journal");
-    assert!(line.contains(&format!("\"actor\":\"user:{}\"", people.ben_id)), "{line}");
-    assert!(!line.contains(&people.anna_id));
-}
-
-#[test]
-fn a_device_logs_in_at_the_version_1_address_and_its_token_works() {
-    let cli = family();
-    let server = Server::start(&cli);
-    let people = people(&server);
-    let body = json!({ "login": "ben", "password": BEN, "name": "phone" }).to_string();
-    let reply = server.bare("POST", "/api/v1/devices", &[], Some(&body));
-    assert_eq!(reply.status, 201, "{}", text(&reply));
-    let token = reply.json()["token"].as_str().unwrap().to_owned();
-    assert!(token.starts_with("fd1_"));
-    let bearer = format!("Bearer {token}");
-    let h = [("Authorization", bearer.as_str())];
-    let libraries = server.bare("GET", "/api/v1/libraries", &h, None);
-    assert_eq!(libraries.status, 200, "{}", text(&libraries));
-    assert_eq!(libraries.json()["libraries"].as_array().unwrap().len(), 1);
-    let timeline = server.bare("GET", "/api/v1/libraries/family/timeline", &h, None);
-    assert_eq!(timeline.status, 200);
-    let items = timeline.json();
-    let asset = items["items"][0]["id"].as_str().unwrap();
-    let id = "01JDXN00000000000000000778";
-    let done = server.bare("POST", "/api/v1/libraries/family/ops", &h, Some(&op(id, asset)));
-    assert_eq!(done.status, 200, "{}", text(&done));
-    let _ = people;
-}
-
-#[test]
-fn the_version_1_device_login_takes_only_json() {
-    let cli = family();
-    let server = Server::start(&cli);
-    let _ = people(&server);
-    let body = json!({ "login": "ben", "password": BEN, "name": "phone" }).to_string();
-    for content_type in ["application/octet-stream", "text/plain"] {
-        let reply = server.bare("POST", "/api/v1/devices", &[("Content-Type", content_type)], Some(&body));
-        assert_eq!(reply.status, 415, "{content_type}: {}", text(&reply));
-        assert!(!text(&reply).contains("fd1_"));
-    }
-}
-
-#[test]
 fn a_foreign_page_cannot_use_the_version_1_addresses() {
     let cli = family();
     let server = Server::start(&cli);
@@ -460,25 +471,6 @@ fn an_asset_is_answered_in_full() {
     assert_eq!(done.status, 200, "{}", text(&done));
     let after = server.request(&format!("/api/v1/assets/{id}"), &with(&people.ben)).json();
     assert_eq!(after["favorite"], true);
-}
-
-#[test]
-fn an_asset_that_is_not_there_is_404() {
-    let cli = family();
-    let server = Server::start(&cli);
-    let people = people(&server);
-    // Well formed, and not in any library.
-    for cookie in [&people.anna, &people.ben] {
-        let reply = server.request("/api/v1/assets/01JDXN00000000000000000999", &with(cookie));
-        assert_eq!(reply.status, 404, "{}", text(&reply));
-        assert_eq!(reply.header("cache-control"), Some("no-store"));
-    }
-    // The control: an asset that is there answers.
-    let id = first_item(&server, "family", &people.anna)["id"].as_str().unwrap().to_owned();
-    assert_eq!(
-        server.request(&format!("/api/v1/assets/{id}"), &with(&people.anna)).status,
-        200
-    );
 }
 
 #[test]
@@ -694,38 +686,6 @@ fn a_position_from_before_a_rebuild_is_410() {
         &anna,
     );
     assert_eq!(next.status, 200);
-}
-
-#[test]
-fn text_that_is_not_a_position_is_400() {
-    let cli = family();
-    let server = Server::start(&cli);
-    let people = people(&server);
-    for after in [
-        "",
-        "x",
-        "a.b",
-        "a.1",
-        "a.1.b.c",
-        "a.-1.b",
-        "a.1.b%20c",
-        "%00",
-        "a.99999999999999999999999.b",
-    ] {
-        let reply = changes_at(&server, "family", &format!("?after={after}"), &people.ben);
-        assert_eq!(reply.status, 400, "{after:?}: {}", text(&reply));
-        assert_eq!(reply.header("cache-control"), Some("no-store"));
-        assert!(reply.json()["error"].is_string());
-    }
-    // The control: a real position is not refused.
-    let page = changes_at(&server, "family", "", &people.ben).json();
-    let ok = changes_at(
-        &server,
-        "family",
-        &format!("?after={}", page["next"].as_str().unwrap()),
-        &people.ben,
-    );
-    assert_eq!(ok.status, 200);
 }
 
 /// Every field of an answer with its type, one line each: `a.b: string`, `a[].c: number`.
@@ -1286,26 +1246,6 @@ fn a_month_is_that_of_the_wall_clock_in_every_zone() {
 }
 
 #[test]
-fn something_that_is_not_a_month_is_400_and_an_empty_month_is_empty() {
-    let cli = family();
-    let server = Server::start(&cli);
-    let people = people(&server);
-    let c = with(&people.ben);
-    for bad in ["2024-13", "last", "2024-1", "2024-00", "20240-1"] {
-        let reply = server.request(&format!("/api/v1/libraries/family/months/{bad}"), &c);
-        assert_eq!(reply.status, 400, "{bad}: {}", text(&reply));
-    }
-    let wrong_cursor = server.request("/api/v1/libraries/family/months/2020-01?after=2019-06-01T08:00:00.abc", &c);
-    assert_eq!(wrong_cursor.status, 400, "{}", text(&wrong_cursor));
-    let junk_cursor = server.request("/api/v1/libraries/family/months/2020-01?after=junk", &c);
-    assert_eq!(junk_cursor.status, 400, "{}", text(&junk_cursor));
-    let empty = server.request("/api/v1/libraries/family/months/1999-01", &c);
-    assert_eq!(empty.status, 200, "{}", text(&empty));
-    assert_eq!(empty.json(), json!({ "items": [], "more": false }));
-    assert_eq!(empty.header("cache-control"), Some("no-store"));
-}
-
-#[test]
 fn a_sideways_video_has_a_tall_aspect() {
     let cli = Cli::new();
     cli.write("clips/sideways.mov", fotela_media::testkit::CLIP_QUARTERS_SIDEWAYS.bytes);
@@ -1326,34 +1266,6 @@ fn a_sideways_video_has_a_tall_aspect() {
         .as_f64()
         .expect("the clip has an aspect");
     assert!((aspect - 64.0 / 96.0).abs() < 1e-3, "{aspect}");
-}
-
-#[test]
-fn guesses_at_the_session_slow_the_device_login() {
-    /// Three failures lock the pair for longer than the test runs.
-    const LOCKING: &str =
-        "password_memory_kib=64,password_passes=1,login_lock_after=3,login_delay_after=100,login_lock_ms=600000";
-    let cli = family();
-    // The account is made first, by a server that does not matter here.
-    let server = Server::start(&cli);
-    let _ = people(&server);
-    drop(server);
-    let (server, _) = Server::start_plain_args(&cli, &[], &[("FOTELA_DEBUG_TUNING", OsStr::new(LOCKING))]);
-    let guess = |path: &str, password: &str| -> u16 {
-        let body = if path.ends_with("/session") {
-            json!({ "login": "ben", "password": password })
-        } else {
-            json!({ "login": "ben", "password": password, "name": "x" })
-        };
-        server.post(path, &body.to_string(), &[]).status
-    };
-    // One table of failures, whichever address is used.
-    for path in ["/api/v1/session", "/api/v1/session", "/api/v1/devices"] {
-        assert_eq!(guess(path, "wrong"), 401, "{path}");
-    }
-    for path in ["/api/v1/session", "/api/v1/devices"] {
-        assert_eq!(guess(path, BEN), 429, "{path}, with the right password");
-    }
 }
 
 /// Every id of `path`'s pages, read `limit` at a time.
@@ -1428,55 +1340,4 @@ fn a_collection_is_read_in_pages_and_its_ids_agree() {
     assert_eq!(sorted, expected);
     let undated_page = every_page(&server, &c, "/api/v1/libraries/family/assets?undated=1", 1);
     assert_eq!(undated_page.len(), undated.len());
-}
-
-#[test]
-fn a_collection_needs_exactly_one_filter() {
-    let cli = family();
-    let server = Server::start(&cli);
-    let people = people(&server);
-    let c = with(&people.ben);
-    for query in ["", "?album=A1&tag=x", "?favorite=1&undated=1", "?favorite=2", "?undated=yes"] {
-        for route in ["assets", "assets/ids"] {
-            let path = format!("/api/v1/libraries/family/{route}{query}");
-            let reply = server.request(&path, &c);
-            assert_eq!(reply.status, 400, "{path}: {}", text(&reply));
-        }
-    }
-    for route in ["assets", "assets/ids"] {
-        let path = format!("/api/v1/libraries/family/{route}?album=nosuch");
-        let reply = server.request(&path, &c);
-        assert_eq!(reply.status, 404, "{path}: {}", text(&reply));
-        let path = format!("/api/v1/libraries/family/{route}?tag=nobody%20has%20this");
-        let reply = server.request(&path, &c);
-        assert_eq!(reply.status, 200, "{path}: {}", text(&reply));
-        let answer = reply.json();
-        let empty = answer.get("items").or(answer.get("ids")).unwrap();
-        assert_eq!(empty, &json!([]), "{path}");
-    }
-}
-
-#[test]
-fn an_unknown_path_a_wrong_method_and_a_malformed_query_are_errors_with_a_code() {
-    let cli = Cli::new();
-    let server = Server::start(&cli);
-    let origin = format!("http://{}", server.addr);
-    let page = [
-        ("Origin", origin.as_str()),
-        ("X-Fotela-Request", "1"),
-        ("Content-Type", "application/json"),
-    ];
-    let cases = [
-        (server.get("/api/v1/nowhere"), 404, "not_found"),
-        (server.get("/api/v1/libraries/family/timeline?limit=abc"), 400, "bad_request"),
-        (server.get("/t/some-asset/abc"), 400, "bad_request"),
-        (server.bare("PUT", "/api/v1", &page, Some("{}")), 405, "method_not_allowed"),
-    ];
-    for (reply, status, code) in cases {
-        assert_eq!(reply.status, status, "{}", text(&reply));
-        assert_eq!(reply.header("content-type"), Some("application/json"), "{code}");
-        let body = reply.json();
-        assert_eq!(body["code"], code, "{body}");
-        assert!(body["error"].is_string(), "{body}");
-    }
 }
