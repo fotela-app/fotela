@@ -73,9 +73,13 @@ struct Hooks<'a> {
 }
 
 fn restore_and(w: &World, storage: ToStorage, hooks: Hooks<'_>) -> Result<RestoreReport> {
+    restore_in(new_server(w), w, storage, hooks)
+}
+
+fn restore_in(env: Env, w: &World, storage: ToStorage, hooks: Hooks<'_>) -> Result<RestoreReport> {
     let Hooks { progress, waiting, stop } = hooks;
     let how = Copying { progress, waiting, stop };
-    backup::restore_with(new_server(w), options(w, &to(w), Some(OriginalsTo::Storage(storage))), &how)
+    backup::restore_with(env, options(w, &to(w), Some(OriginalsTo::Storage(storage))), &how)
 }
 
 fn restore(w: &World, storage: ToStorage) -> Result<RestoreReport> {
@@ -346,7 +350,8 @@ fn an_original_the_old_server_deletes_while_the_listing_is_late_is_sent_again() 
     };
     let report = restore_and(&w, the_same(true), hooks).unwrap();
     is_checked(&report, 3);
-    assert_eq!(report.in_storage.unwrap().sent, 1);
+    let there = report.in_storage.unwrap();
+    assert_eq!((there.sent, there.there), (1, 2), "the listing was wrong about one");
     assert_eq!(w.stored(), stored);
 }
 
@@ -384,6 +389,9 @@ fn a_restore_whose_folder_is_taken_over_stops_sending() {
     };
     let lost = restore_and(&w, another(&w, "elsewhere"), hooks).unwrap_err().to_string();
     assert!(lost.contains("another server has taken over"), "{lost}");
+    assert!(lost.contains("--take-over"), "{lost}");
+    // It is not this restore's any more, and who has it was not stopped by it.
+    assert!(!lost.contains("is that one's now") && !lost.contains("has stopped"), "{lost}");
     assert!(in_folder(&w, "elsewhere").len() < 6, "it went on");
     assert!(!to(&w).join("instance.json").exists());
 }
@@ -596,4 +604,129 @@ fn an_original_that_was_damaged_in_the_storage_already_is_named_without_reading_
     assert!(report.verify.ok(), "it has the right length: {:?}", report.verify);
     assert_eq!(report.originals_damaged.len(), 1);
     assert!(report.originals_damaged[0].ends_with(&name));
+}
+
+/// A restore that takes the folder over from the server that made the backup, with the storage in
+/// `trouble` when it gets to that.
+fn taken_over_in_trouble(w: &World, trouble: Trouble) -> Result<RestoreReport> {
+    w.open().take_over_originals().unwrap();
+    let (storage, restoring) = (w.storage(), to(w).join(".restoring"));
+    let ended = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        // From the making of this folder to the take-over the storage is asked nothing.
+        scope.spawn(|| {
+            while !restoring.exists() && !ended.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            storage.trouble(trouble);
+        });
+        let mut env = new_server(w);
+        // Many looks fit into the pause before it is asked again.
+        env.tuning.originals_pause_ms = 500;
+        let hooks = Hooks {
+            progress: &|_| {},
+            waiting: &|_| {},
+            stop: &AtomicBool::new(false),
+        };
+        let report = restore_in(env, w, the_same(true), hooks);
+        ended.store(true, Ordering::SeqCst);
+        report
+    })
+}
+
+#[test]
+fn a_take_over_that_has_to_be_asked_again_is_not_mistaken_for_a_folder_that_was_lost() {
+    let Some(w) = backed_up(1) else { return };
+    let trouble = Trouble {
+        refuse: Some((1, 503)),
+        ..Default::default()
+    };
+    is_checked(&taken_over_in_trouble(&w, trouble).unwrap(), 1);
+}
+
+#[test]
+fn a_take_over_that_fails_does_not_say_that_the_old_server_has_stopped() {
+    let Some(w) = backed_up(1) else { return };
+    let trouble = Trouble {
+        away: true,
+        ..Default::default()
+    };
+    let failed = taken_over_in_trouble(&w, trouble).unwrap_err().to_string();
+    assert!(failed.contains("may have been taken over already"), "{failed}");
+    assert!(
+        failed.contains("--take-over") && failed.contains("originals take-over"),
+        "{failed}"
+    );
+    assert!(
+        !failed.contains("which has stopped") && !failed.contains("that one's now"),
+        "{failed}"
+    );
+}
+
+#[test]
+fn a_storage_that_fails_once_after_the_last_original_was_sent_costs_the_restore_nothing() {
+    let Some(w) = backed_up(1) else { return };
+    let (storage, once) = (w.storage(), AtomicBool::new(false));
+    let hooks = Hooks {
+        progress: &|p| {
+            let claimed = storage.names().iter().any(|name| name == "elsewhere/owner/1");
+            let all_sent = p.files_total == 0 && p.bytes_done == p.bytes_total;
+            if claimed && all_sent && !once.swap(true, Ordering::SeqCst) {
+                storage.trouble(Trouble {
+                    refuse: Some((1, 503)),
+                    ..Default::default()
+                });
+            }
+        },
+        waiting: &|_| {},
+        stop: &AtomicBool::new(false),
+    };
+    is_checked(&restore_and(&w, another(&w, "elsewhere"), hooks).unwrap(), 1);
+}
+
+#[test]
+fn a_failure_after_the_originals_were_sent_names_both_ways_on() {
+    let Some(w) = backed_up(1) else { return };
+    let (storage, half_written) = (w.storage(), to(&w).join(".restoring/instance.json"));
+    let hooks = Hooks {
+        progress: &|_| {
+            if storage.names().iter().any(|name| name == "photos/owner/1") {
+                // As a disk that fills up leaves it.
+                fs::write(&half_written, "{").unwrap();
+            }
+        },
+        waiting: &|_| {},
+        stop: &AtomicBool::new(false),
+    };
+    let failed = restore_and(&w, the_same(true), hooks).unwrap_err().to_string();
+    assert!(
+        failed.contains("--take-over") && failed.contains("originals take-over"),
+        "{failed}"
+    );
+    assert!(!to(&w).join("instance.json").exists());
+}
+
+#[test]
+fn a_panic_while_originals_are_sent_ends_the_restore_and_does_not_hang_it() {
+    let (ended, wait) = std::sync::mpsc::channel();
+    // On a thread of its own, as a restore that hangs would hang the test.
+    std::thread::spawn(move || {
+        let Some(w) = backed_up(1) else {
+            return ended.send(None).unwrap();
+        };
+        let (storage, caller) = (w.storage(), std::thread::current().id());
+        let hooks = Hooks {
+            // Told of each original sent by those who send, on their own threads.
+            progress: &|_| {
+                let claimed = storage.names().iter().any(|name| name == "elsewhere/owner/1");
+                assert!(!claimed || std::thread::current().id() == caller, "as the test wants");
+            },
+            waiting: &|_| {},
+            stop: &AtomicBool::new(false),
+        };
+        let restore = std::panic::AssertUnwindSafe(|| restore_and(&w, another(&w, "elsewhere"), hooks));
+        ended.send(Some(std::panic::catch_unwind(restore).is_err())).unwrap();
+    });
+    let panicked = wait.recv_timeout(Duration::from_secs(180)).expect("the restore hangs");
+    assert_ne!(panicked, Some(false));
 }

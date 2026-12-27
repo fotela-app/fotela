@@ -775,15 +775,23 @@ pub fn restore_with(env: crate::Env, options: RestoreOptions, how: &Copying<'_>)
         };
         in_storage = Some(sent.report);
     }
-    let instance_doc = restoring.join(INSTANCE);
-    if instance_doc.is_file() {
-        let bytes = fs::read(&instance_doc).map_err(io_err(&instance_doc))?;
-        let mut doc = InstanceDoc::parse(&bytes)?;
-        if std::mem::replace(&mut doc.originals_elsewhere, storage.is_some()) != storage.is_some() {
-            fs::write(&instance_doc, doc.to_bytes()).map_err(io_err(&instance_doc))?;
+    // What makes it a data directory.
+    let finish = || -> Result<()> {
+        let instance_doc = restoring.join(INSTANCE);
+        if instance_doc.is_file() {
+            let bytes = fs::read(&instance_doc).map_err(io_err(&instance_doc))?;
+            let mut doc = InstanceDoc::parse(&bytes)?;
+            if std::mem::replace(&mut doc.originals_elsewhere, storage.is_some()) != storage.is_some() {
+                fs::write(&instance_doc, doc.to_bytes()).map_err(io_err(&instance_doc))?;
+            }
+            fs::rename(&instance_doc, target.join(INSTANCE)).map_err(io_err(&instance_doc))?;
         }
-        fs::rename(&instance_doc, target.join(INSTANCE)).map_err(io_err(&instance_doc))?;
-    }
+        Ok(())
+    };
+    finish().map_err(|e| match &in_storage {
+        Some(sent) => restore_storage::not_finished_after_sending(&target, sent, &e),
+        None => e,
+    })?;
     if storage.is_some() {
         failpoint::hit("restore.instance_written");
     }

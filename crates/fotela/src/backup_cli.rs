@@ -630,7 +630,11 @@ fn print_restored(restored: &fotela_core::backup::RestoreReport, target: &std::p
             "the copy keeps its originals in its own data directory and not in the storage of the original, whose setting is in config.toml.restored; it cannot be moved to a storage yet"
         );
     }
-    print_originals(&restored.originals_damaged, "came back damaged, as they are in the backup");
+    let damaged = match restored.in_storage {
+        Some(_) => "are damaged: no damaged copy was sent to the storage, and the backup keeps them",
+        None => "came back damaged, as they are in the backup",
+    };
+    print_originals(&restored.originals_damaged, damaged);
     print_originals(&restored.originals_missing, "are missing: the backup has no copy of them");
     for slug in &restored.external {
         println!(

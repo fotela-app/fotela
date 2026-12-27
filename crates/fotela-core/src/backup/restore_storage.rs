@@ -3,7 +3,7 @@
 //!
 //! Another server may have the folder in the storage. It is taken over before anything is sent, as
 //! nothing may be sent into a folder that somebody still deletes from. So everything that can fail
-//! without that is tried first ([`prepare`]).
+//! without that is tried first ([`Chosen::try_out`]).
 
 use super::originals::Desk;
 use super::restore::{Copying, LOST_COPIES, OriginalsPlace, ToStorage, not_finished};
@@ -247,24 +247,53 @@ pub(super) fn send(work: &Work<'_>, chosen: &Chosen) -> Result<Sent> {
         halt: AtomicBool::new(false),
         lost: Mutex::default(),
         looked: Mutex::new(Instant::now()),
+        claimed: AtomicBool::new(false),
+        anothers: AtomicBool::new(false),
         done: AtomicU64::new(0),
     };
     let taken_over = chosen.whose != Whose::Nobodys;
     if !taken_over {
         // Makes it this one's, unless somebody was faster since it was looked at.
         sender.still_ours(true).map_err(failed)?;
+        sender.claimed.store(true, Ordering::SeqCst);
     }
     sender.all(all, chosen, taken_over).map_err(|why| {
-        let old = match taken_over {
-            true => ", or give the folder back to the server that had it, which has stopped, with `fotela originals take-over` there",
-            false => "",
-        };
-        Error::Environment(format!(
-            "{why}; the restore stopped half way, so {} is not a data directory, and the {} is that one's now. What was sent stays there: restore again into an empty folder with the same options and --take-over{old}",
-            work.target.display(),
-            shown(&chosen.settings)
-        ))
+        let (target, shown) = (work.target.display(), shown(&chosen.settings));
+        let stopped = format!("{why}; the restore stopped half way, so {target} is not a data directory");
+        if sender.claimed.load(Ordering::SeqCst) && !sender.anothers.load(Ordering::SeqCst) {
+            return stopped_half_way(work.target, &shown, taken_over, &why);
+        }
+        Error::Environment(if sender.anothers.load(Ordering::SeqCst) {
+            format!(
+                "{stopped}. Whoever has the {shown} now keeps it, and what was sent stays there. If that was not meant, {AGAIN}, which stops that server"
+            )
+        } else {
+            format!(
+                "{stopped}. Nothing was sent, but the {shown} may have been taken over already: {AGAIN}, or, should the server that had it have stopped, give the folder back to it with {BACK}"
+            )
+        })
     })
+}
+
+const AGAIN: &str = "restore again into an empty folder with the same options and --take-over";
+const BACK: &str = "`fotela originals take-over` there";
+
+/// A failure once the folder is this restore's, and no data directory is made.
+fn stopped_half_way(target: &Path, shown: &str, taken_over: bool, why: &Error) -> Error {
+    let old = match taken_over {
+        true => format!(", or give the folder back to the server that had it, which has stopped, with {BACK}"),
+        false => String::new(),
+    };
+    Error::Environment(format!(
+        "{why}; the restore stopped half way, so {} is not a data directory, and the {shown} is that one's now. What was sent stays there: {AGAIN}{old}",
+        target.display()
+    ))
+}
+
+/// The same for what fails after [`send`].
+pub(super) fn not_finished_after_sending(target: &Path, sent: &InStorage, why: &Error) -> Error {
+    let shown = format!("folder {} in bucket {}", sent.folder, sent.bucket);
+    stopped_half_way(target, &shown, sent.taken_over, why)
 }
 
 type Key = (LibraryId, Locator);
@@ -278,6 +307,11 @@ struct Sender<'a> {
     lost: Mutex<Option<Error>>,
     /// When it was last asked whether the folders are still this restore's.
     looked: Mutex<Instant>,
+    /// The folder is this restore's. Before that, the server that has it is the owner, and no
+    /// reason to stop.
+    claimed: AtomicBool,
+    /// It was, and somebody else has it now.
+    anothers: AtomicBool,
     /// The bytes that are there.
     done: AtomicU64,
 }
@@ -286,6 +320,7 @@ impl Sender<'_> {
     fn all(&self, all: BTreeMap<Key, Original>, chosen: &Chosen, taken_over: bool) -> Result<Sent> {
         if taken_over {
             self.patiently(|| self.stores.take_over())?;
+            self.claimed.store(true, Ordering::SeqCst);
             failpoint::hit("restore.taken_over");
             self.let_the_other_see()?;
             self.still_ours(true)?;
@@ -310,11 +345,14 @@ impl Sender<'_> {
         let mut became = Became::default();
         let mut whole = there.clone();
         whole.extend(self.send(&lacking, &mut became)?);
+        let mut there = there;
         if taken_over {
-            self.ask_for_each(whole, &mut became)?;
+            let gone = self.ask_for_each(whole, &mut became)?;
+            // The listing named them, and they were not there.
+            there.retain(|one| !gone.contains(&(&one.library, &one.locator)));
         }
         failpoint::hit("restore.originals_sent");
-        self.still_ours(false)?;
+        self.still_ours(true)?;
 
         // The storage may have had it from there: only reading it would tell, as `--full` does.
         let mut damaged = became.damaged;
@@ -378,7 +416,13 @@ impl Sender<'_> {
 
     /// A listing may still name what the server that had the folder has just deleted, so each is
     /// asked for by itself, and sent when it is not there.
-    fn ask_for_each(&self, mut whole: Vec<&Original>, became: &mut Became) -> Result<()> {
+    /// Gives those that were not there.
+    fn ask_for_each<'o>(
+        &self,
+        mut whole: Vec<&'o Original>,
+        became: &mut Became,
+    ) -> Result<BTreeSet<(&'o LibraryId, &'o Locator)>> {
+        let mut were_gone = BTreeSet::new();
         for _ in 0..ROUNDS {
             let found = self.at_once(&whole, ASKED_AT_ONCE, |one| {
                 let there = match self.stores.stat(&one.library, &one.locator) {
@@ -394,8 +438,9 @@ impl Sender<'_> {
                 .map(|(one, _)| *one)
                 .collect();
             if gone.is_empty() {
-                return Ok(());
+                return Ok(were_gone);
             }
+            were_gone.extend(gone.iter().map(|one| (&one.library, &one.locator)));
             whole = self.send(&gone, became)?;
         }
         Err(Error::Environment(
@@ -434,6 +479,9 @@ impl Sender<'_> {
         if !self.work.busy.is_ours()? {
             return Err(Error::Environment(LOST_COPIES.into()));
         }
+        if !self.claimed.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         match self.still_ours(false) {
             // Those who send meet that too, and wait.
             Err(Error::Store(StoreError::Unreachable(_))) => Ok(()),
@@ -448,9 +496,12 @@ impl Sender<'_> {
         };
         match owner {
             Owner::This => Ok(()),
-            Owner::Another => Err(Error::Environment(
-                "another server has taken over the folder in the storage".into(),
-            )),
+            Owner::Another => {
+                self.anothers.store(true, Ordering::SeqCst);
+                Err(Error::Environment(
+                    "another server has taken over the folder in the storage".into(),
+                ))
+            }
         }
     }
 
@@ -486,11 +537,13 @@ impl Sender<'_> {
             let workers: Vec<_> = (0..most.min(all.len()))
                 .map(|_| scope.spawn(|| self.worker(all, &each, &desk)))
                 .collect();
-            for worker in workers {
-                worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-            }
+            let ended: Vec<_> = workers.into_iter().map(|worker| worker.join()).collect();
+            // Before a panic goes on: the scope would wait for the watcher for ever.
             over.store(true, Ordering::SeqCst);
             let _ = watcher.join();
+            if let Some(panicked) = ended.into_iter().find_map(std::result::Result::err) {
+                std::panic::resume_unwind(panicked);
+            }
         });
         if let Some(lost) = self.lost.lock().unwrap().take() {
             return Err(lost);

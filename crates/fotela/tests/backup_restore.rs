@@ -769,6 +769,36 @@ fn the_command_restores_into_the_storage_of_the_backup_and_into_another_folder()
     for text in [&said.stdout, &said.stderr] {
         assert!(!text.contains(&access.key_id) && !text.contains(&*access.secret), "{text}");
     }
+
+    // A damaged one does not come back into a storage, and the text does not say it did.
+    let mut below = vec![s.repo.join("originals")];
+    let copy_file = loop {
+        let path = below.pop().expect("a copy");
+        if path.ends_with(".busy") {
+        } else if path.is_dir() {
+            below.extend(fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+        } else {
+            break path;
+        }
+    };
+    let mut bytes = fs::read(&copy_file).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 1;
+    fs::write(&copy_file, bytes).unwrap();
+    let third = s.copy("copy3");
+    let extra = [
+        "--originals",
+        "storage",
+        "--endpoint",
+        &access.endpoint,
+        "--bucket",
+        &access.bucket,
+    ];
+    let more = ["--folder", "third", "--key-file", key.to_str().unwrap()];
+    let said = s.restore(&third, &[&extra[..], &more[..]].concat());
+    assert_eq!(said.code, 1, "{}{}", said.stdout, said.stderr);
+    assert!(said.stdout.contains("no damaged copy was sent"), "{}", said.stdout);
+    assert!(!said.stdout.contains("came back"), "{}", said.stdout);
 }
 
 #[test]
