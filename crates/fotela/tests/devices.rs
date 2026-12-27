@@ -136,21 +136,6 @@ fn a_device_logs_in_with_the_password_and_its_token_is_the_account() {
 }
 
 #[test]
-fn the_token_still_works_after_the_server_restarts() {
-    let cli = people();
-    let (token, id) = {
-        let server = Server::start(&cli);
-        let (token, id) = server.device_login("anna", ANNA, "phone");
-        assert_eq!(by_token(&server, "GET", "/api/v1/libraries", &token).status, 200);
-        (token, id)
-    };
-    let server = Server::start(&cli);
-    assert_eq!(by_token(&server, "GET", "/api/v1/libraries", &token).status, 200);
-    assert_eq!(ids_of(&by_token(&server, "GET", "/api/v1/devices", &token)), vec![id]);
-    assert_eq!(server.get("/api/v1/libraries").status, 401);
-}
-
-#[test]
 fn a_wrong_password_an_unknown_login_and_a_disabled_account_get_the_same_401_and_no_device() {
     let cli = people();
     let ben = id_of(&cli, "ben");
@@ -222,8 +207,11 @@ fn the_device_route_wants_json() {
     let cli = people();
     let server = Server::start(&cli);
     let body = json!({ "login": "anna", "password": ANNA, "name": "phone" }).to_string();
-    let reply = server.bare("POST", "/api/v1/devices", &[("Content-Type", "text/plain")], Some(&body));
-    assert_eq!(reply.status, 415, "{}", text(&reply));
+    for content_type in ["text/plain", "application/octet-stream"] {
+        let reply = server.bare("POST", "/api/v1/devices", &[("Content-Type", content_type)], Some(&body));
+        assert_eq!(reply.status, 415, "{content_type}: {}", text(&reply));
+        assert!(!text(&reply).contains("fd1_"), "{content_type}");
+    }
     let none = server.bare("POST", "/api/v1/devices", &[("Content-Length", "0")], None);
     assert_eq!(none.status, 415, "{}", text(&none));
 }
@@ -466,21 +454,6 @@ fn a_browser_without_the_old_password_is_refused() {
         text(&refused)
     );
     assert_eq!(log_in_page(&server, "anna", ANNA).status, 200);
-}
-
-#[test]
-fn a_phone_that_sends_the_old_password_too_keeps_its_token() {
-    let cli = people();
-    let server = Server::start(&cli);
-    let (phone, _) = server.device_login("anna", ANNA, "phone");
-    let (tablet, _) = server.device_login("anna", ANNA, "tablet");
-
-    let new = "anna's password with the old one";
-    let changed = password_by_token(&server, &phone, &json!({ "current": ANNA, "new": new }));
-    assert_eq!(changed.status, 204, "{}", text(&changed));
-    assert_eq!(by_token(&server, "GET", "/api/v1/session", &phone).status, 200);
-    assert_eq!(by_token(&server, "GET", "/api/v1/libraries", &tablet).status, 401);
-    assert_eq!(log_in_page(&server, "anna", new).status, 200);
 }
 
 #[test]

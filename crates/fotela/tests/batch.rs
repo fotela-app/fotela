@@ -98,81 +98,51 @@ fn a_batch_sent_again_records_nothing_more() {
 }
 
 #[test]
-fn a_batch_whose_assets_are_all_gone_records_nothing() {
+fn a_batch_with_no_asset_left_or_that_is_refused_records_nothing_and_the_operations_route_takes_no_missing_asset() {
     let cli = imported();
+    let three = ids(&cli, 3);
+    let asset = &three[0];
+    let many: Vec<String> = (0..1001).map(|n| format!("01JDXM{n:020}")).collect();
     {
         let server = Server::start(&cli);
-        let reply = server.post(
+        let gone = server.post(
             BATCH,
             &body(&op_id(1), "favorite.set", json!({ "assets": [GONE], "value": true })),
             &[],
         );
-        assert_eq!(reply.status, 200, "{}", text(&reply));
-        let answer = reply.json();
-        assert!(answer.get("seq").is_none(), "{answer}");
-        assert_eq!(answer["left_out"], json!([GONE]));
-    }
-    assert_eq!(journal_seq(&cli), 0);
-}
+        assert_eq!(gone.status, 200, "every asset gone: {}", text(&gone));
+        let answer = gone.json();
+        assert!(answer.get("seq").is_none(), "every asset gone: {answer}");
+        assert_eq!(answer["left_out"], json!([GONE]), "every asset gone");
 
-#[test]
-fn what_is_not_a_list_operation_is_refused_by_the_batch_route() {
-    let cli = imported();
-    let asset = ids(&cli, 1)[0].clone();
-    let many: Vec<String> = (0..1001).map(|n| format!("01JDXM{n:020}")).collect();
-    {
-        let server = Server::start(&cli);
         let refused = [
             body(
-                &op_id(1),
+                &op_id(2),
                 "field.set",
                 json!({ "asset": asset, "name": "title", "value": "T" }),
             ),
-            body(&op_id(2), "album.create", json!({ "album_id": "A1", "title": "One" })),
-            body(&op_id(3), "asset.purge", json!({ "assets": [asset] })),
-            body(&op_id(4), "nonsense", json!({ "assets": [asset] })),
-            body(&op_id(5), "favorite.set", json!({ "assets": [], "value": true })),
-            body(&op_id(6), "favorite.set", json!({ "assets": many, "value": true })),
+            body(&op_id(3), "album.create", json!({ "album_id": "A1", "title": "One" })),
+            body(&op_id(4), "asset.purge", json!({ "assets": [asset] })),
+            body(&op_id(5), "nonsense", json!({ "assets": [asset] })),
+            body(&op_id(6), "favorite.set", json!({ "assets": [], "value": true })),
+            body(&op_id(7), "favorite.set", json!({ "assets": many, "value": true })),
             body("x", "favorite.set", json!({ "assets": [asset], "value": true })),
+            // An album the library does not have.
+            body(&op_id(8), "album.add", json!({ "album_id": "nosuch", "assets": three[..2] })),
         ];
         for request in refused {
             let reply = server.post(BATCH, &request, &[]);
-            let shown: String = request.chars().take(80).collect();
+            let shown: String = request.chars().take(120).collect();
             assert_eq!(reply.status, 400, "{shown}: {}", text(&reply));
         }
-    }
-    assert_eq!(journal_seq(&cli), 0);
-}
 
-#[test]
-fn a_batch_into_an_album_the_library_does_not_have_is_refused() {
-    let cli = imported();
-    let assets = ids(&cli, 2);
-    {
-        let server = Server::start(&cli);
-        let reply = server.post(
-            BATCH,
-            &body(&op_id(1), "album.add", json!({ "album_id": "nosuch", "assets": assets })),
-            &[],
-        );
-        assert_eq!(reply.status, 400, "{}", text(&reply));
-    }
-    assert_eq!(journal_seq(&cli), 0);
-}
-
-#[test]
-fn the_operations_route_still_refuses_a_missing_asset() {
-    let cli = imported();
-    let mut assets = ids(&cli, 3);
-    assets.push(GONE.to_owned());
-    {
-        let server = Server::start(&cli);
+        let with_one_gone: Vec<&str> = three.iter().map(String::as_str).chain([GONE]).collect();
         let reply = server.post(
             OPS,
-            &body(&op_id(1), "favorite.set", json!({ "assets": assets, "value": true })),
+            &body(&op_id(9), "favorite.set", json!({ "assets": with_one_gone, "value": true })),
             &[],
         );
-        assert_eq!(reply.status, 400, "{}", text(&reply));
+        assert_eq!(reply.status, 400, "a missing asset on the operations route: {}", text(&reply));
     }
     assert_eq!(journal_seq(&cli), 0);
 }

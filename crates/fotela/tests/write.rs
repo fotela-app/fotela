@@ -108,34 +108,115 @@ fn a_retried_request_is_recorded_once() {
 }
 
 #[test]
-fn a_request_from_another_origin_is_refused_and_nothing_is_recorded() {
+fn a_request_that_is_not_from_this_servers_own_page_is_refused_whatever_its_method_and_nothing_is_recorded() {
     let cli = imported();
     let asset = cli.assets()[0].0.clone();
+    let before = meta_files(&cli);
     {
         let server = Server::start(&cli);
-        let request = body(OP_ID, "favorite.set", &format!("{{\"assets\":[\"{asset}\"],\"value\":true}}"));
-        let reply = server.post(OPS, &request, &[("Origin", "http://evil.example")]);
-        assert_eq!(reply.status, 403);
-        assert_eq!(reply.json()["error"], "this server only takes changes from its own page");
-        has_the_security_headers(&reply);
-        // No Origin at all is not this server's page either.
-        assert_eq!(server.post(OPS, &request, &[("Origin", "")]).status, 403);
-    }
-    assert_eq!(journal_seq(&cli), 0);
-}
+        let own = format!("http://{}", server.addr);
+        let evil = ("Origin", "http://evil.example");
+        let request = body(OP_ID, "favorite.set", &favorite(&asset));
 
-#[test]
-fn a_request_without_the_custom_header_is_refused() {
-    let cli = imported();
-    let asset = cli.assets()[0].0.clone();
-    {
-        let server = Server::start(&cli);
-        let request = body(OP_ID, "favorite.set", &format!("{{\"assets\":[\"{asset}\"],\"value\":true}}"));
-        let reply = server.post(OPS, &request, &[("X-Fotela-Request", "")]);
-        assert_eq!(reply.status, 403);
+        // From another origin, or from none.
+        let reply = server.post(OPS, &request, &[evil]);
+        assert_eq!(reply.status, 403, "another origin");
+        assert_eq!(
+            reply.json()["error"],
+            "this server only takes changes from its own page",
+            "another origin"
+        );
         has_the_security_headers(&reply);
-        assert_eq!(server.post(OPS, &request, &[("X-Fotela-Request", "0")]).status, 403);
+        assert_eq!(server.post(OPS, &request, &[("Origin", "")]).status, 403, "no origin");
+
+        // Without the header a page of another site cannot send, or with another value in it.
+        let reply = server.post(OPS, &request, &[("X-Fotela-Request", "")]);
+        assert_eq!(reply.status, 403, "no X-Fotela-Request");
+        has_the_security_headers(&reply);
+        assert_eq!(
+            server.post(OPS, &request, &[("X-Fotela-Request", "0")]).status,
+            403,
+            "X-Fotela-Request: 0"
+        );
+
+        // With one of these headers twice.
+        let cases: [&[(&str, &str)]; 4] = [
+            &[("Origin", &own), evil],
+            &[evil, ("Origin", &own)],
+            &[("X-Fotela-Request", "1"), ("X-Fotela-Request", "1")],
+            &[("Content-Type", "application/json"), ("Content-Type", "text/plain")],
+        ];
+        for extra in cases {
+            let reply = server.post(OPS, &request, extra);
+            assert!([403, 415].contains(&reply.status), "{extra:?} gave {}", reply.status);
+            has_the_security_headers(&reply);
+        }
+
+        // Addressed by another host name.
+        let reply = server.post(OPS, &request, &[("Host", "evil.example")]);
+        assert_eq!(reply.status, 403, "another host name");
+        assert_eq!(
+            reply.json()["error"],
+            "this server only answers on localhost",
+            "another host name"
+        );
+        has_the_security_headers(&reply);
+        has_the_security_headers(&server.request("/", &[("Host", "evil.example")]));
+
+        // A preflight grants no other site anything.
+        let preflight = [
+            evil,
+            ("Access-Control-Request-Method", "POST"),
+            ("Access-Control-Request-Headers", "x-fotela-request, content-type"),
+        ];
+        for path in [OPS, "/api/v1/libraries/family/timeline", "/api/v1/libraries"] {
+            let reply = server.change("OPTIONS", path, "", &preflight);
+            assert_eq!(reply.status, 403, "OPTIONS {path}");
+            has_the_security_headers(&reply);
+            // Even from the page itself there is nothing to grant.
+            let own = server.change("OPTIONS", path, "", &[]);
+            assert!(
+                !(200..300).contains(&own.status),
+                "OPTIONS {path} from the page: {}",
+                own.status
+            );
+            for reply in [&reply, &own] {
+                assert!(
+                    !reply.headers.iter().any(|(n, _)| n.starts_with("access-control-")),
+                    "OPTIONS {path}: {:?}",
+                    reply.headers
+                );
+            }
+        }
+
+        // The other methods, from another site and from the page.
+        let original = format!("/o/{asset}");
+        for method in ["PUT", "DELETE", "PATCH", "get", "post"] {
+            for path in [
+                OPS,
+                "/api/v1/libraries/family/timeline",
+                "/api/v1/libraries",
+                original.as_str(),
+                "/",
+            ] {
+                let other_site = server.change(method, path, &request, &[evil]);
+                assert_eq!(other_site.status, 403, "{method} {path} from another site");
+                has_the_security_headers(&other_site);
+                let page = server.change(method, path, &request, &[]);
+                assert!(!(200..300).contains(&page.status), "{method} {path}: {}", page.status);
+            }
+        }
+        // A method override header is not looked at.
+        for (method, overridden) in [("GET", "POST"), ("POST", "GET")] {
+            for name in ["X-HTTP-Method-Override", "X-HTTP-Method", "X-Method-Override"] {
+                let reply = server.change(method, OPS, &request, &[(name, overridden), evil]);
+                assert!(!(200..300).contains(&reply.status), "{method} with {name}: {overridden}");
+            }
+        }
+        let get = server.request(OPS, &[("X-HTTP-Method-Override", "POST")]);
+        assert_eq!(get.status, 405, "GET with X-HTTP-Method-Override: POST");
     }
+    assert_eq!(meta_files(&cli), before, "a refused request changed meta/");
     assert_eq!(journal_seq(&cli), 0);
 }
 
@@ -158,53 +239,85 @@ fn a_request_that_is_not_json_is_refused() {
 }
 
 #[test]
-fn what_is_not_an_operation_is_answered_400_and_nothing_is_recorded() {
+fn a_body_that_is_not_an_operation_as_json_is_refused_and_nothing_is_recorded() {
     let cli = imported();
     let asset = cli.assets()[0].0.clone();
+    let before = meta_files(&cli);
     {
         let server = Server::start(&cli);
-        let tag = format!("{{\"assets\":[\"{asset}\"],\"tag\":\"x\"}}");
-        let cases = [
-            (OPS.to_owned(), "not json".to_owned()),
-            (OPS.to_owned(), body(OP_ID, "no.such.op", "{}")),
-            (
-                OPS.to_owned(),
-                format!("{{\"op_id\":\"{OP_ID}\",\"op\":\"tag.add\",\"args\":{tag},\"actor\":\"someone\"}}"),
-            ),
-            (
-                OPS.to_owned(),
-                body(
-                    OP_ID,
-                    "field.set",
-                    &format!("{{\"asset\":\"{asset}\",\"name\":\"colour\",\"value\":\"red\"}}"),
-                ),
-            ),
-            (
-                OPS.to_owned(),
-                body(OP_ID, "tag.add", "{\"assets\":[\"01JNOTANASSET000000000000\"],\"tag\":\"x\"}"),
-            ),
-            (OPS.to_owned(), body("abc", "tag.add", &tag)),
-            ("/api/v1/libraries/nolib/ops".to_owned(), body(OP_ID, "tag.add", &tag)),
-            (OPS.to_owned(), rating(&asset, "0")),
-            (OPS.to_owned(), rating(&asset, "6")),
-            (OPS.to_owned(), rating(&asset, "2.5")),
-            (OPS.to_owned(), rating(&asset, "\"4\"")),
-        ];
-        for (path, request) in &cases {
-            let reply = server.post(path, request, &[]);
-            assert_eq!(
-                reply.status,
-                400,
-                "{path} {request}: {}",
-                String::from_utf8_lossy(&reply.body)
-            );
-            assert!(reply.json()["error"].as_str().is_some_and(|e| !e.is_empty()), "{request}");
+        let args = favorite(&asset);
+        let request = body(OP_ID, "favorite.set", &args);
+
+        // What a form of another site can send is refused before it is read.
+        for content_type in [
+            "",
+            "text/plain",
+            "text/plain; charset=utf-8",
+            "application/x-www-form-urlencoded",
+            "multipart/form-data; boundary=x",
+            "application/jsonp",
+            "application/json-seq",
+            "text/json",
+        ] {
+            let reply = server.post(OPS, &request, &[("Content-Type", content_type)]);
+            assert_eq!(reply.status, 415, "Content-Type {content_type:?}");
             has_the_security_headers(&reply);
         }
-        let unknown = server.post(OPS, &cases[1].1, &[]).json();
+
+        let tag = format!("{{\"assets\":[\"{asset}\"],\"tag\":\"x\"}}");
+        let colour = format!("{{\"asset\":\"{asset}\",\"name\":\"colour\",\"value\":\"red\"}}");
+        for request in [
+            // Not JSON, or not an object with the fields of an operation.
+            String::new(),
+            "not json".to_owned(),
+            "[]".to_owned(),
+            "\"favorite.set\"".to_owned(),
+            "null".to_owned(),
+            "\u{feff}{}".to_owned(),
+            format!("{{\"op\":\"favorite.set\",\"args\":{args}}}"),
+            format!("{{\"op_id\":7,\"op\":\"favorite.set\",\"args\":{args}}}"),
+            format!("{{\"op_id\":\"{OP_ID}\",\"args\":{args}}}"),
+            format!("{{\"op_id\":\"{OP_ID}\",\"op\":[\"favorite.set\"],\"args\":{args}}}"),
+            format!("{{\"op_id\":\"{OP_ID}\",\"op\":\"favorite.set\"}}"),
+            format!("{{\"op_id\":\"{OP_ID}\",\"op\":\"favorite.set\",\"args\":[{args}]}}"),
+            format!("{{\"op_id\":\"{OP_ID}\",\"op\":\"favorite.set\",\"args\":{args}"),
+            format!("{{\"op_id\":\"{OP_ID}\",\"op\":\"tag.add\",\"args\":{tag},\"actor\":\"someone\"}}"),
+            // An operation there is not, or one with arguments it does not take.
+            body("abc", "tag.add", &tag),
+            body(OP_ID, "no.such.op", "{}"),
+            body(OP_ID, "field.set", &colour),
+            body(OP_ID, "tag.add", "{\"assets\":[\"01JNOTANASSET000000000000\"],\"tag\":\"x\"}"),
+            body(OP_ID, "tag.add", &format!("{{\"assets\":[\"{asset}\"],\"tag\":\"\"}}")),
+            body(OP_ID, "favorite.set", "{}"),
+            body(OP_ID, "favorite.set", &format!("{{\"assets\":\"{asset}\",\"value\":true}}")),
+            rating(&asset, "0"),
+            rating(&asset, "6"),
+            rating(&asset, "2.5"),
+            rating(&asset, "\"4\""),
+            // A purge, however it is written.
+            body(OP_ID, "asset.purge", "{}"),
+            body(OP_ID, "ASSET.PURGE", &format!("{{\"asset\":\"{asset}\"}}")),
+            body(OP_ID, "asset.purge ", &format!("{{\"asset\":\"{asset}\"}}")),
+        ] {
+            is_answered_400(&server.post(OPS, &request, &[]), &request);
+        }
+        let unknown = server.post(OPS, &body(OP_ID, "no.such.op", "{}"), &[]).json();
         assert_eq!(unknown["error"], "unknown operation \"no.such.op\"");
+        let nowhere = server.post("/api/v1/libraries/nolib/ops", &body(OP_ID, "tag.add", &tag), &[]);
+        is_answered_400(&nowhere, "an operation on a library there is not");
+        // Still serving.
+        assert_eq!(server.get("/api/v1/libraries").status, 200, "after the refusals");
     }
+    assert_eq!(meta_files(&cli), before, "a refused request changed meta/");
     assert_eq!(journal_seq(&cli), 0);
+}
+
+/// A 400 that says why, with the security headers.
+#[track_caller]
+fn is_answered_400(reply: &Reply, what: &str) {
+    assert_eq!(reply.status, 400, "{what}: {}", String::from_utf8_lossy(&reply.body));
+    assert!(reply.json()["error"].as_str().is_some_and(|e| !e.is_empty()), "{what}");
+    has_the_security_headers(reply);
 }
 
 /// `field.set` of a rating, the value as written.
@@ -407,185 +520,6 @@ fn only_an_origin_that_is_exactly_this_servers_own_is_taken() {
         }
     }
     assert_eq!(journal_seq(&cli), 2);
-}
-
-#[test]
-fn a_request_carrying_its_origin_or_custom_header_twice_is_refused() {
-    let cli = imported();
-    let asset = cli.assets()[0].0.clone();
-    let before = meta_files(&cli);
-    {
-        let server = Server::start(&cli);
-        let own = format!("http://{}", server.addr);
-        let request = body(OP_ID, "favorite.set", &favorite(&asset));
-        let cases: [&[(&str, &str)]; 4] = [
-            &[("Origin", &own), ("Origin", "http://evil.example")],
-            &[("Origin", "http://evil.example"), ("Origin", &own)],
-            &[("X-Fotela-Request", "1"), ("X-Fotela-Request", "1")],
-            &[("Content-Type", "application/json"), ("Content-Type", "text/plain")],
-        ];
-        for extra in cases {
-            let reply = server.post(OPS, &request, extra);
-            assert!([403, 415].contains(&reply.status), "{extra:?} gave {}", reply.status);
-            has_the_security_headers(&reply);
-        }
-    }
-    assert_eq!(meta_files(&cli), before);
-}
-
-#[test]
-fn a_body_a_cross_site_form_can_send_is_refused_before_it_is_read() {
-    let cli = imported();
-    let asset = cli.assets()[0].0.clone();
-    let before = meta_files(&cli);
-    {
-        let server = Server::start(&cli);
-        let request = body(OP_ID, "favorite.set", &favorite(&asset));
-        for content_type in [
-            "",
-            "text/plain",
-            "text/plain; charset=utf-8",
-            "application/x-www-form-urlencoded",
-            "multipart/form-data; boundary=x",
-            "application/jsonp",
-            "application/json-seq",
-            "text/json",
-        ] {
-            let reply = server.post(OPS, &request, &[("Content-Type", content_type)]);
-            assert_eq!(reply.status, 415, "Content-Type {content_type:?}");
-            has_the_security_headers(&reply);
-        }
-    }
-    assert_eq!(meta_files(&cli), before);
-}
-
-#[test]
-fn no_other_site_is_granted_cross_origin_access_by_a_preflight() {
-    let cli = imported();
-    let server = Server::start(&cli);
-    let preflight = [
-        ("Origin", "http://evil.example"),
-        ("Access-Control-Request-Method", "POST"),
-        ("Access-Control-Request-Headers", "x-fotela-request, content-type"),
-    ];
-    for path in [OPS, "/api/v1/libraries/family/timeline", "/api/v1/libraries"] {
-        let reply = server.change("OPTIONS", path, "", &preflight);
-        assert_eq!(reply.status, 403, "OPTIONS {path}");
-        has_the_security_headers(&reply);
-        // Even from the page itself there is nothing to grant.
-        let own = server.change("OPTIONS", path, "", &[]);
-        assert!(
-            !(200..300).contains(&own.status),
-            "OPTIONS {path} from the page: {}",
-            own.status
-        );
-        for reply in [&reply, &own] {
-            assert!(
-                !reply.headers.iter().any(|(n, _)| n.starts_with("access-control-")),
-                "{:?}",
-                reply.headers
-            );
-        }
-    }
-}
-
-#[test]
-fn other_methods_on_the_routes_change_nothing() {
-    let cli = imported();
-    let asset = cli.assets()[0].0.clone();
-    let before = meta_files(&cli);
-    {
-        let server = Server::start(&cli);
-        let request = body(OP_ID, "favorite.set", &favorite(&asset));
-        let original = format!("/o/{asset}");
-        for method in ["PUT", "DELETE", "PATCH", "get", "post"] {
-            for path in [
-                OPS,
-                "/api/v1/libraries/family/timeline",
-                "/api/v1/libraries",
-                original.as_str(),
-                "/",
-            ] {
-                let other_site = server.change(method, path, &request, &[("Origin", "http://evil.example")]);
-                assert_eq!(other_site.status, 403, "{method} {path} from another site");
-                has_the_security_headers(&other_site);
-                let page = server.change(method, path, &request, &[]);
-                assert!(!(200..300).contains(&page.status), "{method} {path}: {}", page.status);
-            }
-        }
-        // A method override header is not looked at.
-        for (method, overridden) in [("GET", "POST"), ("POST", "GET")] {
-            for name in ["X-HTTP-Method-Override", "X-HTTP-Method", "X-Method-Override"] {
-                let reply = server.change(
-                    method,
-                    OPS,
-                    &request,
-                    &[(name, overridden), ("Origin", "http://evil.example")],
-                );
-                assert!(!(200..300).contains(&reply.status), "{method} with {name}: {overridden}");
-            }
-        }
-        let get = server.request(OPS, &[("X-HTTP-Method-Override", "POST")]);
-        assert_eq!(get.status, 405);
-    }
-    assert_eq!(meta_files(&cli), before);
-}
-
-#[test]
-fn a_change_addressed_by_another_host_name_is_refused_with_the_security_headers() {
-    let cli = imported();
-    let asset = cli.assets()[0].0.clone();
-    let before = meta_files(&cli);
-    {
-        let server = Server::start(&cli);
-        let request = body(OP_ID, "favorite.set", &favorite(&asset));
-        let reply = server.post(OPS, &request, &[("Host", "evil.example")]);
-        assert_eq!(reply.status, 403);
-        assert_eq!(reply.json()["error"], "this server only answers on localhost");
-        has_the_security_headers(&reply);
-        has_the_security_headers(&server.request("/", &[("Host", "evil.example")]));
-    }
-    assert_eq!(meta_files(&cli), before);
-}
-
-#[test]
-fn a_body_that_is_not_an_operation_object_is_answered_400_and_nothing_is_recorded() {
-    let cli = imported();
-    let asset = cli.assets()[0].0.clone();
-    let before = meta_files(&cli);
-    {
-        let server = Server::start(&cli);
-        let args = favorite(&asset);
-        let cases = [
-            String::new(),
-            "[]".to_owned(),
-            "\"favorite.set\"".to_owned(),
-            "null".to_owned(),
-            format!("{{\"op\":\"favorite.set\",\"args\":{args}}}"),
-            format!("{{\"op_id\":7,\"op\":\"favorite.set\",\"args\":{args}}}"),
-            format!("{{\"op_id\":\"{OP_ID}\",\"args\":{args}}}"),
-            format!("{{\"op_id\":\"{OP_ID}\",\"op\":[\"favorite.set\"],\"args\":{args}}}"),
-            format!("{{\"op_id\":\"{OP_ID}\",\"op\":\"favorite.set\"}}"),
-            format!("{{\"op_id\":\"{OP_ID}\",\"op\":\"favorite.set\",\"args\":[{args}]}}"),
-            body(OP_ID, "favorite.set", "{}"),
-            body(OP_ID, "favorite.set", &format!("{{\"assets\":\"{asset}\",\"value\":true}}")),
-            body(OP_ID, "tag.add", &format!("{{\"assets\":[\"{asset}\"],\"tag\":\"\"}}")),
-            body(OP_ID, "asset.purge", "{}"),
-            body(OP_ID, "ASSET.PURGE", &format!("{{\"asset\":\"{asset}\"}}")),
-            body(OP_ID, "asset.purge ", &format!("{{\"asset\":\"{asset}\"}}")),
-            format!("{{\"op_id\":\"{OP_ID}\",\"op\":\"favorite.set\",\"args\":{args}"),
-            "\u{feff}{}".to_owned(),
-        ];
-        for request in &cases {
-            let reply = server.post(OPS, request, &[]);
-            assert_eq!(reply.status, 400, "{request}: {}", String::from_utf8_lossy(&reply.body));
-            assert!(reply.json()["error"].as_str().is_some_and(|e| !e.is_empty()), "{request}");
-            has_the_security_headers(&reply);
-        }
-        // Still serving.
-        assert_eq!(server.get("/api/v1/libraries").status, 200);
-    }
-    assert_eq!(meta_files(&cli), before);
 }
 
 #[test]

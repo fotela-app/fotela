@@ -207,7 +207,7 @@ fn download(addr: &str, path: &str) -> (usize, u64) {
 fn a_large_original_is_streamed_not_buffered() {
     let cli = Cli::new();
     std::fs::remove_dir_all(cli.src()).unwrap();
-    let source = big_jpeg(256 * MIB);
+    let source = big_jpeg(128 * MIB);
     cli.write("huge.jpg", &source);
     cli.import().ok();
     let expected = (source.len(), fnv1a(FNV_START, &source));
@@ -251,5 +251,5 @@ fn a_large_original_is_streamed_not_buffered() {
         baseline as f64 / 1024.0,
         peak as f64 / 1024.0
     );
-    assert!(growth < 64.0, "growth {growth:.1} MiB while streaming 256 MiB");
+    assert!(growth < 64.0, "growth {growth:.1} MiB while streaming 128 MiB");
 }

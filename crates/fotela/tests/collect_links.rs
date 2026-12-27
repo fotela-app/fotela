@@ -147,8 +147,8 @@ fn world(link: bool, guests: usize) -> (World, String) {
     let mut ids: Vec<String> = cli.assets().into_iter().map(|(id, _)| id).collect();
     ids.sort();
     ids.truncate(3);
+    let mut server = Server::start(&cli);
     let link_id = {
-        let server = Server::start(&cli);
         let anna = server.setup("anna", "Anna", "anna-password-1");
         let make = |name: &str, grant: Option<&str>| {
             let password = format!("{name}-password-1");
@@ -190,14 +190,17 @@ fn world(link: bool, guests: usize) -> (World, String) {
             String::new()
         }
     };
-    for id in ids.iter().take(guests) {
-        let args = json!({
-            "asset_id": id, "album_id": ALBUM, "link_id": link_id, "guest_id": GUEST, "name": "Rose", "waiting": true
-        });
-        cli.run(&["debug", "op", "--library", "family", "asset.guest", &args.to_string()])
-            .ok();
+    if guests > 0 {
+        drop(server);
+        for id in ids.iter().take(guests) {
+            let args = json!({
+                "asset_id": id, "album_id": ALBUM, "link_id": link_id, "guest_id": GUEST, "name": "Rose", "waiting": true
+            });
+            cli.run(&["debug", "op", "--library", "family", "asset.guest", &args.to_string()])
+                .ok();
+        }
+        server = Server::start(&cli);
     }
-    let server = Server::start(&cli);
     let (anna, cleo, ben, eve) = (
         server.login("anna", "anna-password-1"),
         server.login("cleo", "cleo-password-1"),

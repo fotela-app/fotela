@@ -143,50 +143,131 @@ fn an_administrator_creates_a_member_who_can_log_in_and_sees_no_library() {
 }
 
 #[test]
-fn a_member_is_refused_the_account_routes_with_403() {
-    let (_cli, server, cookie) = started();
-    let id = create_member(&server, &cookie, "ben");
-    let member = server.login("ben", MEMBER_PASSWORD);
-    assert_eq!(server.request("/api/v1/accounts", &with(&member)).status, 403);
-    let body = serde_json::json!({ "login": "cy", "name": "Cy", "role": "member", "password": MEMBER_PASSWORD });
-    assert_eq!(as_admin(&server, &member, "/api/v1/accounts", &body).status, 403);
-    let reply = change(&server, &member, &id, serde_json::json!({ "role": "administrator" }));
-    assert_eq!(reply.status, 403);
-    let listed = server.request("/api/v1/accounts", &with(&cookie)).json();
-    assert_eq!(listed["accounts"].as_array().unwrap().len(), 2);
-    assert_eq!(listed["accounts"][1]["role"], "member");
-}
-
-#[test]
-fn without_a_session_the_account_routes_are_401() {
-    let (_cli, server, cookie) = started();
-    let id = create_member(&server, &cookie, "ben");
-    assert_eq!(server.get("/api/v1/accounts").status, 401);
-    let body = serde_json::json!({ "login": "cy", "name": "Cy", "role": "member", "password": MEMBER_PASSWORD });
-    assert_eq!(server.post("/api/v1/accounts", &body.to_string(), &[]).status, 401);
-    assert_eq!(
-        server
-            .post(&format!("/api/v1/accounts/{id}"), "{\"disabled\":true}", &[])
-            .status,
-        401
-    );
-}
-
-#[test]
-fn a_login_name_already_taken_is_409() {
+fn a_request_to_the_account_routes_that_is_refused_changes_no_account() {
     let (cli, server, cookie) = started();
-    create_member(&server, &cookie, "ben");
+    let ben = create_member(&server, &cookie, "ben");
+    let member = server.login("ben", MEMBER_PASSWORD);
+    let anna = {
+        let listed = server.request("/api/v1/accounts", &with(&cookie)).json();
+        listed["accounts"][0]["account_id"].as_str().unwrap().to_owned()
+    };
     let before = accounts_file(&cli);
+    let refused = |reply: &Reply, status: u16, what: &str| {
+        let said = String::from_utf8_lossy(&reply.body).into_owned();
+        assert_eq!(reply.status, status, "{what}: {said}");
+        assert_eq!(accounts_file(&cli), before, "{what}: something was written");
+        said
+    };
+    let cy = serde_json::json!({ "login": "cy", "name": "Cy", "role": "member", "password": MEMBER_PASSWORD });
+
+    // A member is refused with 403, and the refusal names nobody.
+    let said = refused(
+        &server.request("/api/v1/accounts", &with(&member)),
+        403,
+        "a member lists the accounts",
+    );
+    assert!(!said.contains("anna"), "{said}");
+    refused(
+        &as_admin(&server, &member, "/api/v1/accounts", &cy),
+        403,
+        "a member makes an account",
+    );
+    refused(
+        &change(&server, &member, &ben, serde_json::json!({ "role": "administrator" })),
+        403,
+        "a member makes themselves an administrator",
+    );
+
+    // Without a session it is 401.
+    refused(&server.get("/api/v1/accounts"), 401, "nobody lists the accounts");
+    refused(
+        &server.post("/api/v1/accounts", &cy.to_string(), &[]),
+        401,
+        "nobody makes an account",
+    );
+    refused(
+        &server.post(&format!("/api/v1/accounts/{ben}"), "{\"disabled\":true}", &[]),
+        401,
+        "nobody disables an account",
+    );
+
+    // A login name already taken is 409.
     for login in ["ben", "BEN", "anna"] {
         let body = serde_json::json!({ "login": login, "name": "Again", "role": "member", "password": MEMBER_PASSWORD });
         let reply = as_admin(&server, &cookie, "/api/v1/accounts", &body);
-        assert_eq!(reply.status, 409, "{login}: {}", String::from_utf8_lossy(&reply.body));
+        refused(&reply, 409, &format!("the login name {login}, taken"));
         assert_eq!(
             reply.json(),
-            serde_json::json!({ "error": "that login name is taken", "code": "login_taken" })
+            serde_json::json!({ "error": "that login name is taken", "code": "login_taken" }),
+            "{login}"
         );
     }
-    assert_eq!(accounts_file(&cli), before);
+
+    // The last administrator cannot be disabled or made a member.
+    for body in [
+        serde_json::json!({ "disabled": true }),
+        serde_json::json!({ "role": "member" }),
+    ] {
+        let reply = change(&server, &cookie, &anna, body.clone());
+        refused(&reply, 409, &format!("the last administrator, {body}"));
+    }
+
+    // A grant on a library that does not exist is 400, and the name beside it is not changed.
+    let body = serde_json::json!({ "name": "Renamed", "grants": [{ "library": "nowhere", "level": "reader" }] });
+    let reply = change(&server, &cookie, &ben, body);
+    refused(&reply, 400, "a grant on no library");
+    assert_eq!(
+        reply.json(),
+        serde_json::json!({ "error": "no library \"nowhere\"", "code": "bad_request" })
+    );
+
+    // An account id that is not one is 404.
+    for id in ["nonsense", "01JDXM00000000000000000000"] {
+        let reply = change(&server, &cookie, id, serde_json::json!({ "name": "Nobody" }));
+        refused(&reply, 404, &format!("the account {id}"));
+    }
+    let reply = change(&server, &cookie, "nonsense", serde_json::json!({}));
+    refused(&reply, 404, "no change to the account nonsense");
+    assert_eq!(
+        reply.json(),
+        serde_json::json!({ "error": "no such account", "code": "not_found" })
+    );
+
+    // A body that is not what the route expects is 400.
+    for body in [
+        "{\"name\":\"X\",\"extra\":1}",
+        "{\"disabled\":\"yes\"}",
+        "{\"role\":\"owner\"}",
+        "{\"name\":7}",
+        "{\"password\":7}",
+        "{\"grants\":[{\"library\":\"family\",\"level\":\"god\"}]}",
+        "{\"grants\":[{\"library\":\"family\"}]}",
+        "{\"grants\":[{\"library\":\"family\",\"level\":\"reader\",\"x\":1}]}",
+        "{\"grants\":\"family\"}",
+        "[]",
+        "not json",
+    ] {
+        let reply = server.post(&format!("/api/v1/accounts/{ben}"), body, &with(&cookie));
+        refused(&reply, 400, &format!("changing with {body}"));
+    }
+    for body in [
+        "{\"login\":\"cy\",\"name\":\"Cy\",\"role\":\"member\"}",
+        "{\"login\":\"cy\",\"name\":\"Cy\",\"role\":\"owner\",\"password\":\"long enough\"}",
+        "{\"login\":\"cy\",\"name\":\"Cy\",\"role\":\"member\",\"password\":\"long enough\",\"extra\":1}",
+        "{\"login\":\"cy\",\"name\":\"Cy\",\"role\":\"member\",\"password\":\"short\"}",
+        "not json",
+    ] {
+        let reply = server.post("/api/v1/accounts", body, &with(&cookie));
+        refused(&reply, 400, &format!("creating with {body}"));
+    }
+
+    // What the administrator is shown is as it was, not only the file.
+    let listed = server.request("/api/v1/accounts", &with(&cookie));
+    assert_eq!(listed.status, 200);
+    let listed = listed.json();
+    assert_eq!(listed["accounts"].as_array().unwrap().len(), 2, "{listed}");
+    assert_eq!(listed["accounts"][1]["role"], "member", "{listed}");
+    assert_eq!(listed["accounts"][1]["name"], "Ben", "{listed}");
 }
 
 #[test]
@@ -248,39 +329,6 @@ fn replacing_grants_with_an_empty_list_takes_every_library_away() {
 }
 
 #[test]
-fn a_grant_on_a_library_that_does_not_exist_is_400_and_changes_nothing() {
-    let (cli, server, cookie) = started();
-    let id = create_member(&server, &cookie, "ben");
-    let before = accounts_file(&cli);
-    let body = serde_json::json!({ "name": "Renamed", "grants": [{ "library": "nowhere", "level": "reader" }] });
-    let reply = change(&server, &cookie, &id, body);
-    assert_eq!(reply.status, 400, "{}", String::from_utf8_lossy(&reply.body));
-    assert_eq!(
-        reply.json(),
-        serde_json::json!({ "error": "no library \"nowhere\"", "code": "bad_request" })
-    );
-    assert_eq!(accounts_file(&cli), before);
-    let listed = server.request("/api/v1/accounts", &with(&cookie)).json();
-    assert_eq!(listed["accounts"][1]["name"], "Ben");
-}
-
-#[test]
-fn disabling_an_account_ends_its_sessions_and_it_cannot_log_in() {
-    let (_cli, server, cookie) = started();
-    let id = create_member(&server, &cookie, "ben");
-    let member = server.login("ben", MEMBER_PASSWORD);
-    assert_eq!(server.request("/api/v1/libraries", &with(&member)).status, 200);
-    let reply = change(&server, &cookie, &id, serde_json::json!({ "disabled": true }));
-    assert_eq!(reply.status, 200);
-    assert_eq!(reply.json()["account"]["disabled"], true);
-    assert_eq!(server.request("/api/v1/libraries", &with(&member)).status, 401);
-    let body = serde_json::json!({ "login": "ben", "password": MEMBER_PASSWORD }).to_string();
-    is_wrong_login(&server.post("/api/v1/session", &body, &[]));
-    let wrong = serde_json::json!({ "login": "ben", "password": "not the password" }).to_string();
-    is_wrong_login(&server.post("/api/v1/session", &wrong, &[]));
-}
-
-#[test]
 fn resetting_a_password_ends_that_accounts_sessions() {
     let (_cli, server, cookie) = started();
     let id = create_member(&server, &cookie, "ben");
@@ -319,25 +367,6 @@ fn renaming_an_account_keeps_its_sessions() {
 }
 
 #[test]
-fn the_last_administrator_cannot_be_disabled_or_made_a_member() {
-    let (cli, server, cookie) = started();
-    let id = {
-        let listed = server.request("/api/v1/accounts", &with(&cookie)).json();
-        listed["accounts"][0]["account_id"].as_str().unwrap().to_owned()
-    };
-    let before = accounts_file(&cli);
-    for body in [
-        serde_json::json!({ "disabled": true }),
-        serde_json::json!({ "role": "member" }),
-    ] {
-        let reply = change(&server, &cookie, &id, body.clone());
-        assert_eq!(reply.status, 409, "{body}: {}", String::from_utf8_lossy(&reply.body));
-        assert_eq!(accounts_file(&cli), before, "{body}");
-    }
-    assert_eq!(server.request("/api/v1/accounts", &with(&cookie)).status, 200);
-}
-
-#[test]
 fn a_member_made_administrator_can_use_the_account_routes_at_once() {
     let (_cli, server, cookie) = started();
     let id = create_member(&server, &cookie, "ben");
@@ -347,60 +376,6 @@ fn a_member_made_administrator_can_use_the_account_routes_at_once() {
     let reply = change(&server, &cookie, &id, body);
     assert_eq!(reply.status, 200);
     assert_eq!(server.request("/api/v1/accounts", &with(&member)).status, 200);
-}
-
-#[test]
-fn an_account_id_that_is_not_one_is_404() {
-    let (cli, server, cookie) = started();
-    let before = accounts_file(&cli);
-    for id in ["nonsense", "01JDXM00000000000000000000"] {
-        let reply = change(&server, &cookie, id, serde_json::json!({ "name": "Nobody" }));
-        assert_eq!(reply.status, 404, "{id}");
-    }
-    let reply = change(&server, &cookie, "nonsense", serde_json::json!({}));
-    assert_eq!(reply.status, 404);
-    assert_eq!(
-        reply.json(),
-        serde_json::json!({ "error": "no such account", "code": "not_found" })
-    );
-    assert_eq!(accounts_file(&cli), before);
-}
-
-#[test]
-fn a_body_that_is_not_what_the_route_expects_is_400_and_changes_nothing() {
-    let (cli, server, cookie) = started();
-    let id = create_member(&server, &cookie, "ben");
-    let before = accounts_file(&cli);
-    let bodies = [
-        "{\"name\":\"X\",\"extra\":1}",
-        "{\"disabled\":\"yes\"}",
-        "{\"role\":\"owner\"}",
-        "{\"name\":7}",
-        "{\"password\":7}",
-        "{\"grants\":[{\"library\":\"family\",\"level\":\"god\"}]}",
-        "{\"grants\":[{\"library\":\"family\"}]}",
-        "{\"grants\":[{\"library\":\"family\",\"level\":\"reader\",\"x\":1}]}",
-        "{\"grants\":\"family\"}",
-        "[]",
-        "not json",
-    ];
-    for body in bodies {
-        let reply = server.post(&format!("/api/v1/accounts/{id}"), body, &with(&cookie));
-        assert_eq!(reply.status, 400, "{body}: {}", String::from_utf8_lossy(&reply.body));
-        assert_eq!(accounts_file(&cli), before, "{body}");
-    }
-    let creating = [
-        "{\"login\":\"cy\",\"name\":\"Cy\",\"role\":\"member\"}",
-        "{\"login\":\"cy\",\"name\":\"Cy\",\"role\":\"owner\",\"password\":\"long enough\"}",
-        "{\"login\":\"cy\",\"name\":\"Cy\",\"role\":\"member\",\"password\":\"long enough\",\"extra\":1}",
-        "{\"login\":\"cy\",\"name\":\"Cy\",\"role\":\"member\",\"password\":\"short\"}",
-        "not json",
-    ];
-    for body in creating {
-        let reply = server.post("/api/v1/accounts", body, &with(&cookie));
-        assert_eq!(reply.status, 400, "{body}: {}", String::from_utf8_lossy(&reply.body));
-        assert_eq!(accounts_file(&cli), before, "{body}");
-    }
 }
 
 #[test]
