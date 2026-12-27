@@ -33,13 +33,13 @@ fn restic() -> Option<(BackupTool, Option<PathBuf>)> {
     }
 }
 
-fn env_with(salt: u128, tool: &Option<PathBuf>) -> Env {
+fn env_with(apart: u128, tool: &Option<PathBuf>) -> Env {
     Env {
         storage: StorageOptions {
             backup_tool: tool.clone(),
             ..env(0).storage
         },
-        ..env(salt)
+        ..env(apart)
     }
 }
 

@@ -27,10 +27,10 @@ impl Clock for Hand {
     }
 }
 
-fn open_at(sb: &Sandbox, now: &Arc<AtomicI64>, salt: u128) -> Instance {
+fn open_at(sb: &Sandbox, now: &Arc<AtomicI64>, apart: u128) -> Instance {
     let env = Env {
         clock: Box::new(Hand(now.clone())),
-        ..env(salt)
+        ..env(apart)
     };
     Instance::open(&sb.data(), env).unwrap()
 }
