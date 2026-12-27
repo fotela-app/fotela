@@ -13,12 +13,14 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Cursor, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::SystemTime;
 
 use fotela_protocol::{AssetId, BACKUP_DOC, ContentHash, LibraryDoc, LibraryId, Locator, SidecarKey, Timestamp};
 use fotela_seal::{ContainerReader, ContainerWriter, Kind, Scope, SealError, plain_len};
 
+use crate::backup::{Copies, CopyDone};
 use crate::fsutil::{
     atomic_write, atomic_write_private, clear_staging, folders, io_err, list_folder, read_optional, remove_optional, safe_join,
     sync_dir, unique_name, valid_kind,
@@ -282,6 +284,40 @@ impl SealedStore {
         self.fence.check()?;
         let library = self.library(lib)?;
         library.originals.send(&library.scope, blob_id(loc)?, self.flush, &self.fence)
+    }
+
+    /// See [`Stores::copy_original`](crate::Stores::copy_original).
+    pub fn copy_original(
+        &self,
+        to: &Copies,
+        lib: &LibraryId,
+        loc: &Locator,
+        hash: &ContentHash,
+        stop: &AtomicBool,
+    ) -> Result<Option<CopyDone>> {
+        let (library, id) = (self.library(lib)?, blob_id(loc)?);
+        let Some(source) = library.originals.open_sealed(id)? else {
+            return Ok(Some(CopyDone::Missing));
+        };
+        let from = library.originals.local.path(id)?;
+        to.take(lib, id, &library.scope, source, &from, hash, stop)
+    }
+
+    /// See [`Stores::check_copy`](crate::Stores::check_copy).
+    pub fn check_copy(
+        &self,
+        at: &Copies,
+        lib: &LibraryId,
+        loc: &Locator,
+        hash: &ContentHash,
+        stop: &AtomicBool,
+    ) -> Result<Option<CopyDone>> {
+        at.check(lib, blob_id(loc)?, &self.library(lib)?.scope, hash, stop)
+    }
+
+    /// The name an original's copy has.
+    pub fn copy_name(&self, loc: &Locator) -> Result<String> {
+        Ok(blob_id(loc)?.to_owned())
     }
 
     /// Removes an original here that is known to be in the storage. Says whether it did.

@@ -444,6 +444,27 @@ impl Originals {
         }
     }
 
+    /// The sealed file of the original `id` as it lies, here or in the storage; none when it is
+    /// in neither place. Waits for the network.
+    pub fn open_sealed(&self, id: &str) -> Result<Option<SealedFile>> {
+        let here = || match self.local.open(id) {
+            Err(e) if is_missing(&e) => Ok(None),
+            file => file.map(|file| Some(SealedFile::Here(file))),
+        };
+        if let Some(file) = here()? {
+            return Ok(Some(file));
+        }
+        if let Some(there) = self.only_there(id)? {
+            match RemoteFile::open(there.client().clone(), there.name(id)) {
+                Ok(file) => return Ok(Some(SealedFile::There(Box::new(file)))),
+                Err(Fault::Missing) => there.doubt(id),
+                Err(fault) => return Err(unreachable(fault)),
+            }
+        }
+        // It may have come back meanwhile.
+        here()
+    }
+
     /// How long the file is, sealed as it lies there.
     pub fn len(&self, id: &str) -> Result<Option<u64>> {
         let Some(there) = self.only_there(id)? else {

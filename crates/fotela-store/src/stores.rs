@@ -2,6 +2,8 @@
 //! from the user's folder, everything else from the plain store.
 
 use crate::backup::places::Places;
+use crate::backup::{Copies, CopyDone};
+use crate::plain::EXTERNAL_LOCATOR_PREFIX;
 use crate::s3::{Cause, Ill};
 use crate::upload::Area;
 use crate::vectors::Tables;
@@ -15,6 +17,7 @@ use fotela_protocol::{AssetId, ContentHash, LibraryDoc, LibraryId, Locator, Side
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
@@ -443,6 +446,47 @@ impl Stores {
     /// See [`SealedStore::send_original`].
     pub fn send_original(&self, lib: &LibraryId, loc: &Locator) -> Result<Moved> {
         self.storing(lib)?.send_original(lib, loc)
+    }
+
+    /// Copies the original `loc` there. Waits for the network. `Err(StoreError::Unreachable)`: the
+    /// storage did not answer. `Ok(None)`: `stop` was set.
+    pub fn copy_original(
+        &self,
+        to: &Copies,
+        lib: &LibraryId,
+        loc: &Locator,
+        hash: &ContentHash,
+        stop: &AtomicBool,
+    ) -> Result<Option<CopyDone>> {
+        self.copying(lib)?.copy_original(to, lib, loc, hash, stop)
+    }
+
+    /// Reads the copy that is there and checks it the same way. Nothing is moved or renamed.
+    pub fn check_copy(
+        &self,
+        at: &Copies,
+        lib: &LibraryId,
+        loc: &Locator,
+        hash: &ContentHash,
+        stop: &AtomicBool,
+    ) -> Result<Option<CopyDone>> {
+        self.copying(lib)?.check_copy(at, lib, loc, hash, stop)
+    }
+
+    /// The name an original's copy has.
+    pub fn copy_name(&self, loc: &Locator) -> Result<String> {
+        match &self.mode {
+            Mode::Sealed(store) if !loc.as_str().starts_with(EXTERNAL_LOCATOR_PREFIX) => store.copy_name(loc),
+            _ => Err(StoreError::Unsupported("copying an original")),
+        }
+    }
+
+    /// The store whose originals can be copied: with or without a storage.
+    fn copying(&self, lib: &LibraryId) -> Result<&SealedStore> {
+        match &self.mode {
+            Mode::Sealed(store) if !self.external.contains_key(lib) => Ok(store),
+            _ => Err(StoreError::Unsupported("copying an original")),
+        }
     }
 
     /// See [`SealedStore::drop_sent`].

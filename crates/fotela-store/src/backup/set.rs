@@ -12,7 +12,8 @@
 use super::restic::{Progress, Push, Pushed, Repo, ToolError};
 use crate::fsutil::{atomic_write_private, io_err, unique_name};
 use crate::{BlobStat, BlobStore, DocScope, Durability, Fence, Keys, MetaStore, Result, SealedStore, StoreError, Stores};
-use fotela_protocol::{ContentHash, LibraryDoc, LibraryId, Locator, SidecarFile};
+use fotela_protocol::{BlobEntry, ContentHash, LibraryDoc, LibraryId, Locator, Sidecar, SidecarFile};
+use fotela_seal::sealed_len;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::fs;
@@ -37,6 +38,15 @@ pub struct Cut {
     sealed: Vec<String>,
     /// The keyring on the disk is not the one in memory, which the cut has.
     keyring: Option<Problem>,
+}
+
+impl Cut {
+    /// Puts a document of the backup's own into it.
+    pub fn add(&mut self, name: &str, bytes: &[u8]) -> Result<()> {
+        atomic_write_private(&self.dir.join(name), bytes, false)?;
+        self.files.push(name.to_owned());
+        Ok(())
+    }
 }
 
 impl Drop for Cut {
@@ -99,13 +109,33 @@ struct Originals {
     problems: Vec<Problem>,
 }
 
+/// An original that goes beside restic's files, as its library has them in a storage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Original {
+    pub library: LibraryId,
+    pub asset_id: String,
+    pub locator: Locator,
+    pub hash: ContentHash,
+    /// How long its sealed file has to be.
+    pub sealed: u64,
+}
+
 /// What one backup reads where it lies.
 pub struct FileSet {
     /// Sidecars and sealed segments, relative to the data directory.
     plain: Vec<String>,
     own: Originals,
     external: BTreeMap<LibraryId, Originals>,
+    /// Of the libraries with a storage, in the order of the asset ids.
+    beside: Vec<Original>,
     libraries: Vec<LibraryDoc>,
+}
+
+impl FileSet {
+    /// The originals that restic is not given.
+    pub fn beside(&self) -> &[Original] {
+        &self.beside
+    }
 }
 
 /// How one push runs.
@@ -334,6 +364,23 @@ pub fn set_aside(root: &Path, keys: Option<&Keys>, name: &str, aside: &str) -> R
     Ok(text)
 }
 
+fn beside_of(library: &LibraryId, sidecar: &Sidecar) -> Vec<Original> {
+    let one = |blob: &BlobEntry| Original {
+        library: library.clone(),
+        asset_id: sidecar.asset_id.to_string(),
+        locator: blob.locator.clone(),
+        hash: blob.content_hash.clone(),
+        sealed: sealed_len(blob.size),
+    };
+    sidecar.blobs.iter().map(one).collect()
+}
+
+/// New photos come last, so that a list differs little from the one before. The originals of one
+/// photo stay in the order of its sidecar.
+fn in_order(originals: &mut [Original]) {
+    originals.sort_by(|a, b| a.asset_id.cmp(&b.asset_id));
+}
+
 impl BackupSource {
     /// Sidecars, the originals they name, and the cut's sealed segments. Call
     /// after the cut was taken.
@@ -342,6 +389,7 @@ impl BackupSource {
             plain: cut.sealed.clone(),
             own: Originals::default(),
             external: BTreeMap::new(),
+            beside: Vec::new(),
             libraries: cut.libraries.clone(),
         };
         set.own.problems.extend(cut.keyring.clone());
@@ -364,6 +412,9 @@ impl BackupSource {
                     None => &mut set.own,
                 };
                 match bytes.ok().flatten().and_then(|b| SidecarFile::parse(&b).ok()) {
+                    Some(SidecarFile::Asset(sidecar)) if self.stores.has_storage(id) => {
+                        set.beside.extend(beside_of(id, &sidecar));
+                    }
                     Some(SidecarFile::Asset(sidecar)) => {
                         for blob in &sidecar.blobs {
                             self.expect(lib, sidecar.asset_id.as_str(), blob, originals);
@@ -380,11 +431,36 @@ impl BackupSource {
                 set.plain.push(name);
             }
         }
+        in_order(&mut set.beside);
         Ok(set)
     }
 
+    /// The data directory itself.
+    pub fn stores(&self) -> &Stores {
+        &self.stores
+    }
+
+    /// The originals that go beside restic's files, as their sidecars name them now. A sidecar
+    /// that cannot be read is passed over: [`BackupSource::files`] names it.
+    pub fn originals_beside(&self) -> Result<Vec<Original>> {
+        let mut all = Vec::new();
+        for id in self.stores.libraries()?.iter().map(|lib| &lib.library_id) {
+            if !self.stores.has_storage(id) {
+                continue;
+            }
+            for key in self.stores.list_sidecars(id)? {
+                let bytes = self.stores.get_sidecar(id, &key?).ok().flatten();
+                if let Some(SidecarFile::Asset(sidecar)) = bytes.and_then(|b| SidecarFile::parse(&b).ok()) {
+                    all.extend(beside_of(id, &sidecar));
+                }
+            }
+        }
+        in_order(&mut all);
+        Ok(all)
+    }
+
     /// One original a sidecar names: into the list, and into the problems when it is not as described.
-    fn expect(&self, lib: &LibraryDoc, asset_id: &str, blob: &fotela_protocol::BlobEntry, into: &mut Originals) {
+    fn expect(&self, lib: &LibraryDoc, asset_id: &str, blob: &BlobEntry, into: &mut Originals) {
         let id = &lib.library_id;
         let mut wrong = |wrong| {
             into.problems.push(Problem {
