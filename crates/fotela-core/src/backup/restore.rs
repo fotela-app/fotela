@@ -798,8 +798,14 @@ pub fn restore_with(env: crate::Env, options: RestoreOptions, how: &Copying<'_>)
         };
         in_storage = Some(sent.report);
     }
-    // What makes it a data directory.
     let finish = || -> Result<()> {
+        // Of the backup, and no document of a data directory.
+        let listed = restoring.join(ORIGINALS_LIST);
+        if listed.is_file() {
+            fs::remove_file(&listed).map_err(io_err(&listed))?;
+        }
+        complete_restored(&target, keys.as_ref())?;
+        // What makes it a data directory, so all that one needs is there by now.
         let instance_doc = restoring.join(INSTANCE);
         if instance_doc.is_file() {
             let bytes = fs::read(&instance_doc).map_err(io_err(&instance_doc))?;
@@ -815,16 +821,8 @@ pub fn restore_with(env: crate::Env, options: RestoreOptions, how: &Copying<'_>)
         Some(sent) => restore_storage::not_finished_after_sending(&target, sent, &e),
         None => e,
     })?;
-    if storage.is_some() {
-        failpoint::hit("restore.instance_written");
-    }
-    // Of the backup, and no document of a data directory.
-    let listed = restoring.join(ORIGINALS_LIST);
-    if listed.is_file() {
-        fs::remove_file(&listed).map_err(io_err(&listed))?;
-    }
+    failpoint::hit("restore.instance_written");
     fs::remove_dir(&restoring).map_err(io_err(&restoring))?;
-    complete_restored(&target, keys.as_ref())?;
 
     // Opening builds the index; `FOTELA_CACHE` applies.
     let kind = fotela_store::fs_kind(&target).map_err(io_err(&target))?;

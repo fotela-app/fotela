@@ -19,7 +19,7 @@ const PASSWORD: &str = "correct horse battery staple";
 const OTHER_INSTANCE: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 
 /// The folder holding the real restic, or `None` after saying `NOT TESTED`.
-fn restic() -> Option<PathBuf> {
+pub(crate) fn restic() -> Option<PathBuf> {
     let dir = std::env::var_os("FOTELA_BACKUP_TOOL_DIR").map(PathBuf::from);
     let works = dir.as_ref().is_some_and(|d| {
         Command::new(d.join("restic"))
@@ -115,10 +115,10 @@ fn folder_snapshot(root: &Path) -> Vec<(String, u64, std::time::SystemTime, Vec<
     out
 }
 
-struct Set {
-    cli: Cli,
-    tool: PathBuf,
-    repo: PathBuf,
+pub(crate) struct Set {
+    pub(crate) cli: Cli,
+    pub(crate) tool: PathBuf,
+    pub(crate) repo: PathBuf,
 }
 
 impl Set {
@@ -140,7 +140,7 @@ impl Set {
         Some(Set { cli, tool, repo })
     }
 
-    fn push(&self) -> String {
+    pub(crate) fn push(&self) -> String {
         let run = self.cli.run_with_input(&["backup", "push", "--json"], "");
         assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
         let report = run.json();
@@ -148,11 +148,11 @@ impl Set {
         report["backup_id"].as_str().unwrap().to_owned()
     }
 
-    fn copy(&self, name: &str) -> PathBuf {
+    pub(crate) fn copy(&self, name: &str) -> PathBuf {
         self.cli.dir.path().join(name)
     }
 
-    fn restore(&self, target: &Path, extra: &[&str]) -> Run {
+    pub(crate) fn restore(&self, target: &Path, extra: &[&str]) -> Run {
         let mut args = vec![
             "backup",
             "restore",
@@ -176,7 +176,7 @@ impl Set {
 }
 
 /// Run a command on another data directory than the source's.
-fn on(cli: &Cli, data: &Path, args: &[&str]) -> Run {
+pub(crate) fn on(cli: &Cli, data: &Path, args: &[&str]) -> Run {
     cli.run_with(args, &[("FOTELA_DATA", data.as_os_str())])
 }
 
