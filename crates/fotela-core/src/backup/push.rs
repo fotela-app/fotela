@@ -203,7 +203,11 @@ impl Begun {
                 // The backup folder may have been changed since the copying ahead.
                 let copied = match copied {
                     Some(copied) if copied.is_in(&dir) => copied,
-                    _ => Copied::take(&source, &dir, how)?,
+                    // The other folder is given back first.
+                    other => {
+                        drop(other);
+                        Copied::take(&source, &dir, how)?
+                    }
                 };
                 let lists: Vec<&str> = (earlier.iter().rev())
                     .filter(|(_, t)| t.part == Part::Cut && t.copies.is_some())

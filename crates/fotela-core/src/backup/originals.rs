@@ -16,7 +16,7 @@ use fotela_store::{Known, StoreError, Stores};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 const AT_ONCE: usize = 4;
@@ -228,7 +228,7 @@ impl From<CopyDone> for Got {
 /// The folder's copies, held, and what is known of them so far.
 pub struct Copied {
     copies: Copies,
-    busy: Busy,
+    busy: Arc<Busy>,
     dir: String,
     how: How,
     got: BTreeMap<Key, Got>,
@@ -248,10 +248,10 @@ impl Copied {
     /// Waits for nobody: refused while another program works in the copies.
     pub(super) fn take(source: &BackupSource, dir: &str, how: How) -> Result<Copied> {
         let busy = match Busy::take(Path::new(dir), "backup")? {
-            Taken::Got(busy) => busy,
+            Taken::Got(busy) => Arc::new(busy),
             Taken::Held(held) => return Err(super::held(dir, &held)),
         };
-        let copies = Copies::at(Path::new(dir), how.durable);
+        let copies = Copies::held(Path::new(dir), how.durable, busy.clone());
         for lib in source.stores().libraries()? {
             if source.stores().has_storage(&lib.library_id) {
                 copies.tidy(&lib.library_id)?;
@@ -304,7 +304,11 @@ impl Copied {
     /// Those that still wait in the data directory go first, and also when the storage is away: they
     /// may be nowhere else.
     fn copy(&mut self, stores: &Stores, all: &[Named], progress: Report<'_>, stop: &AtomicBool) -> Result<()> {
-        let is_here = |one: &Named| matches!(stores.known(&one.key.0, &one.original.locator), Ok(Known::Here(_)));
+        // An error is one of a file that lies here.
+        let is_here = |one: &Named| {
+            let known = stores.known(&one.key.0, &one.original.locator);
+            !matches!(known, Ok(Known::There | Known::Lost))
+        };
         let (mut all, there): (Vec<_>, Vec<_>) = all.iter().cloned().partition(is_here);
         let here = all.len();
         all.extend(there);
@@ -420,10 +424,16 @@ impl Copied {
                 Work::Copy => stores.copy_original(&self.copies, library, locator, hash, stop),
                 Work::Check => stores.check_copy(&self.copies, library, locator, hash, stop),
             };
+            if done.is_err() {
+                self.still_ours()?;
+            }
             match done {
                 Ok(None) => return Err(stopped()),
                 Ok(Some(done)) => {
-                    desk.worked();
+                    // One from this disk says nothing about the storage.
+                    if needs_storage {
+                        desk.worked();
+                    }
                     if matches!(what, Work::Copy) {
                         failpoint::hit("backup.copied_one");
                     }
@@ -494,7 +504,7 @@ impl Desk {
         let now = Instant::now();
         if state.until.is_none_or(|until| now >= until) {
             state.failures += 1;
-            state.away = state.failures >= FAILURES;
+            state.away |= state.failures >= FAILURES;
             state.until = Some(now + self.pause);
         }
     }
@@ -653,5 +663,37 @@ impl Beside {
             });
         }
         Ok((OriginalsList(list), problems))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_storage_that_was_given_up_stays_given_up() {
+        let desk = Desk {
+            pause: Duration::ZERO,
+            here: 1,
+            state: Mutex::new(State {
+                next: 0,
+                away: false,
+                failures: 0,
+                until: None,
+                fatal: None,
+                got: vec![Got::Away; 3],
+                progress: Progress::default(),
+            }),
+        };
+        for _ in 0..FAILURES {
+            assert!(!desk.is_over(true));
+            desk.failed();
+        }
+        // Those that were asked for before end only now, one well and one not.
+        desk.worked();
+        desk.failed();
+        assert!(desk.is_over(true));
+        assert!(!desk.is_over(false), "what lies here is still copied");
+        assert_eq!((desk.next(), desk.next()), (Some(0), None));
     }
 }

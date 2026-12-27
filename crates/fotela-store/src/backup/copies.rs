@@ -1,19 +1,21 @@
 //! The sealed originals that a backup folder holds beside restic's files, for a library whose
 //! originals are in a storage: `originals/<library id>/<xx>/<name>`, each byte for byte as it lay.
-//! `<name>.damaged` is one that is known not to be whole, `<name>.part` one that is being written.
+//! `<name>.damaged` is one that is known not to be whole, `<name>.<word>.part` one that is being
+//! written.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, Metadata};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use fotela_protocol::{ContentHash, LibraryId};
 use fotela_seal::{ContainerReader, Kind, Scope};
 
-use crate::fsutil::{create_dirs, folders, io_err, remove_optional, sync_dir};
+use super::busy::Busy;
+use crate::fsutil::{create_dirs, folders, io_err, remove_optional, sync_dir, unique_name};
 use crate::upload::space_at;
 use crate::{Result, StoreError, is_damage};
 
@@ -27,6 +29,8 @@ const PIECE: usize = 1 << 20;
 pub struct Copies {
     folder: PathBuf,
     flush: bool,
+    /// Without it the copies are only looked at, or whoever calls has asked.
+    claim: Option<Arc<Busy>>,
     /// Folders whose entries changed since the last [`sync`](Self::sync).
     dirty: Mutex<BTreeSet<PathBuf>>,
 }
@@ -76,7 +80,16 @@ impl Copies {
         Copies {
             folder: folder.to_owned(),
             flush,
+            claim: None,
             dirty: Mutex::default(),
+        }
+    }
+
+    /// The same for one who copies into it while `claim` is held.
+    pub fn held(folder: &Path, flush: bool, claim: Arc<Busy>) -> Copies {
+        Copies {
+            claim: Some(claim),
+            ..Copies::at(folder, flush)
         }
     }
 
@@ -259,7 +272,8 @@ impl Copies {
         let dir = path.parent().expect("a folder of names");
         create_dirs(dir, self.flush)?;
         // Declared before the file: on Windows a file that is open is not removed.
-        let part = Part(path.with_extension(PART));
+        // With a word of its own: one who lost the folder in its sleep may still write another.
+        let part = Part(path.with_extension(format!("{}.{PART}", unique_name(""))));
         let file = File::create(&part.0).map_err(io_err(&part.0))?;
         let tee = Tee::new(source, Some(&file));
         let Some(done) = tee.check(scope, name, hash, stop, from, &part.0)? else {
@@ -269,6 +283,12 @@ impl Copies {
             file.sync_all().map_err(io_err(&part.0))?;
         }
         drop(file);
+        // Copying one may have taken so long that the folder is somebody else's by now.
+        if let Some(claim) = &self.claim
+            && !claim.is_ours()?
+        {
+            return Err(StoreError::Other("another program took the backup folder over".into()));
+        }
         let damaged = path.with_extension(DAMAGED);
         let is_whole = matches!(done, CopyDone::Whole { .. });
         // A damaged one takes no name: a whole copy that is there stays.
@@ -520,6 +540,7 @@ mod tests {
     use fotela_seal::{RecoveryCode, Typed};
 
     use super::*;
+    use crate::backup::busy::Taken;
     use crate::s3::pretend::{Pretend, Trouble};
     use crate::s3::{Client, Patience};
     use crate::{BlobStore, Durability, Fence, Keys, NameHint, SealedStore, Storage, Stores};
@@ -925,5 +946,33 @@ mod tests {
             ..Default::default()
         });
         assert!(matches!(w.send(&photo), Err(StoreError::Unreachable(_))));
+    }
+
+    #[test]
+    fn one_who_lost_the_folder_while_copying_changes_nothing_in_it() {
+        let w = World::new();
+        let (kept, new) = (w.moved(&content(70_000)), w.moved(&content(80_000)));
+        w.copy(&kept).unwrap();
+        let Taken::Got(claim) = Busy::take(w.folder.path(), "backup").unwrap() else {
+            panic!("nobody has it");
+        };
+        let held = Copies::held(w.folder.path(), true, Arc::new(claim));
+        let copy = |photo: &Original| {
+            let stop = AtomicBool::new(false);
+            w.stores.copy_original(&held, &w.lib, &photo.loc, &photo.hash, &stop)
+        };
+        assert!(matches!(copy(&kept), Ok(Some(CopyDone::Whole { .. }))));
+
+        fs::write(w.folder.path().join("originals/.busy/9"), "another\nbackup\n1\n").unwrap();
+        // What the other one is writing, and a damaged copy it may have put aside.
+        let theirs = w.at(&new).with_extension("1-2-3.part");
+        fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+        fs::write(&theirs, b"half of it").unwrap();
+        fs::write(w.at(&kept).with_extension("damaged"), b"put aside").unwrap();
+        let before = w.files();
+        for photo in [&kept, &new] {
+            assert!(copy(photo).is_err());
+            assert_eq!(w.files(), before);
+        }
     }
 }

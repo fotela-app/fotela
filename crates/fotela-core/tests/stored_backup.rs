@@ -388,7 +388,8 @@ fn a_storage_that_is_away_gives_an_incomplete_backup_with_the_metadata() {
 
 #[test]
 fn originals_that_wait_here_are_copied_though_the_storage_is_away() {
-    let Some(w) = World::new(3) else { return };
+    // More than are copied at a time, so that they would keep the others waiting.
+    let Some(w) = World::new(6) else { return };
     let inst = w.open_with(|env| env.storage.originals = OriginalsChoice::Moved);
     let import = |n: u32| {
         w.sb.write(&format!("{n}.jpg"), &photo(n));
@@ -401,11 +402,19 @@ fn originals_that_wait_here_are_copied_though_the_storage_is_away() {
         ..Default::default()
     });
     let copied = ahead(&inst);
-    // The storage was given up by now.
+    assert_eq!(w.copies().len(), 2);
+    // The storage was given up by now. Of the second one only this is left, which no photo is.
     import(22);
+    let here = w.sb.data().join("originals");
+    let before = list(&here);
+    import(23);
+    let last = list(&here).into_iter().find(|file| !before.contains(file)).unwrap();
+    fs::write(here.join(&last), b"cut short").unwrap();
     let report = inst.backup_begin().unwrap().with(Some(copied)).run(&quietly, &go()).unwrap();
-    assert_eq!(wrongs(&report), ["unreadable"; 3]);
-    assert_eq!((report.copied, w.copies().len()), (3, 3));
+    assert_eq!(wrongs(&report).iter().filter(|wrong| **wrong == "unreadable").count(), 6);
+    assert_eq!((report.copied, w.copies().len()), (3, 4));
+    let aside = format!("{}.damaged", last.rsplit('/').next().unwrap());
+    assert_eq!(w.copies()[&aside], b"cut short");
     assert_eq!(
         w.list()
             .0
@@ -424,7 +433,13 @@ fn a_copy_nobody_listed_that_cannot_be_read_is_copied_again() {
     drop(ahead(&w.open()));
     let copy = w.copy(w.copies().keys().next().unwrap());
     fs::set_permissions(&copy, fs::Permissions::from_mode(0o000)).unwrap();
-    is_whole(&w.push());
+    if fs::read(&copy).is_ok() {
+        println!("NOT TESTED: this user reads files it has no permission for (root?)");
+        return;
+    }
+    let report = w.push();
+    is_whole(&report);
+    assert_eq!(report.copied, 1);
     assert_eq!(w.copies(), w.stored());
 }
 
