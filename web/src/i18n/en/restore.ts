@@ -92,6 +92,7 @@ export const restore = {
   copySearch: "It does not use the shared search helper of the original.",
   copyWorkers: "It does not use the photo workers of the original.",
   copySignIn: "It does not use the sign-in service of the original. An account that signed in with it needs a password: `fotela account password`.",
+  copyOriginals: "It keeps its originals in its own folder, not in the storage of the original.",
   copyNotComplete: "The backup it was made from is not complete.",
   copyErrors: { one: "The copy is made, but the check found 1 problem", other: "The copy is made, but the check found {count} problems" },
   copyErrorsHint: "Run fotela verify on the copy to see what is wrong.",

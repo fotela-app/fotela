@@ -518,13 +518,15 @@ pub struct SetAside {
     pub kept: Vec<u8>,
     /// What is set aside: the tables alone, under the head comment.
     pub aside: Vec<u8>,
-    /// Whether `[serve]` is among it, `[search_helper]`, `[[workers]]`, `[fixed]`, `[operator]` and `[sign_in]`.
+    /// Whether `[serve]` is among it, `[search_helper]`, `[[workers]]`, `[fixed]`, `[operator]`,
+    /// `[sign_in]` and `[originals]`.
     pub serve: bool,
     pub search_helper: bool,
     pub workers: bool,
     pub fixed: bool,
     pub operator: bool,
     pub sign_in: bool,
+    pub originals: bool,
 }
 
 /// A `config.toml` restored from a backup, with the tables that belong to
@@ -535,7 +537,8 @@ pub struct SetAside {
 /// as the original's household and send its photos to a worker; and `[fixed]`
 /// and `[operator]`, so that a library taken home is its administrator's to
 /// set up and does not answer where the original did; and `[sign_in]`, so
-/// that no service opens a copy it was not set up for. A file that
+/// that no service opens a copy it was not set up for; and `[originals]`, as the
+/// copy has every original itself and the storage is the original's. A file that
 /// cannot be read is set aside whole and the copy starts from the default.
 /// `None` when it has none of them.
 pub fn set_aside(bytes: &[u8]) -> Option<SetAside> {
@@ -549,10 +552,11 @@ pub fn set_aside(bytes: &[u8]) -> Option<SetAside> {
             fixed: false,
             operator: false,
             sign_in: false,
+            originals: false,
         });
     };
     let mut aside = toml::Table::new();
-    for key in [SERVE, SEARCH_HELPER, WORKERS, FIXED, OPERATOR, SIGN_IN] {
+    for key in [SERVE, SEARCH_HELPER, WORKERS, FIXED, OPERATOR, SIGN_IN, ORIGINALS] {
         if let Some(value) = table.remove(key) {
             aside.insert(key.to_owned(), value);
         }
@@ -569,6 +573,7 @@ pub fn set_aside(bytes: &[u8]) -> Option<SetAside> {
         fixed: aside.contains_key(FIXED),
         operator: aside.contains_key(OPERATOR),
         sign_in: aside.contains_key(SIGN_IN),
+        originals: aside.contains_key(ORIGINALS),
         aside: render(&head, &aside).ok()?,
     })
 }

@@ -603,6 +603,7 @@ const copyFindings = object({
   "search_helper_set_aside?": bool,
   "workers_set_aside?": bool,
   "sign_in_set_aside?": bool,
+  "originals_set_aside?": bool,
   "external_not_restored?": list(str),
 });
 

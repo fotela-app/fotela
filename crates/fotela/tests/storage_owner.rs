@@ -96,3 +96,20 @@ fn a_server_that_cannot_ask_whose_the_folder_is_serves_and_sends_nothing_until_i
     );
     assert_eq!(storage.originals(), Vec::<String>::new());
 }
+
+#[test]
+fn a_data_directory_whose_originals_are_in_a_storage_does_not_open_without_its_setting() {
+    let cli = Cli::with_storage();
+    drop(start(&cli));
+    let config = cli.data().join("config.toml");
+    let before = std::fs::read_to_string(&config).unwrap();
+    let without = &before[..before.find("[originals]").unwrap()];
+    std::fs::write(&config, without).unwrap();
+    for args in [&["verify"][..], &["repair"], &["serve", "--port", "0"]] {
+        let refused = on(&cli, args);
+        assert_eq!(refused.code, 2, "{args:?}: {}", refused.stderr);
+        assert!(refused.stderr.contains("[originals] is missing"), "{}", refused.stderr);
+    }
+    std::fs::write(&config, before).unwrap();
+    on(&cli, &["verify"]).ok();
+}

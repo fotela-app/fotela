@@ -417,6 +417,11 @@ fn print_restored(restored: &fotela_core::backup::RestoreReport, target: &std::p
             "nobody signs in to the copy with the sign-in service of the original, whose setting is in config.toml.restored; whoever did gets a password with `fotela account password <login>`"
         );
     }
+    if restored.originals_set_aside {
+        println!(
+            "the copy keeps its originals in its own data directory and not in the storage of the original, whose setting is in config.toml.restored; to have it take the original's place there, put that back and run `fotela originals take-over`"
+        );
+    }
     for slug in &restored.external {
         println!(
             "the files of the external library {slug} are in its own folder below --external-to; library.json still names the original folder"

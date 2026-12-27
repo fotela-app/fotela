@@ -662,6 +662,42 @@ fn a_restored_copy_has_nothing_fixed_and_no_operator() {
 }
 
 #[test]
+fn a_restored_copy_keeps_its_originals_itself_and_asks_no_storage() {
+    let Some(tool) = restic() else { return };
+    let cli = Cli::with_storage();
+    let repo = cli.dir.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    let s = Set { cli, tool, repo };
+    // Nothing moves an original: that is the server's to do.
+    let waiting = |args: &[&str]| {
+        s.cli
+            .run_with(args, &[("FOTELA_DEBUG_ORIGINALS", std::ffi::OsStr::new("on"))])
+            .ok()
+    };
+    waiting(&["import", s.cli.src().to_str().unwrap(), "--library", "family"]);
+    waiting(&["backup", "set", s.repo.to_str().unwrap()]);
+    waiting(&["backup", "push"]);
+    let target = s.copy("copy");
+    let report = s.restore(&target, &["--json"]).ok().json();
+    assert_eq!(report["originals_set_aside"], true);
+    let aside = fs::read_to_string(target.join("config.toml.restored")).unwrap();
+    assert!(aside.contains("[originals]") && aside.contains("key_file"), "{aside}");
+    let kept = fs::read_to_string(target.join("config.toml")).unwrap();
+    assert!(!kept.contains("[originals]"), "{kept}");
+    let of = |dir: &Path| fs::read_to_string(dir.join("instance.json")).unwrap();
+    assert!(of(&s.cli.data()).contains("originals_elsewhere") && !of(&target).contains("originals_elsewhere"));
+
+    let storage = s.cli.storage.as_ref().unwrap();
+    storage.asked();
+    let data = target.to_str().unwrap();
+    let verified = s.cli.run(&["--data", data, "verify", "--full"]);
+    assert_eq!(verified.code, 0, "{}{}", verified.stdout, verified.stderr);
+    assert_eq!(storage.asked(), Vec::<String>::new());
+    let human = s.restore(&s.copy("copy2"), &[]).ok();
+    assert!(human.stdout.contains("fotela originals take-over"), "{}", human.stdout);
+}
+
+#[test]
 fn a_restored_copy_names_no_sign_in_service_and_a_tied_account_there_can_be_given_a_password() {
     let Some(s) = Set::new(None) else { return };
     let create = ["account", "create", "anna", "--admin", "--outside-id", "user-0001"];
