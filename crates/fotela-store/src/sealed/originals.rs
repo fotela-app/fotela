@@ -27,7 +27,7 @@ const LEAVING: &str = ".leaving";
 
 /// A storage for originals, shared by every store of one data directory.
 pub struct Storage {
-    pub(super) client: Arc<Client>,
+    pub(crate) client: Arc<Client>,
     /// Held while a local file and its note change together. Never while the network is waited for.
     changing: Mutex<()>,
     /// `<library>/<name>` of the originals that were found missing or damaged there since the start.
@@ -104,8 +104,6 @@ impl Storage {
         })
     }
 
-    /// Whether more than half of what may lie here does, so that nothing should stay for longer
-    /// than it must.
     /// Whether a reader may ask. While the storage keeps those who ask waiting, one at a time tries
     /// it and the others are told so at once: each of them would hold up something else.
     fn may_be_asked(&self) -> Result<()> {
@@ -130,8 +128,32 @@ impl Storage {
     fn failed_to_answer(&self, waited: Duration, fault: &Fault) -> StoreError {
         let piece = self.client.piece();
         *self.quiet.lock().unwrap() = (waited >= piece / 6).then(|| Instant::now() + piece / 3);
-        self.failed_reads.fetch_add(1, Ordering::SeqCst);
+        self.doubt_it();
         StoreError::Unreachable(fault.to_string())
+    }
+
+    /// Asks for a file that is not there, only to see whether the storage answers. Waits for the
+    /// network.
+    pub fn greet(&self) {
+        if self.client.greet().is_ok() {
+            self.answered();
+        }
+    }
+
+    /// When it is to be greeted, where that is done after `pause` without a read: sooner while it
+    /// is not clear whether it is away.
+    pub fn greeted_in(&self, pause: Duration) -> Duration {
+        let health = self.client.health();
+        let pause = if health.is_doubtful() { pause / 30 } else { pause };
+        health.unread_for().map_or(Duration::ZERO, |past| pause.saturating_sub(past))
+    }
+
+    /// Has the mover find out whether the storage is away, once a read failed.
+    fn doubt_it(&self) {
+        self.failed_reads.fetch_add(1, Ordering::SeqCst);
+        if self.client.health().is_doubtful() {
+            self.stir();
+        }
     }
 
     /// Goes up whenever reading an original fails because of the storage. A decoder says only that
@@ -140,6 +162,8 @@ impl Storage {
         self.failed_reads.load(Ordering::SeqCst)
     }
 
+    /// Whether more than half of what may lie here does, so that nothing should stay for longer
+    /// than it must.
     pub fn is_tight(&self, waiting: u64, free: impl FnOnce() -> Result<Option<u64>>) -> Result<bool> {
         Ok(waiting > self.limit_now(waiting, free)? / 2)
     }
@@ -277,7 +301,7 @@ impl Read for Opened {
         self.reader.read(buf).inspect_err(|e| {
             let Some((there, id)) = &self.there else { return };
             if fault_in(e).is_some() {
-                there.storage.failed_reads.fetch_add(1, Ordering::SeqCst);
+                there.storage.doubt_it();
             } else if is_damage(e) {
                 there.doubt(id);
             }

@@ -23,6 +23,8 @@ export type Uploads = {
   running: boolean;
   /** The session ended while files were being sent: they go on once the same person has logged in again. */
   paused: boolean;
+  /** The server takes nothing for now, as the storage of the originals does not keep up. */
+  behind: boolean;
   total: number;
   finished: number;
   bytes: number;
@@ -78,6 +80,7 @@ let client: QueryClient | null = null;
 let owner: string | null = null;
 let who: string | null = null;
 let paused = false;
+let behind = false;
 let holding: ReturnType<typeof setTimeout> | null = null;
 let settling: ReturnType<typeof setTimeout> | null = null;
 let settlement: Promise<void> | null = null;
@@ -115,6 +118,7 @@ function look(): Uploads | null {
   return {
     running: under("waiting") || under("sending") || unsettled(),
     paused,
+    behind: behind && under("waiting"),
     total: jobs.length,
     finished: jobs.filter((job) => job.state === "in" || job.state === "failed").length,
     bytes: parts.reduce((sum, part) => sum + (part.done ? part.file.size : part.sent), 0),
@@ -233,6 +237,7 @@ async function work(job: Job): Promise<void> {
     const answer = await sending.answer;
     if (!mine()) return;
     job.stop = null;
+    if (answer.kind !== "busy" && answer.kind !== "lost") behind = false;
     if (answer.kind === "in") {
       part.done = true;
       job.already = (job.assets.length === 0 || job.already) && answer.already;
@@ -245,6 +250,7 @@ async function work(job: Job): Promise<void> {
       fail(job, answer.kind, answer.kind === "refused" ? answer.why : undefined);
     } else if (answer.kind === "busy") {
       putBack(job);
+      behind = answer.behind;
       hold(answer.seconds);
     } else if (answer.kind === "loggedOut") {
       for (const one of jobs) if (one.state === "sending") putBack(one);
@@ -449,6 +455,7 @@ export function forget(): void {
   toAlbum = [];
   notInAlbum = [];
   paused = false;
+  behind = false;
   owner = null;
   tell();
 }

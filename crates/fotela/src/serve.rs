@@ -447,6 +447,10 @@ pub(crate) mod code {
     /// 503 for a change while whoever runs the server has it look only: nothing about what was
     /// asked, which can be asked again later.
     pub(crate) const LOOK_ONLY: &str = "look_only";
+    /// The storage of the originals does not answer.
+    pub(crate) const STORAGE_AWAY: &str = "storage_away";
+    /// Too many originals wait for it.
+    pub(crate) const STORAGE_BEHIND: &str = "storage_behind";
     /// 403 to a guest whose collect link is switched off.
     pub(crate) const LINK_OFF: &str = "link_off";
     /// 403 to a guest whose collect link has ended.
@@ -553,13 +557,19 @@ impl From<Error> for Failure {
     fn from(e: Error) -> Self {
         match e {
             Error::LookOnly => look_only(),
-            Error::StorageBehind => Failure(StatusCode::SERVICE_UNAVAILABLE, e.to_string().into()),
+            Error::StorageBehind => Failure(
+                StatusCode::SERVICE_UNAVAILABLE,
+                Message::coded(code::STORAGE_BEHIND, e.to_string()),
+            ),
             Error::Rejected(message) => Failure(StatusCode::BAD_REQUEST, message.into()),
             e if e.is_storage_away() => {
                 eprintln!("error: {e}");
                 Failure(
                     StatusCode::SERVICE_UNAVAILABLE,
-                    "the storage of the originals cannot be reached; try again later".into(),
+                    Message::coded(
+                        code::STORAGE_AWAY,
+                        "the storage of the originals cannot be reached; try again later",
+                    ),
                 )
             }
             other => {

@@ -99,6 +99,8 @@ export const session = object({
   setup: bool,
   no_login: bool,
   "look_only?": bool,
+  /** The storage of the originals does not answer: what is only there cannot be opened. */
+  "storage_away?": bool,
   "sign_in?": object({ name: str }),
   "account?": account,
   "confirmed_s?": num,
@@ -556,7 +558,7 @@ export const serverState = object({
   folder_dialog: bool,
   /** What whoever runs the server has fixed, by name: a change to it is refused with the code `fixed`. */
   fixed: list(str),
-  "originals?": object({ waiting: num, waiting_bytes: num, "oldest?": str, late: bool, to_delete: num, stuck: bool }),
+  "originals?": object({ waiting: num, waiting_bytes: num, "oldest?": str, late: bool, to_delete: num, "trouble?": str, away: bool, "trouble_since?": str, damaged: num }),
 });
 export type ServerState = Infer<typeof serverState>;
 

@@ -18,10 +18,11 @@ use axum::Json;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use fotela_core::mover::Trouble;
 use fotela_protocol::{Mode, Timestamp};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// At most this many of what a job found are answered; its summary counts all.
 pub(crate) const MAX_FINDINGS: usize = 100;
@@ -317,8 +318,21 @@ pub(crate) struct StorageState {
     late: bool,
     /// Deleted here, and not yet in the storage.
     to_delete: u64,
-    /// The storage failed again and again and is left alone for a while; the log says why.
-    stuck: bool,
+    /// What is wrong with the storage, in one word; the log says more.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trouble: Option<&'static str>,
+    /// What is only there cannot be opened.
+    away: bool,
+    /// Since when, where that is known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trouble_since: Option<Timestamp>,
+    /// Originals damaged both here and in the storage.
+    damaged: u64,
+}
+
+fn moment(time: SystemTime) -> Option<Timestamp> {
+    let since = time.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(Timestamp::from_unix_seconds(since.as_secs() as i64))
 }
 
 /// None where the originals stay in the data directory.
@@ -329,14 +343,16 @@ pub(crate) async fn storage_state(app: &Arc<App>) -> Result<Option<StorageState>
         let status = mover.status()?;
         let waits = status.waits;
         let oldest = waits.oldest;
-        let since = oldest.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
         Ok(Some(StorageState {
             waiting: waits.originals,
             waiting_bytes: waits.bytes,
-            oldest: since.map(|t| Timestamp::from_unix_seconds(t.as_secs() as i64)),
+            oldest: oldest.and_then(moment),
             late: oldest.is_some_and(|t| t.elapsed().is_ok_and(|age| age > LATE_AFTER)),
             to_delete: waits.leaving,
-            stuck: status.problem.is_some(),
+            trouble: status.problem.as_ref().map(|problem| problem.trouble.word()),
+            away: matches!(&status.problem, Some(problem) if matches!(problem.trouble, Trouble::Away(_))),
+            trouble_since: status.problem.as_ref().and_then(|problem| moment(problem.since?)),
+            damaged: status.damaged,
         }))
     })
     .await

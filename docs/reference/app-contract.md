@@ -139,6 +139,8 @@ answer to `HEAD` still carries its `Fotela-Code` header; `304` and `416` have no
 | 503 | `busy` | The server is busy (`Retry-After`): a full login queue (1 second) or 8 uploads already being received (30 seconds) |
 | | `search_off` | Search cannot be used now: no search helper, no model, a model that failed its check, or a helper on another computer that cannot be reached or is not the paired one; `error` says which, and whether it is checked again |
 | | `look_only` | Any change, while whoever runs the server lets nothing be changed ([look only](../architecture/operator-channel.md)); reading, logging in and `has` go on. It says nothing about the photo, so an upload answered this way has no `Fotela-Outcome`: keep the photo and try again after `Retry-After` (300 seconds) |
+| | `storage_away` | An original (`/o/`) that is in a [storage](../architecture/encrypted-mode.md) which cannot be used now. It is not lost: try again later. Thumbnails go on |
+| | `storage_behind` | An upload, while too many originals wait to be moved to that storage. It says nothing about the photo, so it has no `Fotela-Outcome`: keep the photo and try again after `Retry-After` |
 | 507 | `no_space` | Not enough disk space for an upload |
 
 ## Logging in as a device
@@ -151,7 +153,7 @@ then sends the token on every request.
 | `POST /api/v1/devices` | nothing | `{"login", "password", "name"}` or `{"code", "name"}` | 201 `{"token", "device_id", "account": {"account_id", "login", "name", "role"}}` |
 | `POST /api/v1/devices/code` | session | `{}` | 201 `{"code", "origin", "ends"}`; 409 `no_address` |
 | `POST /api/v1/devices/code/cancel` | session | `{}` | 204, whether or not there was a code |
-| `GET /api/v1/session` | nothing | | `{"account"?, "no_login", "setup", "look_only"?, "sign_in"?, "confirmed_s"?}`: who the token belongs to; no `account` when nobody is logged in; `look_only` is `true` while nothing can be changed; `sign_in` is `{"name"}`, the [sign-in service](../architecture/outside-sign-in.md) of the page's login form, where there is one; `confirmed_s` is for the page only. An `account`, here and in the account views, has `outside: true` when that service signs the person in |
+| `GET /api/v1/session` | nothing | | `{"account"?, "no_login", "setup", "look_only"?, "storage_away"?, "sign_in"?, "confirmed_s"?}`: who the token belongs to; no `account` when nobody is logged in; `look_only` is `true` while nothing can be changed; `storage_away` is `true` while originals that are only in a storage cannot be opened; `sign_in` is `{"name"}`, the [sign-in service](../architecture/outside-sign-in.md) of the page's login form, where there is one; `confirmed_s` is for the page only. An `account`, here and in the account views, has `outside: true` when that service signs the person in |
 | `GET /api/v1/devices` | session | | `{"devices": [{"device_id", "name", "created", "last_used"?, "by"?}]}`, the account's own devices |
 | `DELETE /api/v1/devices/{device_id}` | session | empty, **with** `Content-Type: application/json` | 204. A device deleting itself with its own token is how an app logs out |
 

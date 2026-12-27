@@ -8,7 +8,8 @@ export type Answer =
   | { kind: "held" }
   /** The server does not want it, and why, in its own words. */
   | { kind: "refused"; why: string }
-  | { kind: "busy"; seconds: number }
+  /** Not now; `behind`: too much waits to be moved to the storage of the originals. */
+  | { kind: "busy"; seconds: number; behind: boolean }
   | { kind: "loggedOut" }
   | { kind: "notAllowed" }
   | { kind: "full" }
@@ -40,7 +41,7 @@ function read(request: XMLHttpRequest): Answer {
   if (status === 422) return { kind: "refused", why: typeof body?.error === "string" ? body.error : "" };
   if (status === 503 || status === 429) {
     const seconds = Number(request.getResponseHeader("Retry-After") ?? Number.NaN);
-    return { kind: "busy", seconds: Number.isFinite(seconds) && seconds > 0 ? seconds : 10 };
+    return { kind: "busy", seconds: Number.isFinite(seconds) && seconds > 0 ? seconds : 10, behind: request.getResponseHeader("Fotela-Code") === "storage_behind" };
   }
   if (status === 507) return { kind: "full" };
   // A proxy that got no answer from the server, or not one it understood.

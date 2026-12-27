@@ -216,26 +216,46 @@ function Kept({ state }: { state: ServerState }) {
   );
 }
 
-/** What the storage has yet to take. Late, or failing, it asks for attention: until then there is one copy. */
+const FAR_TROUBLES = ["no_answer", "key", "no_bucket", "full", "clock", "strange", "takes_nothing", "deletes_nothing", "owner_unknown", "not_read", "often", "ended"] as const;
+
+/** What the storage has yet to take, and what is wrong with it. Late, or in trouble, it asks for attention. */
 function FarStorage({ originals }: { originals: NonNullable<ServerState["originals"]> }) {
-  const { waiting, waiting_bytes, oldest, late, stuck } = originals;
-  const attention = late || stuck;
+  const { waiting, waiting_bytes, oldest, late, trouble, trouble_since: since, away, damaged } = originals;
+  const known = FAR_TROUBLES.find((one) => one === trouble);
   return (
     <Row
-      icon={attention ? <AlertIcon /> : <DriveIcon />}
+      icon={late || trouble !== undefined || damaged > 0 ? <AlertIcon /> : <DriveIcon />}
       label={t("server.farStorage")}
       hint={
         <>
+          {trouble !== undefined ? (
+            <span className="block text-ink">
+              {t(known === undefined ? "server.far.other" : `server.far.${known}`)}
+              {away ? <> {t("server.farUnopened")}</> : null}
+              {since === undefined ? null : <span data-format> {t("server.farSince", { date: formatInstant(since) })}</span>}
+              {trouble === "ended" ? null : <> {t("server.farGoesOn")}</>}
+            </span>
+          ) : null}
+          {damaged > 0 ? (
+            <span data-format className="block text-ink">
+              {t("server.farDamaged", { count: damaged })}
+            </span>
+          ) : null}
           {waiting === 0 || oldest === undefined ? (
-            t("server.farAll")
+            t(trouble === undefined ? "server.farAll" : "server.farNoneWaits")
           ) : (
             <span data-format>{t("server.farWaiting", { count: waiting, size: formatBytes(waiting_bytes), date: formatInstant(oldest) })}</span>
           )}
-          {stuck ? <> {t("server.farStuck")}</> : null}
         </>
       }
     >
-      {attention ? <Pill tone="attention">{t("server.farBehind")}</Pill> : null}
+      {away ? (
+        <Pill tone="bad">{t("server.farAway")}</Pill>
+      ) : trouble !== undefined || damaged > 0 ? (
+        <Pill tone="attention">{t("server.farFails")}</Pill>
+      ) : late ? (
+        <Pill tone="attention">{t("server.farBehind")}</Pill>
+      ) : null}
     </Row>
   );
 }

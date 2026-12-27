@@ -25,6 +25,8 @@ pub struct Trouble {
     pub lost_parts: u32,
     /// So many requests are answered with this status, and nothing is done.
     pub refuse: Option<(u32, u16)>,
+    /// Requests with this method, or all with "", are answered with this status and code.
+    pub deny: Option<(&'static str, u16, &'static str)>,
     /// Every connection is closed at once.
     pub away: bool,
     /// It answers so many more requests and is away then.
@@ -419,6 +421,10 @@ fn before(asked: &Asked, state: &mut State) -> Option<Answer> {
     };
     let mark = if asked.query.is_empty() { "" } else { "?" };
     state.asked.push(format!("{} {key}{mark}{}", asked.method, asked.query));
+    // A body in chunks is not read here, and what is left of one would be taken for the next request.
+    if asked.header("transfer-encoding").is_some() {
+        return Some(refusal(411, "MissingContentLength"));
+    }
     if !asked.is_signed() {
         return Some(refusal(403, "SignatureDoesNotMatch"));
     }
@@ -427,6 +433,11 @@ fn before(asked: &Asked, state: &mut State) -> Option<Answer> {
     {
         *times -= 1;
         return Some(refusal(*status, "AsTold"));
+    }
+    if let Some((method, status, code)) = state.trouble.deny
+        && asked.method.starts_with(method)
+    {
+        return Some(refusal(status, code));
     }
     let last_step = asked.method == "POST" && asked.parameter("uploadId").is_some();
     let replaces = match last_step {

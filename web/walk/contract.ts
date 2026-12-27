@@ -10,6 +10,8 @@ import { freePort, madeUpTakeout, makeData, savePort, start, type Running } from
 /** Optional fields no answer here has, or always has, and why. Key: `<shape>.<path>`; a list's items add no `[]`. */
 export const NEVER_SEEN_HERE: Record<string, string> = {
   "session.look_only": "the contract's server is never look only; the console walk and the Rust tests have one that is",
+  "session.storage_away": "the contract's originals are on the disk; the Rust tests have a storage that is away",
+  "serverState.originals": "the contract's originals are on the disk; the Rust tests have them in a storage",
   "session.sign_in": "the contract's server names no sign-in service; the outside walk checks the session of one that does",
   "session.confirmed_s": "nobody in the contract signs in with a sign-in service; the outside walk checks it",
   "session.account.outside": "nobody in the contract signs in with a sign-in service; the outside walk checks it",

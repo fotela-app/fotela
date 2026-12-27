@@ -151,11 +151,15 @@ const enc = encodeURIComponent;
 
 // ---- reading ---------------------------------------------------------------
 
+const STORAGE_AGAIN_MS = 15_000;
+
 export function useSession({ enabled = true }: Options = {}) {
   const client = useQueryClient();
   return useQuery({
     queryKey: ["session"],
     enabled,
+    // The line about the storage goes when the storage is back, without anybody doing a thing.
+    refetchInterval: (query) => (query.state.data?.storage_away === true ? STORAGE_AGAIN_MS : false),
     queryFn: async () => {
       const seen = client.getQueryData<Session>(["session"])?.account?.account_id;
       const now = await getJson("/api/v1/session", session);

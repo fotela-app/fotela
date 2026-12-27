@@ -2,6 +2,7 @@
 //! from the user's folder, everything else from the plain store.
 
 use crate::backup::places::Places;
+use crate::s3::{Cause, Ill};
 use crate::upload::Area;
 use crate::vectors::Tables;
 use crate::{
@@ -378,6 +379,29 @@ impl Stores {
     /// See [`SealedStore::waits`].
     pub fn waits(&self) -> Result<Waits> {
         self.stored().map_or(Ok(Waits::default()), SealedStore::waits)
+    }
+
+    /// What is wrong with the storage, as far as its answers tell.
+    pub fn storage_ill(&self) -> Option<Ill> {
+        self.stored()?.storage()?.client.health().now()
+    }
+
+    /// Why the storage did not store the newest file. None: it did.
+    pub fn storage_stores_nothing_by(&self) -> Option<Cause> {
+        self.stored()?.storage()?.client.health().stores_nothing_by()
+    }
+
+    /// See [`Storage::greet`].
+    pub fn greet_storage(&self) {
+        if let Some(storage) = self.stored().and_then(SealedStore::storage) {
+            storage.greet();
+        }
+    }
+
+    /// See [`Storage::greeted_in`].
+    pub fn storage_greeted_in(&self, pause: Duration) -> Duration {
+        let storage = self.stored().and_then(SealedStore::storage);
+        storage.map_or(pause, |storage| storage.greeted_in(pause))
     }
 
     /// See [`Storage::failed_reads`]; 0 without a storage.
