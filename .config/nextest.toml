@@ -33,29 +33,47 @@ slow-timeout = { period = "60s", terminate-after = 10 }
 # A test's output is printed when it fails, and at the end again.
 failure-output = "immediate-final"
 
-# With FOTELA_TEST_ENCRYPTED=1: the test files of which every test holds on an
-# encrypted data directory. The others read plain files. A new test of
-# these files that cannot hold there is named among the exceptions. Left out too
-# is what the first run did already: files whose tests choose the kind of data
-# directory themselves, or have none (`encrypted`, `lease`, `cache`, `faces`). The tests
-# of the backup need restic, as everywhere (FOTELA_TEST_BACKUP=works). Two of
-# them are exceptions for other reasons: `..._no_process_argument` runs the
-# program without the passphrase, and `..._is_not_put_back_twice` needs one
-# photo at two places, which names made from the content rule out.
+# With FOTELA_TEST_ENCRYPTED=1: the tests that an encrypted data directory can
+# make a difference to, on one. First the files of which every test holds there;
+# then single tests of files whose others look at something that is the same in
+# both kinds (config.toml, sockets, permissions, restic's own folder). Left out as
+# well are files whose tests choose the kind themselves or have no data directory
+# (`encrypted`, `encrypted_backup`, `lease`, `cache`, `faces`): the first run did
+# those already. A new file or test that reads or writes the data directory in a way
+# of its own belongs here; one of a named file that cannot hold there is named
+# among the exceptions. The tests of the backup need restic, as everywhere
+# (FOTELA_TEST_BACKUP=works); `..._is_not_put_back_twice` needs one photo at two
+# places, which names made from the content rule out.
+# crates/fotela/tests/test_programs.rs fails when a name here is no test.
 [profile.encrypted]
 fail-fast = false
 slow-timeout = { period = "60s", terminate-after = 4 }
 default-filter = """
-( (binary_id(fotela::integration)
-    & test(/^(backup_cli|backup_external_cli|backup_keep|backup_restore|backup_restore_routes|backup_routes|backup_serve|batch|crash|device_cli|encrypted|external|family|guest_door|lease|listen_setting|locking|look_only|operator|originals|originals_bounds|originals_role|sign_in|trash_routes|watch_bulk|watch_cli|watch_serve)::/))
-| (binary_id(fotela-core::integration)
-    & test(/^(backup|backup_external|backup_put_back|backup_restore|changes|config|detail|external|external_purge|external_verify|external_view|index_epoch|made_elsewhere|pair|rescan|scan|search|sharing|watch_apply|watch_config|watch_remove|watch_run|writer)::/)) )
-- test(=backup_cli::the_password_is_in_no_output_no_error_and_no_process_argument)
+( binary_id(fotela::integration)
+    & ( test(/^(backup_restore_routes|batch|crash|device_cli|external|family|look_only|originals|originals_bounds|originals_role|trash_routes|watch_bulk|watch_cli|watch_serve)::/)
+      | test(=backup_cli::a_push_killed_at_any_of_the_three_points_leaves_the_earlier_backup_whole_and_the_next_push_succeeds)
+      | test(=backup_external_cli::a_push_killed_after_an_external_part_leaves_earlier_backups_whole_and_the_next_push_succeeds)
+      | test(=backup_restore::a_restore_killed_at_either_point_leaves_a_folder_no_command_takes_for_a_data_directory)
+      | test(=backup_restore::the_copy_has_the_sources_index_tags_albums_trash_and_accounts_and_verifies_clean)
+      | test(=backup_routes::a_folder_is_set_a_backup_made_and_shown_and_the_backup_password_is_in_no_answer_and_no_output)
+      | test(=backup_routes::setting_the_same_folder_again_keeps_its_password_and_another_folder_never_gets_it)
+      | test(=guest_door::with_a_share_address_the_guest_flow_works_there_and_the_collect_routes_name_the_share_origin)
+      | test(=listen_setting::listen_set_saves_where_serve_listens_from_its_next_start_and_show_says_so)
+      | test(=operator::a_backup_shows_as_the_last_good_one_and_a_later_failure_beside_it)
+      | test(=operator::a_first_link_sets_the_password_of_an_account_made_without_one_and_then_none_is_made_again)
+      | test(=operator::after_a_restore_no_first_link_is_made_for_an_account_that_had_a_password)
+      | test(=operator::no_answer_of_the_channel_holds_a_word_from_a_library)
+      | test(=operator::the_state_has_exactly_these_fields_and_only_the_servers_own_user_may_ask)
+      | test(=sign_in::no_code_or_secret_is_in_the_data_directory_or_any_output) ) )
+| ( binary_id(fotela-core::integration)
+    & ( test(/^(backup_put_back|backup_restore|changes|config|detail|external|external_purge|external_verify|external_view|index_epoch|made_elsewhere|pair|rescan|scan|search|sharing|watch_apply|watch_config|watch_remove|watch_run|writer)::/)
+      | test(=backup::a_photo_imported_again_after_its_sidecar_was_lost_makes_the_push_complete)
+      | test(=backup::the_password_stays_out_of_every_answer_and_the_document_is_private) ) )
 - test(=backup_put_back::a_photo_that_is_in_the_library_again_is_not_put_back_twice)
 - test(=external_verify::an_internal_library_still_reports_missing_blob_and_orphan_original)
 """
 
-# With FOTELA_TEST_ENCRYPTED=1 and FOTELA_TEST_ORIGINALS=1: the same tests, with
+# With FOTELA_TEST_ENCRYPTED=1 and FOTELA_TEST_ORIGINALS=1: whole files, with
 # each original moved to a (pretend) storage as soon as it is written. A debug
 # build panics when the writer thread asks the storage, so a place that forgets
 # where originals can be is found. Without the backup, which does not know the

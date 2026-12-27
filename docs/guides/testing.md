@@ -68,7 +68,7 @@ HEIC, DNG, video, faces, backup, NFS and the page depend on something that is no
 | `FOTELA_TEST_WORKER=works` | the comparison with the real photo worker (`crates/fotela/tests/workers.rs`) when `fotela-worker` is not beside `fotela` (`FOTELA_WORKER_DIR`, absolute, names another folder) |
 | `FOTELA_TEST_DOWNLOAD=works` | the one download test that goes out to the network, through the system's certificates (`crates/fotela-search/src/download.rs`); without it it says NOT TESTED |
 | `FOTELA_DEBUG_TUNING` | nothing: it is how a test makes a cost or a wait small (`crates/fotela/src/main.rs` lists the names). A password hash and a new keyring cost next to nothing in the tests' `Cli` and `Sandbox`; a release build ignores the keyring's (`keyring_costs_nothing`) |
-| `FOTELA_TEST_ENCRYPTED=1` | nothing by itself: the test data directories are encrypted ones. Run it with nextest's profile `encrypted`, which leaves out the tests that read plain files |
+| `FOTELA_TEST_ENCRYPTED=1` | nothing by itself: the test data directories are encrypted ones. Run it with nextest's profile `encrypted`, which names the files and tests that such a directory can make a difference to (`.config/nextest.toml` says how to choose) |
 | `FOTELA_TEST_WEB=works` | `crates/fotela/tests/page.rs` when the stand-in page is embedded instead of the built one |
 | `FOTELA_TEST_NFS=works` (with `FOTELA_TEST_NFS_DIR`, optionally `FOTELA_TEST_NFS_DIR_B`) | the NFS tests in `crates/fotela/tests/nfs.rs`; without it they print `NOT TESTED`. `scripts/test-nfs.sh` sets this up on Linux as root |
 
