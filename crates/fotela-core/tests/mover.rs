@@ -282,6 +282,49 @@ fn a_storage_that_does_not_say_whose_the_folder_is_gets_nothing_and_that_is_told
 }
 
 #[test]
+fn nothing_is_deleted_in_a_storage_that_answers_everything_but_whose_the_folder_is() {
+    let (sb, inst) = with_photos(2);
+    let library = family(&inst);
+    let writer = Writer::start(inst);
+    let mover = start(&writer).unwrap();
+    wait_for("both", || storage(&sb).originals().len() == 2 && here(&sb) == 0);
+    storage(&sb).trouble(Trouble {
+        hides_the_owner: true,
+        ..Default::default()
+    });
+    storage(&sb).asked();
+    let assets = sb.asset_ids();
+    writer
+        .run(move |inst| {
+            inst.submit("family", Op::AssetTrash { assets }, None, "user:test")?;
+            trash::empty(inst, "family", 0, "user:test")
+        })
+        .unwrap();
+    let untouched = |mover: &MoverHandle| {
+        let unknown = |s: &MoverStatus| s.problem.as_ref().is_some_and(|p| p.trouble == mover::Trouble::OwnerUnknown);
+        let status = wait_until(mover, "the owner to be unknown", unknown);
+        assert!(!mover.is_away());
+        assert_eq!((status.waits.leaving, storage(&sb).originals().len()), (2, 2));
+        let asked = storage(&sb).asked();
+        assert!(!asked.iter().any(|line| line.starts_with("DELETE")), "{asked:?}");
+    };
+    // The folder was its own a moment ago.
+    untouched(&mover);
+    drop(mover);
+
+    // After a start it would also remove the parts that an earlier run left, and those may be another's.
+    let client = Client::new(storage(&sb).access("photos"), Patience::default()).unwrap();
+    client.start_parts(&format!("{library}/00/x")).unwrap();
+    let mover = start(&writer).unwrap();
+    untouched(&mover);
+    assert_eq!(storage(&sb).unfinished(), 1);
+
+    storage(&sb).trouble(Trouble::default());
+    wait_until(&mover, "nothing to do", |s| *s == MoverStatus::default());
+    assert_eq!((storage(&sb).originals().len(), storage(&sb).unfinished()), (0, 0));
+}
+
+#[test]
 fn an_original_damaged_both_here_and_in_the_storage_is_counted() {
     let (sb, inst) = with_photos(1);
     let file = sb.original_files().remove(0);

@@ -468,6 +468,7 @@ impl Mover {
             }
             Err(e) => {
                 self.asking.failed(told(e)?);
+                self.stores.greet_storage();
                 Ok(false)
             }
         }
