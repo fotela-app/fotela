@@ -691,3 +691,36 @@ fn a_picture_that_comes_in_scraps_over_many_connections_is_still_made() {
     let made = viewer.thumbnail(&sb.asset_ids()[0], ThumbSize::Tile).unwrap();
     assert!(made.is_some());
 }
+
+#[test]
+fn a_folder_taken_over_during_a_long_round_of_deletes_loses_no_more_files() {
+    let (sb, inst) = with_photos(12);
+    let writer = Writer::start(inst);
+    let mover = start(&writer).unwrap();
+    wait_for("all twelve", || storage(&sb).originals().len() == 12 && here(&sb) == 0);
+    storage(&sb).trouble(Trouble {
+        slow_answers: Some(Duration::from_millis(300)),
+        ..Default::default()
+    });
+    let assets = sb.asset_ids();
+    writer
+        .run(move |inst| {
+            inst.submit("family", Op::AssetTrash { assets }, None, "user:test")?;
+            trash::empty(inst, "family", 0, "user:test")
+        })
+        .unwrap();
+    wait_for("the first to go", || storage(&sb).originals().len() < 12);
+    let owner = storage(&sb)
+        .names()
+        .into_iter()
+        .find(|name| name.contains("/owner/1"))
+        .unwrap();
+    let folder = &owner[..owner.find("/owner/").unwrap()];
+    storage(&sb).set_file(&format!("{folder}/owner/2"), Some(b"ffffffffffffffffffffffffffffffff\n"));
+    wait_for("the takeover to be seen", || mover.taken_over().is_some());
+    std::thread::sleep(Duration::from_millis(PAUSE_MS * 2));
+    let left = storage(&sb).originals().len();
+    assert!(left >= 1, "{left}");
+    std::thread::sleep(Duration::from_millis(PAUSE_MS * 2));
+    assert_eq!(storage(&sb).originals().len(), left);
+}
