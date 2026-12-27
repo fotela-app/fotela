@@ -315,6 +315,36 @@ fn open_store(root: &Path, cache_dir: &Path, env: &Env, fence: Fence, keys: Opti
     })
 }
 
+/// Refuses where the originals are in a storage that `config.toml` no longer names, as every photo
+/// would look lost, and where it names one for photos that are on the disk: moving them could not
+/// be undone.
+fn knows_its_storage(doc: &InstanceDoc, store: &Stores) -> Result<()> {
+    if doc.originals_elsewhere && !store.is_storing() {
+        return Err(Error::Environment(format!(
+            "the originals of this data directory are in a storage, and {CONFIG} does not say which: its [originals] is missing, or the file cannot be read. Put [originals] back to open it"
+        )));
+    }
+    if store.is_storing() && !doc.originals_elsewhere && has_photos(store)? {
+        return Err(Error::Environment(format!(
+            "this data directory has its photos on the disk, and [originals] in {CONFIG} would move them to a storage, which only a data directory without photos can be given. Take [originals] out to open it"
+        )));
+    }
+    Ok(())
+}
+
+/// Whether a library of fotela's own has a photo. The sidecars say it, as the index may be gone.
+fn has_photos(store: &Stores) -> Result<bool> {
+    for lib in store.libraries()? {
+        if lib.external_root.is_none()
+            && let Some(first) = store.list_sidecars(&lib.library_id)?.next()
+        {
+            first?;
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The storage `[originals]` names. Nothing is asked of it here.
 fn open_storage(root: &Path, encrypted: bool, env: &Env) -> Result<Option<Arc<Storage>>> {
     let Some(settings) = originals_settings_at(root)? else {
@@ -494,6 +524,7 @@ impl Instance {
             instance_id: InstanceId::from_u128(env.new_id()),
             mode: if encrypted.is_some() { Mode::Encrypted } else { Mode::Plain },
             created_at: env.clock.now(),
+            originals_elsewhere: false,
         };
         let Placement { cache_dir, .. } = place(root, &doc.instance_id, env, true)?;
         let keys = encrypted.map(|(p, r)| Keys::create(root, p, r)).transpose()?;
@@ -523,10 +554,16 @@ impl Instance {
         Self::open_as(root, env, doc, |env| keys.map(|keys| ready(keys, env)).transpose())
     }
 
-    fn open_as(root: &Path, env: Env, doc: InstanceDoc, keys: impl FnOnce(&Env) -> Result<Option<Keys>>) -> Result<Self> {
+    fn open_as(root: &Path, env: Env, mut doc: InstanceDoc, keys: impl FnOnce(&Env) -> Result<Option<Keys>>) -> Result<Self> {
         let placement = place(root, &doc.instance_id, &env, true)?;
         let lock = DirLock::acquire(root, &placement.data_kind, &env, true)?;
         let store = open_store(root, &placement.cache_dir, &env, lock.fence(), keys(&env)?)?;
+        knows_its_storage(&doc, &store)?;
+        if store.is_storing() && !doc.originals_elsewhere {
+            // Before anything is moved there.
+            doc.originals_elsewhere = true;
+            store.put_doc(&DocScope::Instance, INSTANCE_DOC, &doc.to_bytes())?;
+        }
         let libraries = store.libraries()?;
         let lease = lock.mode() == LockMode::Lease;
         let data_dir = Located::at(fs::canonicalize(root).map_err(io_err(root))?);
@@ -605,6 +642,7 @@ impl Instance {
             lock.fence(),
             unlock(root, passphrase, &env)?,
         )?;
+        knows_its_storage(&doc, &store)?;
         let libraries = store.libraries()?;
         let index_file = index_file(&store, &placement.cache_dir);
         let index = Index::open_read_only(&index_file)?;
@@ -777,6 +815,16 @@ impl Instance {
             Err(e) => return Err(e.into()),
         };
         Ok(Some((self.stores().waits()?, asked)))
+    }
+
+    /// Makes the folder in the storage of the originals this data directory's. Says whether another
+    /// one had it. Waits for the network.
+    pub fn take_over_originals(&self) -> Result<bool> {
+        if !self.stores().is_storing() {
+            let why = "the originals of this data directory are in no storage: config.toml has no [originals]";
+            return Err(Error::Environment(why.into()));
+        }
+        Ok(self.stores().take_over()?)
     }
 
     /// Whether an original is there with content of `size` bytes, as far as can be said at once:

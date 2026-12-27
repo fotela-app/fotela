@@ -75,6 +75,11 @@ impl Cli {
         Self::made(true, true)
     }
 
+    /// Encrypted and with its originals in the data directory, however the tests are run.
+    pub fn on_the_disk() -> Self {
+        Self::made(true, false)
+    }
+
     fn made(encrypted: bool, stored: bool) -> Self {
         let mut this = Self {
             encrypted,
@@ -124,7 +129,7 @@ impl Cli {
         self.run(&args).ok();
     }
     /// Has the data directory keep its originals in a new storage.
-    fn store_originals(&mut self) {
+    pub fn store_originals(&mut self) {
         let storage = Pretend::start();
         let (access, key) = (storage.access("photos"), self.dir.path().join("storage-key"));
         std::fs::write(&key, format!("{}\n{}\n", access.key_id, *access.secret)).unwrap();

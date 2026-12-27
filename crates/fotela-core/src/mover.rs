@@ -10,7 +10,7 @@ use crate::{Error, Instance, Result, Writer, failpoint};
 use fotela_index as index;
 use fotela_protocol::{ContentHash, LibraryDoc, LibraryId, Locator, Timestamp};
 use fotela_store::s3::{Cause, Ill};
-use fotela_store::{Moved, StoreError, Stores, Waiting, Waits};
+use fotela_store::{Moved, Owner, StoreError, Stores, Waiting, Waits};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -47,6 +47,9 @@ pub enum Trouble {
     /// It answers, and stores nothing.
     TakesNothing(Option<Cause>),
     DeletesNothing,
+    /// It does not say whose the folder is, so nothing is deleted there, and nothing sent where that
+    /// was never known.
+    OwnerUnknown,
     /// The originals cannot be read here, which is no fault of the storage.
     NotRead,
     /// It fails now and then, more often than it should.
@@ -69,6 +72,7 @@ impl Trouble {
             },
             Trouble::TakesNothing(None) => "takes_nothing",
             Trouble::DeletesNothing => "deletes_nothing",
+            Trouble::OwnerUnknown => "owner_unknown",
             Trouble::NotRead => "not_read",
             Trouble::Often => "often",
             Trouble::Ended => "ended",
@@ -88,6 +92,7 @@ impl Trouble {
         let others = [
             Trouble::TakesNothing(None),
             Trouble::DeletesNothing,
+            Trouble::OwnerUnknown,
             Trouble::NotRead,
             Trouble::Often,
             Trouble::Ended,
@@ -111,6 +116,9 @@ impl Trouble {
             },
             Trouble::TakesNothing(None) => "answers and takes no photo: it may be full, or the key may not write there",
             Trouble::DeletesNothing => "does not delete what was deleted here: the key may lack the right to",
+            Trouble::OwnerUnknown => {
+                "does not say which server the folder belongs to, so nothing is deleted there and new photos may stay here"
+            }
             Trouble::NotRead => "gets nothing more, as the originals cannot be read here: look at the disk of this server",
             Trouble::Often => "fails often",
             Trouble::Ended => "is not used any more, as what moves the originals has ended: start the server again",
@@ -141,6 +149,7 @@ impl std::fmt::Display for Problem {
 struct Told {
     sending: Option<Why>,
     deleting: Option<Why>,
+    asking: Option<Why>,
     damaged: u64,
 }
 
@@ -150,6 +159,7 @@ struct Why {
     text: String,
     /// On this computer, and not in the storage.
     here: bool,
+    at: Option<Instant>,
 }
 
 /// The one thing to say of the storage: first what stops the most.
@@ -162,11 +172,27 @@ fn problem_of(stores: &Stores, told: &Told) -> Option<Problem> {
             false => (trouble, why.text.clone(), None),
         }
     };
+    // What failed in an outage that is over tells nothing, and the thread may not have looked since.
+    let back = stores.storage_back_at();
+    let still = |why: &&Why| why.here || back.is_none() || why.at > back;
     let of_ill = |trouble| move |ill: &Ill| (trouble, ill.why.clone(), Some(ill.since));
     let refused = || stores.storage_stores_nothing_by().filter(|cause| *cause != Cause::NoAnswer);
     let (trouble, why, since) = (away.map(|ill| of_ill(Trouble::Away(ill.cause))(ill)))
-        .or_else(|| told.sending.as_ref().map(|why| stuck(Trouble::TakesNothing(refused()))(why)))
-        .or_else(|| told.deleting.as_ref().map(stuck(Trouble::DeletesNothing)))
+        .or_else(|| {
+            told.sending
+                .as_ref()
+                .filter(still)
+                .map(|why| stuck(Trouble::TakesNothing(refused()))(why))
+        })
+        .or_else(|| {
+            // Whose a new folder is cannot be written down where nothing is stored.
+            let trouble = match stores.storage_stores_nothing_by() {
+                Some(_) => Trouble::TakesNothing(refused()),
+                None => Trouble::OwnerUnknown,
+            };
+            told.asking.as_ref().filter(still).map(stuck(trouble))
+        })
+        .or_else(|| told.deleting.as_ref().filter(still).map(stuck(Trouble::DeletesNothing)))
         .or_else(|| ill.as_ref().map(of_ill(Trouble::Often)))?;
     Some(Problem { trouble, why, since })
 }
@@ -182,6 +208,7 @@ pub struct MoverHandle {
     told: Arc<Mutex<Told>>,
     stores: Arc<Stores>,
     pause: Duration,
+    taken_over: Arc<AtomicBool>,
     thread: JoinHandle<()>,
 }
 
@@ -200,16 +227,31 @@ impl MoverHandle {
         };
         let (stop, told) = (Arc::<AtomicBool>::default(), Arc::<Mutex<Told>>::default());
         let stores = Arc::new(stores);
+        let owned = match stores.owner() {
+            Ok(Owner::This) => Some(Instant::now()),
+            Ok(Owner::Another) => {
+                return Err(Error::Environment(format!(
+                    "{ANOTHERS}. If this one takes its place, stop the other server and run: fotela originals take-over"
+                )));
+            }
+            // It is asked again before anything is sent or deleted.
+            Err(StoreError::Unreachable(_)) => None,
+            Err(e) => return Err(e.into()),
+        };
+        let taken_over = Arc::<AtomicBool>::default();
         let mover = Mover {
+            owned,
+            pause,
+            taken_over: taken_over.clone(),
             writer: writer.clone(),
             stores: stores.clone(),
             is_used_up,
             stop: stop.clone(),
             told: told.clone(),
             said: None,
-            was_away: false,
-            pause,
+            back: None,
             damaged: HashMap::new(),
+            asking: Pace::new(pause),
             sending: Pace::new(pause),
             deleting: Pace::new(pause),
             tidied: false,
@@ -224,6 +266,7 @@ impl MoverHandle {
             told,
             stores,
             pause,
+            taken_over,
             thread,
         }))
     }
@@ -245,6 +288,11 @@ impl MoverHandle {
             problem,
             damaged: told.damaged,
         })
+    }
+
+    /// Why this server has to end, once another data directory has taken the folder over.
+    pub fn taken_over(&self) -> Option<&'static str> {
+        self.taken_over.load(Ordering::SeqCst).then_some(ANOTHERS)
     }
 
     /// Whether originals that are only in the storage cannot be opened now. Reads nothing.
@@ -315,10 +363,17 @@ impl Pace {
     }
 }
 
+/// Two that delete in one folder would delete each other's photos.
+const ANOTHERS: &str = "the folder in the storage of the originals belongs to another data directory";
+
 /// The thread is to end: it was asked to, or this process may write no more.
 struct Ended;
 
 struct Mover {
+    /// When the folder in the storage was last seen to be this data directory's.
+    owned: Option<Instant>,
+    pause: Duration,
+    taken_over: Arc<AtomicBool>,
     writer: Writer,
     stores: Arc<Stores>,
     is_used_up: IsUsedUp,
@@ -326,11 +381,12 @@ struct Mover {
     told: Arc<Mutex<Told>>,
     /// What was last said of the storage.
     said: Option<Trouble>,
-    /// It was away at the last look.
-    was_away: bool,
-    pause: Duration,
+    /// When it had last come back after it was away, at the last look.
+    back: Option<Instant>,
     /// Damaged here and in the storage, and when that was found.
     damaged: HashMap<(LibraryId, Locator), Instant>,
+    /// Whose the folder is.
+    asking: Pace,
     sending: Pace,
     deleting: Pace,
     /// The parts an earlier run left in the storage are gone.
@@ -342,9 +398,14 @@ struct Mover {
 impl Mover {
     fn run(mut self) {
         while self.round().is_ok() {
-            let due = [&self.sending, &self.deleting].into_iter().filter_map(|pace| pace.until);
-            let wait = due.min().map(|until| until.saturating_duration_since(Instant::now()));
+            let asks = self.asking.until.or(self.owned.map(|at| at + self.pause));
+            let due = [asks, self.sending.until, self.deleting.until];
             let greets = self.stores.storage_greeted_in(self.pause);
+            let wait = due
+                .into_iter()
+                .flatten()
+                .min()
+                .map(|until| until.saturating_duration_since(Instant::now()));
             self.stores
                 .wait_for_mover(wait.unwrap_or(LOOK_EVERY).min(greets).min(LOOK_EVERY));
         }
@@ -368,8 +429,11 @@ impl Mover {
             }
             let libraries: Vec<LibraryId> = libraries.into_iter().map(|l| l.library_id).collect();
             self.greet();
-            self.delete(&libraries)?;
-            let more = self.send(&libraries)?;
+            if self.may_delete(&libraries)? {
+                self.delete(&libraries)?;
+            }
+            // To send takes no photo from anybody. It only has to be known that this server is to.
+            let more = self.owned.is_some() && self.send(&libraries)?;
             self.drop_sent(&libraries)?;
             self.publish();
             if !more {
@@ -384,17 +448,42 @@ impl Mover {
         if self.stores.storage_greeted_in(self.pause).is_zero() {
             self.stores.greet_storage();
         }
-        let away = self.stores.storage_ill().is_some_and(|ill| !ill.at_times);
-        if std::mem::replace(&mut self.was_away, away) && !away {
+        let back = self.stores.storage_back_at();
+        if std::mem::replace(&mut self.back, back) != back {
             self.sending.worked();
             self.deleting.worked();
+            self.asking.worked();
+        }
+    }
+
+    /// Whether something is to be deleted and the folder is this data directory's, which is asked
+    /// then, and else once in a while so that a server that was replaced ends.
+    fn may_delete(&mut self, libraries: &[LibraryId]) -> std::result::Result<bool, Ended> {
+        let has_notes = |lib| self.stores.leaving(lib).map_or(true, |notes| !notes.is_empty());
+        let deletes = self.deleting.is_due() && (!self.tidied || libraries.iter().any(has_notes));
+        let recently = self.owned.is_some_and(|at| at.elapsed() < self.pause);
+        if (recently && !deletes) || !self.asking.is_due() {
+            return Ok(false);
+        }
+        match self.stores.owner() {
+            Ok(Owner::This) => {
+                self.owned = Some(Instant::now());
+                self.asking.worked();
+                Ok(deletes)
+            }
+            Ok(Owner::Another) => {
+                self.taken_over.store(true, Ordering::SeqCst);
+                Err(Ended)
+            }
+            Err(e) => {
+                self.asking.failed(told(e)?);
+                self.stores.greet_storage();
+                Ok(false)
+            }
         }
     }
 
     fn delete(&mut self, libraries: &[LibraryId]) -> std::result::Result<(), Ended> {
-        if !self.deleting.is_due() {
-            return Ok(());
-        }
         if !self.tidied {
             match self.stores.give_up_parts(libraries) {
                 Ok(()) => self.tidied = true,
@@ -534,6 +623,7 @@ impl Mover {
             Ok(()) => Ok(Some(Why {
                 text: "it has a damaged file in the place of an original".into(),
                 here: false,
+                at: Some(Instant::now()),
             })),
             Err(e) => told(e).map(Some),
         }
@@ -557,6 +647,7 @@ impl Mover {
         *told = Told {
             sending: given_up(&self.sending),
             deleting: given_up(&self.deleting),
+            asking: given_up(&self.asking),
             damaged,
         };
         let problem = problem_of(&self.stores, &told);
@@ -589,6 +680,7 @@ fn told(e: StoreError) -> std::result::Result<Why, Ended> {
         e => Ok(Why {
             here: !matches!(e, StoreError::Unreachable(_)),
             text: e.to_string(),
+            at: Some(Instant::now()),
         }),
     }
 }

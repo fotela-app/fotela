@@ -618,6 +618,7 @@ fn copied(report: &RestoreReport, asked: &Asked) -> Value {
         "fixed_set_aside": report.fixed_set_aside,
         "operator_set_aside": report.operator_set_aside,
         "sign_in_set_aside": report.sign_in_set_aside,
+        "originals_set_aside": report.originals_set_aside,
         "external_not_restored": report.external_not_restored,
     })
 }

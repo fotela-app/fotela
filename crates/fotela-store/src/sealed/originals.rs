@@ -17,6 +17,7 @@ use std::time::{Duration, Instant, SystemTime};
 use fotela_seal::{ContainerReader, Kind, Scope};
 
 use super::folder::{Folder, names};
+use super::owner::Newest;
 use crate::fsutil::{io_err, remove_optional, sync_dir};
 use crate::s3::{Client, Fault, Put, RemoteFile, fault_in};
 use crate::{BlobRead, Fence, Result, StoreError, is_damage};
@@ -34,6 +35,7 @@ pub struct Storage {
     /// The same of those that are known to be there and still lie here too.
     sent: Mutex<HashSet<String>>,
     begun: SystemTime,
+    pub(super) newest_owner: Mutex<Newest>,
     /// Until when nobody who reads asks, because it kept somebody waiting for nothing.
     quiet: Mutex<Option<Instant>>,
     /// How often reading failed because of the storage, and not of the file.
@@ -78,6 +80,7 @@ impl Storage {
             doubtful: Mutex::default(),
             sent: Mutex::default(),
             begun: SystemTime::now(),
+            newest_owner: Mutex::default(),
             quiet: Mutex::default(),
             failed_reads: AtomicU64::new(0),
             stirred: Default::default(),

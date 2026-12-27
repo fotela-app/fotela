@@ -1799,6 +1799,7 @@ fn run(cli: Cli) -> Result<bool, Failure> {
                 originals_cli::OriginalsCommand::Status => {
                     originals_cli::status(&Instance::open_read_only(&data()?, env()?)?, json)
                 }
+                originals_cli::OriginalsCommand::TakeOver => originals_cli::take_over(&Instance::open(&data()?, env()?)?, json),
             };
         }
         Command::Debug {

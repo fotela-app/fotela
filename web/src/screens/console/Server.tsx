@@ -216,7 +216,7 @@ function Kept({ state }: { state: ServerState }) {
   );
 }
 
-const FAR_TROUBLES = ["no_answer", "key", "no_bucket", "full", "clock", "strange", "takes_nothing", "deletes_nothing", "not_read", "often", "ended"] as const;
+const FAR_TROUBLES = ["no_answer", "key", "no_bucket", "full", "clock", "strange", "takes_nothing", "deletes_nothing", "owner_unknown", "not_read", "often", "ended"] as const;
 
 /** What the storage has yet to take, and what is wrong with it. Late, or in trouble, it asks for attention. */
 function FarStorage({ originals }: { originals: NonNullable<ServerState["originals"]> }) {

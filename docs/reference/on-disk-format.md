@@ -13,9 +13,9 @@ applies_to: [crates/fotela-protocol/src/, crates/fotela-store/src/plain.rs, crat
 
 ```
 <data>/
-  instance.json                 truth: instance_id, mode, format_version, creation time
+  instance.json                 truth: instance_id, mode, format_version, creation time; and `"originals_elsewhere": true`, only in an encrypted directory whose originals are in a storage, see [the encrypted mode](../architecture/encrypted-mode.md#originals-in-a-storage)
   config.toml                   settings the user may change: a head comment and `[serve]` (`listen`, `origins`, `trust_proxy`), where `serve` listens when started with no listening flag; written whole by `fotela listen set` and the page (`fotela-core/src/config.rs`); and `[search_helper]` (`address`, `fingerprint`, `token_file`), a search helper shared by several households, written only by whoever runs the server, see [search](../architecture/search.md); and `[[workers]]` (`address`, `fingerprint`, `token_file`, and `connections`, 1 when absent), the photo workers, written likewise, see [photo workers](../architecture/workers.md); and what whoever runs the server sets, never written by fotela: `[fixed]` (`settings`), see [fixed settings](../architecture/fixed-settings.md), and `[operator]` (`socket`, `look_only`), see [the operator channel](../architecture/operator-channel.md), and `[sign_in]` (`name`, `issuer`, `authorize`, `client_id`, `jwks`), see [signing in with a sign-in service](../architecture/outside-sign-in.md)
-  config.toml.restored          only after `fotela backup restore`, when the original had a `[serve]`, `[search_helper]`, `[fixed]`, `[operator]` or `[sign_in]` table or a `[[workers]]` entry: those tables, set aside, see §34
+  config.toml.restored          only after `fotela backup restore`, when the original had a `[serve]`, `[search_helper]`, `[fixed]`, `[operator]`, `[sign_in]` or `[originals]` table or a `[[workers]]` entry: those tables, set aside, see §34
   watch.json                    truth: the watched folders, their libraries and delete switches, see §26
   backup.json                   truth: where backups go (if set), may hold the password; never backed up, see §34
   watch.json.restored           only after `fotela backup restore`: the original's watched folders, set aside, see §34

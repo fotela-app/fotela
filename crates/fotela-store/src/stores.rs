@@ -7,15 +7,15 @@ use crate::upload::Area;
 use crate::vectors::Tables;
 use crate::{
     BlobRead, BlobStat, BlobStore, Capabilities, Committed, DerivedStore, DocScope, Durability, ExternalStore, Fence,
-    JournalEntry, JournalInfo, Keys, Known, MetaStore, Moved, NameHint, PlainStore, Promised, Result, SealedStore, SearchFolder,
-    SegmentText, SessionsFile, Staged, StoreError, UploadArea, UploadId, Waiting, Waits,
+    JournalEntry, JournalInfo, Keys, Known, MetaStore, Moved, NameHint, Owner, PlainStore, Promised, Result, SealedStore,
+    SearchFolder, SegmentText, SessionsFile, Staged, StoreError, UploadArea, UploadId, Waiting, Waits,
 };
 use crate::{FsChecks, ProbeOps, probe_dir};
 use fotela_protocol::{AssetId, ContentHash, LibraryDoc, LibraryId, Locator, SidecarKey};
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 /// A store of the data directory's own files, plain or encrypted. The whole directory is one or
@@ -386,7 +386,12 @@ impl Stores {
         self.stored()?.storage()?.client.health().now()
     }
 
-    /// Why the storage did not store the newest file that it did not.
+    /// When the storage last came back after it was away.
+    pub fn storage_back_at(&self) -> Option<Instant> {
+        self.stored()?.storage()?.client.health().back_at()
+    }
+
+    /// Why the storage did not store the newest file. None: it did.
     pub fn storage_stores_nothing_by(&self) -> Option<Cause> {
         self.stored()?.storage()?.client.health().stores_nothing_by()
     }
@@ -408,6 +413,21 @@ impl Stores {
     pub fn failed_reads(&self) -> u64 {
         let storage = self.stored().and_then(SealedStore::storage);
         storage.map_or(0, |storage| storage.failed_reads())
+    }
+
+    /// See [`SealedStore::owner`].
+    pub fn owner(&self) -> Result<Owner> {
+        self.need_stored()?.owner()
+    }
+
+    /// See [`SealedStore::take_over`].
+    pub fn take_over(&self) -> Result<bool> {
+        self.need_stored()?.take_over()
+    }
+
+    fn need_stored(&self) -> Result<&SealedStore> {
+        self.stored()
+            .ok_or(StoreError::Unsupported("asking for the owner: there is no storage"))
     }
 
     /// See [`SealedStore::find_sent`].

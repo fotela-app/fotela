@@ -1134,16 +1134,16 @@ async fn convert_time_zone(State(app): State<Arc<App>>, Path(slug): Path<String>
     }
 }
 
-/// Once a second, in lease mode: a lost lease ends the server. It answers no
-/// further change (the store and the writer refuse already), stops the
-/// writer, and exits 1; it neither takes the lease back nor falls back to
-/// another lock mode.
-fn watch_lease(lease: fotela_core::LeaseHandle, writer: Writer, backup: Arc<crate::backup::BackupDesk>) {
+/// Once a second: what ends the server although nobody asked for it, which is a lost lease, or a
+/// storage of the originals that another data directory has taken over. It answers no
+/// further change, stops the writer, and exits 1; it neither takes the lease or the storage back
+/// nor falls back to another lock mode.
+fn watch_what_ends(ended: impl Fn() -> Option<String> + Send + 'static, writer: Writer, backup: Arc<crate::backup::BackupDesk>) {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         loop {
             tick.tick().await;
-            if let Some(why) = lease.lost() {
+            if let Some(why) = ended() {
                 eprintln!("error: {why}");
                 // Restic must not go on reading what is another process's by now.
                 let desk = backup.clone();
@@ -2425,8 +2425,14 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
         if empty_trash {
             crate::maintenance::empty_trash_every(app.clone(), trash_timing.0, trash_timing.1);
         }
-        if let Some(lease) = lease {
-            watch_lease(lease, app.writer.clone(), app.backup.clone());
+        if lease.is_some() || app.mover.is_some() {
+            let watched = app.clone();
+            let ended = move || {
+                let taken = watched.mover.as_ref().and_then(|mover| mover.taken_over());
+                let lost = lease.as_ref().and_then(|lease| lease.lost());
+                lost.or_else(|| taken.map(|why| format!("{why}, which took it over; this server stops")))
+            };
+            watch_what_ends(ended, app.writer.clone(), app.backup.clone());
         }
         app.listeners.begin(Serving::start(&app, listener)).await;
         if let Some(listener) = share_listener {

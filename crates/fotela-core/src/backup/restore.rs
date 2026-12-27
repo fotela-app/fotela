@@ -96,6 +96,9 @@ pub struct RestoreReport {
     /// Whether the original's sign-in service (the `[sign_in]` table) was: an
     /// account tied to it signs in to the copy once it has a password.
     pub sign_in_set_aside: bool,
+    /// Whether the storage of its originals (the `[originals]` table) was: the
+    /// copy keeps them in its own data directory.
+    pub originals_set_aside: bool,
     /// Slugs of the external libraries whose files were restored.
     pub external: Vec<String>,
     /// Slugs of external libraries whose files are in the backup and were not asked for.
@@ -427,7 +430,7 @@ pub fn restore_with(env: crate::Env, options: RestoreOptions, how: &Copying<'_>)
     let config_doc = restoring.join(CONFIG);
     let (mut listening_set_aside, mut search_helper_set_aside) = (false, false);
     let (mut workers_set_aside, mut fixed_set_aside, mut operator_set_aside) = (false, false, false);
-    let mut sign_in_set_aside = false;
+    let (mut sign_in_set_aside, mut originals_set_aside) = (false, false);
     if config_doc.is_file() {
         let bytes = fs::read(&config_doc).map_err(io_err(&config_doc))?;
         if let Some(set) = crate::config::set_aside(&bytes) {
@@ -437,7 +440,7 @@ pub fn restore_with(env: crate::Env, options: RestoreOptions, how: &Copying<'_>)
             fs::write(&config_doc, set.kept).map_err(io_err(&config_doc))?;
             (listening_set_aside, search_helper_set_aside) = (set.serve, set.search_helper);
             (workers_set_aside, fixed_set_aside, operator_set_aside) = (set.workers, set.fixed, set.operator);
-            sign_in_set_aside = set.sign_in;
+            (sign_in_set_aside, originals_set_aside) = (set.sign_in, set.originals);
         }
     }
     failpoint::hit("backup.restored_cut");
@@ -449,6 +452,11 @@ pub fn restore_with(env: crate::Env, options: RestoreOptions, how: &Copying<'_>)
     }
     let instance_doc = restoring.join(INSTANCE);
     if instance_doc.is_file() {
+        let bytes = fs::read(&instance_doc).map_err(io_err(&instance_doc))?;
+        let mut doc = InstanceDoc::parse(&bytes)?;
+        if std::mem::take(&mut doc.originals_elsewhere) {
+            fs::write(&instance_doc, doc.to_bytes()).map_err(io_err(&instance_doc))?;
+        }
         fs::rename(&instance_doc, target.join(INSTANCE)).map_err(io_err(&instance_doc))?;
     }
     fs::remove_dir(&restoring).map_err(io_err(&restoring))?;
@@ -494,6 +502,7 @@ pub fn restore_with(env: crate::Env, options: RestoreOptions, how: &Copying<'_>)
         fixed_set_aside,
         operator_set_aside,
         sign_in_set_aside,
+        originals_set_aside,
         external,
         external_not_restored,
         not_checked,

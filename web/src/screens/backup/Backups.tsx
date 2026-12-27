@@ -191,6 +191,7 @@ function Copied({ last, onRead, nameOf }: { last: NonNullable<Last["copy"]> } & 
     found.search_helper_set_aside === true ? t("restore.copySearch") : null,
     found.workers_set_aside === true ? t("restore.copyWorkers") : null,
     found.sign_in_set_aside === true ? t("restore.copySignIn") : null,
+    found.originals_set_aside === true ? t("restore.copyOriginals") : null,
     left.length > 0 ? t("restore.copyExternal", { libraries: left.map(nameOf).join(", ") }) : null,
   ];
   return (

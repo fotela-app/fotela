@@ -44,6 +44,7 @@ export const server = {
   "far.strange": "Its answers are not those of S3-compatible storage. Check its address and region.",
   "far.takes_nothing": "It answers but stores nothing. It may be full, or the key may not write there.",
   "far.deletes_nothing": "It does not delete what was deleted for good here. The key may lack the right to.",
+  "far.owner_unknown": "It does not say which server the folder belongs to, so nothing is deleted there and new photos may stay here.",
   "far.not_read": "Originals cannot be read from this server’s disk to be moved there. Check the disk.",
   "far.often": "It fails often.",
   "far.ended": "Nothing is moved there any more. Start fotela again.",

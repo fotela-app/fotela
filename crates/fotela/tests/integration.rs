@@ -72,6 +72,7 @@ mod share;
 mod sign_in;
 mod storage_behind;
 mod storage_killed;
+mod storage_owner;
 mod takeout;
 mod test_programs;
 mod trash_cli;

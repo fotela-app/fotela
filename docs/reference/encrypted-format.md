@@ -150,7 +150,7 @@ L       sealed text ‖ tag (16)
 
 ```
 <data>/
-  instance.json, config.toml        plain: an id and the mode; what whoever runs the server set
+  instance.json, config.toml        plain: an id, the mode and whether the originals are in a storage; what whoever runs the server set
   keys/keyring                      A.5
   backup.json, watch.json           documents of no library; so is watch.json.restored, which a restore leaves
   originals/<library_id>/

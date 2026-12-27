@@ -17,6 +17,10 @@ pub struct InstanceDoc {
     pub instance_id: InstanceId,
     pub mode: Mode,
     pub created_at: Timestamp,
+    /// The originals of its libraries are, all or some, in a storage that `config.toml` names, and
+    /// a server that does not know it would miss them. Absent where they are in the data directory.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub originals_elsewhere: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +94,7 @@ mod tests {
             instance_id: InstanceId::from_u128(7),
             mode: Mode::Plain,
             created_at: Timestamp::from_unix_seconds(0),
+            originals_elsewhere: false,
         };
         assert_eq!(InstanceDoc::parse(&doc.to_bytes()).unwrap(), doc);
         let newer = String::from_utf8(doc.to_bytes())
@@ -99,6 +104,33 @@ mod tests {
             InstanceDoc::parse(newer.as_bytes()),
             Err(FormatError::Version { .. })
         ));
+    }
+
+    #[test]
+    fn that_the_originals_are_elsewhere_is_one_line_more_and_else_nothing_is_said() {
+        let here = InstanceDoc {
+            format_version: FORMAT_VERSION,
+            instance_id: InstanceId::from_u128(7),
+            mode: Mode::Encrypted,
+            created_at: Timestamp::from_unix_seconds(0),
+            originals_elsewhere: false,
+        };
+        let text = "{
+  \"format_version\": 1,
+  \"instance_id\": \"00000000000000000000000007\",
+  \"mode\": \"encrypted\",
+  \"created_at\": \"1970-01-01T00:00:00Z\"
+}
+";
+        assert_eq!(String::from_utf8(here.to_bytes()).unwrap(), text);
+        assert_eq!(InstanceDoc::parse(text.as_bytes()).unwrap(), here);
+        let elsewhere = InstanceDoc {
+            originals_elsewhere: true,
+            ..here
+        };
+        let text = text.replace("Z\"\n", "Z\",\n  \"originals_elsewhere\": true\n");
+        assert_eq!(String::from_utf8(elsewhere.to_bytes()).unwrap(), text);
+        assert_eq!(InstanceDoc::parse(text.as_bytes()).unwrap(), elsewhere);
     }
 
     fn library(external_root: Option<&str>) -> LibraryDoc {

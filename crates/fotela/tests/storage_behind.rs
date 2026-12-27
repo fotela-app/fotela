@@ -99,7 +99,7 @@ fn thumbnails_are_made_before_an_original_leaves_so_that_it_is_not_fetched_back_
     let server = start(&cli);
     assert_eq!(send(&server, 0).status, 201);
     let here = || cli.original_paths().iter().filter(|path| path.exists()).count();
-    wait_for("the photo to leave", || storage.names().len() == 1 && here() == 0);
+    wait_for("the photo to leave", || storage.originals().len() == 1 && here() == 0);
     storage.trouble(Trouble {
         away: true,
         ..Default::default()
@@ -118,7 +118,7 @@ fn thumbnails_are_made_before_an_original_leaves_so_that_it_is_not_fetched_back_
 pub fn moved(cli: &Cli, count: usize) {
     let storage = cli.storage.as_ref().unwrap();
     let here = || cli.original_paths().iter().filter(|path| path.exists()).count();
-    wait_for("the originals to leave", || storage.names().len() == count && here() == 0);
+    wait_for("the originals to leave", || storage.originals().len() == count && here() == 0);
 }
 
 #[test]

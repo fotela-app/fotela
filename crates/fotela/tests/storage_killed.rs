@@ -65,7 +65,7 @@ fn a_photo_whose_server_was_killed_on_its_way_to_the_storage_is_there_after_the_
     for (point, is_there) in [("import.committed_one", 0), ("import.sidecar_one", 0), ("mover.sent", 1)] {
         let cli = Cli::with_storage();
         killed_at(&cli, point);
-        assert_eq!((here(&cli), storage(&cli).names().len()), (1, is_there), "{point}");
+        assert_eq!((here(&cli), storage(&cli).originals().len()), (1, is_there), "{point}");
         storage(&cli).asked();
         heals(&cli, point);
         let puts = storage(&cli)
@@ -95,9 +95,9 @@ fn a_photo_whose_server_was_killed_while_it_was_sent_moves_whether_it_arrived_or
         assert_eq!(send(&server), 201);
         wait_for("the photo to be on its way", || {
             let is_sent = storage(&cli).asked().iter().any(|request| request.starts_with("PUT"));
-            is_sent || storage(&cli).names().len() == 1
+            is_sent || storage(&cli).originals().len() == 1
         });
-        wait_for("it to arrive or not", || storage(&cli).names().len() == arrives);
+        wait_for("it to arrive or not", || storage(&cli).originals().len() == arrives);
         drop(server);
         assert_eq!(here(&cli), 1);
         storage(&cli).trouble(Trouble::default());
@@ -124,10 +124,10 @@ fn a_photo_whose_server_was_killed_while_the_trash_was_emptied_leaves_both_place
         cli.run_with(&["trash", "add", &id, "--library", "family"], &[on]).ok();
         let killed = cli.run_with(&empty, &[on, ("FOTELA_FAILPOINT", OsStr::new(point))]);
         assert_eq!(killed.code, EXIT_FAILPOINT, "{point}: {}", killed.stderr);
-        assert_eq!(storage(&cli).names().len(), 1, "{point}: a command deletes nothing there");
+        assert_eq!(storage(&cli).originals().len(), 1, "{point}: a command deletes nothing there");
 
         let server = start(&cli);
-        wait_for("the storage to be empty", || storage(&cli).names().is_empty());
+        wait_for("the storage to be empty", || storage(&cli).originals().is_empty());
         drop(server);
         assert_eq!(here(&cli), 0, "{point}");
         verified(&cli, point);
