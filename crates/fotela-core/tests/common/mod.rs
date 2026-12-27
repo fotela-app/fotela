@@ -61,11 +61,11 @@ fn store_originals(data: &Path, beside: &Path) -> Pretend {
 
 pub const PASSPHRASE: &str = "seven brown owls danced";
 
-/// A deterministic environment. `salt` keeps ids of different instances apart.
-pub fn env(salt: u128) -> Env {
+/// A deterministic environment. `apart` is another number for every instance, so that their ids differ.
+pub fn env(apart: u128) -> Env {
     Env {
         clock: Box::new(TickClock(AtomicI64::new(1_795_593_600))),
-        ids: std::sync::Mutex::new(Box::new(CounterIds(salt << 64))),
+        ids: std::sync::Mutex::new(Box::new(CounterIds(apart << 64))),
         tuning: Tuning {
             batch_files: 4,
             workers: 3,

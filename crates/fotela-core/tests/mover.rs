@@ -23,12 +23,12 @@ use std::time::{Duration, Instant};
 const PAUSE_MS: u64 = 600;
 
 /// Opened as `serve` does, with short pauses.
-fn open(sb: &Sandbox, salt: u128) -> Instance {
-    open_with(sb, salt, |_| ())
+fn open(sb: &Sandbox, apart: u128) -> Instance {
+    open_with(sb, apart, |_| ())
 }
 
-fn open_with(sb: &Sandbox, salt: u128, tune: impl FnOnce(&mut Tuning)) -> Instance {
-    let mut env = env(salt);
+fn open_with(sb: &Sandbox, apart: u128, tune: impl FnOnce(&mut Tuning)) -> Instance {
+    let mut env = env(apart);
     env.storage.originals = OriginalsChoice::Moved;
     env.tuning.originals_pause_ms = PAUSE_MS;
     tune(&mut env.tuning);

@@ -236,10 +236,9 @@ fn photos_whose_storage_is_away_are_not_passed_over_and_get_their_vectors_when_i
         ("FOTELA_DEBUG_ORIGINALS", OsStr::new("on")),
     ];
     let (server, captured) = Server::start_captured(&cli, &[], &env);
-    let admin = server.setup("anna", "Anna", "anna-password-1");
     // More often than a photo may fail on the helper.
     std::thread::sleep(Duration::from_secs(4));
-    let state = get_ok(&server, "/api/v1/libraries/family/search/state", &admin);
+    let state = server.get("/api/v1/libraries/family/search/state").json();
     let progress = &state["progress"];
     assert_eq!(
         (&progress["done"], &progress["passed_over"]),
@@ -247,7 +246,7 @@ fn photos_whose_storage_is_away_are_not_passed_over_and_get_their_vectors_when_i
         "{state}"
     );
     storage.trouble(Trouble::default());
-    let state = indexed(&server, &admin);
+    let state = indexed(&server, "");
     let progress = &state["progress"];
     assert_eq!(
         progress["done"].as_u64().unwrap() + progress["passed_over"].as_u64().unwrap(),
