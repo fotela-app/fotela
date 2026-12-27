@@ -10,6 +10,7 @@ use fotela_core::watch::config::Named;
 use fotela_core::{Changes, Env, Error, Instance, Resolved, ScanOptions, StorageOptions, VerifyOptions, Writer, trash};
 use fotela_protocol::{ContentHash, InstanceId, Op};
 use fotela_store::backup::BackupTool;
+use fotela_store::s3::pretend::Pretend;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -97,6 +98,60 @@ impl World {
         self.sb.sidecar_files()[n].clone()
     }
 
+    /// The storage and the name there of the original at `file`, when it lies there.
+    fn there(&self, file: &Path) -> Option<(&Pretend, String)> {
+        let storage = self.sb.storage.as_ref().filter(|_| !file.exists())?;
+        let end = format!("/{}", file.file_name().unwrap().to_str().unwrap());
+        let name = storage.originals().into_iter().find(|name| name.ends_with(&end))?;
+        Some((storage, name))
+    }
+
+    /// Removes the original at `file`, where it lies.
+    fn lose(&self, file: &Path) {
+        match self.there(file) {
+            Some((storage, name)) => storage.set_file(&name, None),
+            None => fs::remove_file(file).unwrap(),
+        }
+    }
+
+    /// Has the original at `file` hold `bytes`, where it lies.
+    fn write(&self, file: &Path, bytes: &[u8]) {
+        match self.there(file) {
+            Some((storage, name)) => storage.set_file(&name, Some(bytes)),
+            None => fs::write(file, bytes).unwrap(),
+        }
+    }
+
+    /// Other bytes of the same length in the original at `file`.
+    fn spoil(&self, file: &Path) {
+        let mut bytes = match self.there(file) {
+            Some((storage, name)) => storage.file(&name).unwrap(),
+            None => fs::read(file).unwrap(),
+        };
+        for b in bytes.iter_mut().rev().take(8) {
+            *b ^= 0xff;
+        }
+        self.write(file, &bytes);
+    }
+
+    /// Has the original at `file` in the data directory, as an import that was cut off leaves it:
+    /// nothing moves an original that no sidecar names.
+    fn keep_here(&self, file: &Path) {
+        if let Some((storage, name)) = self.there(file) {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, storage.file(&name).unwrap()).unwrap();
+            storage.set_file(&name, None);
+        }
+    }
+
+    /// How many originals the library has, where they lie.
+    fn originals_held(&self) -> usize {
+        match &self.sb.storage {
+            Some(storage) => storage.originals().len(),
+            None => list(&self.sb.data().join("originals")).len(),
+        }
+    }
+
     fn look(&self, full: bool) -> Look {
         let target = self.target();
         let writer = Writer::start(self.open());
@@ -126,15 +181,6 @@ impl World {
     }
 }
 
-/// Other bytes of the same length.
-fn spoil(path: &Path) {
-    let mut bytes = fs::read(path).unwrap();
-    for b in bytes.iter_mut().rev().take(8) {
-        *b ^= 0xff;
-    }
-    fs::write(path, bytes).unwrap();
-}
-
 #[test]
 fn a_backup_says_what_it_holds_and_what_it_added() {
     let Some(w) = World::new(true) else { return };
@@ -157,10 +203,10 @@ fn a_backup_says_what_it_holds_and_what_it_added() {
 fn a_look_finds_what_is_missing_or_damaged_and_changes_nothing() {
     let Some(w) = World::new(false) else { return };
     w.push();
-    fs::remove_file(w.original(0)).unwrap();
-    fs::write(w.original(0), b"short").unwrap();
-    spoil(&w.original(1));
-    fs::remove_file(w.original(2)).unwrap();
+    w.lose(&w.original(0));
+    w.write(&w.original(0), b"short");
+    w.spoil(&w.original(1));
+    w.lose(&w.original(2));
     fs::remove_file(w.sidecar(3)).unwrap();
     let before = w.truth();
     let wrong = |look: &Look| look.lost().iter().map(|l| l.wrong).collect::<Vec<_>>();
@@ -201,9 +247,9 @@ fn what_was_lost_is_put_back_byte_for_byte_and_the_index_is_as_it_was() {
     w.push();
     let (before, dump) = (w.truth(), w.open().dump().unwrap());
     let (a, b, c, d) = (w.original(0), w.original(1), w.original(2), w.sidecar(0));
-    fs::remove_file(a).unwrap();
-    spoil(&b);
-    fs::write(c, b"short").unwrap();
+    w.lose(&a);
+    w.spoil(&b);
+    w.write(&c, b"short");
     fs::remove_file(d).unwrap();
     let report = w.put_back(w.look(true));
     assert_eq!((report.done, report.left.len()), (4, 0), "{report:?}");
@@ -222,7 +268,7 @@ fn damage_that_was_backed_up_is_passed_over_for_an_older_backup() {
     let Some(w) = World::new(false) else { return };
     w.push();
     let before = w.truth();
-    spoil(&w.original(0));
+    w.spoil(&w.original(0));
     // The size is the same, so only the bytes that come out tell.
     w.push();
     let look = w.look(true);
@@ -240,7 +286,7 @@ fn a_file_in_no_backup_is_named_and_stays_lost() {
     let before = w.sb.original_files();
     w.open().import("family", &w.sb.src()).unwrap();
     let late = w.sb.original_files().into_iter().find(|p| !before.contains(p)).unwrap();
-    fs::remove_file(late).unwrap();
+    w.lose(&late);
     let look = w.look(false);
     assert_eq!((look.lost().len(), look.held()), (1, 0));
     assert_eq!(look.lost()[0].backup, None);
@@ -255,7 +301,7 @@ fn what_was_purged_after_the_look_does_not_come_back() {
     w.push();
     let victim = w.sb.asset_ids()[0].clone();
     for _ in 0..4 {
-        fs::remove_file(w.original(0)).unwrap();
+        w.lose(&w.original(0));
     }
     let look = w.look(false);
     assert_eq!(look.held(), 4);
@@ -336,7 +382,7 @@ fn metadata_and_photo_lost_before_a_rebuild_both_come_back() {
     for _ in 0..2 {
         let key = w.sb.sidecars()[0].clone();
         fs::remove_file(w.sidecar(0)).unwrap();
-        fs::remove_file(w.sb.original_of(&key)).unwrap();
+        w.lose(&w.sb.original_of(&key));
     }
     rebuild(&w);
     let look = w.look(false);
@@ -433,7 +479,9 @@ fn an_original_an_interrupted_upload_left_is_the_sweeps_and_not_taken_for_a_lost
     let before = w.sb.sidecars();
     w.open().import("family", &w.sb.src()).unwrap();
     let late = w.sb.sidecars().iter().position(|p| !before.contains(p)).unwrap();
+    let original = w.sb.original_of(&w.sb.sidecars()[late]);
     fs::remove_file(w.sidecar(late)).unwrap();
+    w.keep_here(&original);
     rebuild(&w);
     let inst = w.open();
     let desk = inst.upload_desk();
@@ -541,7 +589,7 @@ fn metadata_given_up_still_comes_back_for_a_photo_that_is_here_and_not_for_one_t
     let before = w.truth();
     let key = w.sb.sidecars()[1].clone();
     fs::remove_file(w.sidecar(1)).unwrap();
-    fs::remove_file(w.sb.original_of(&key)).unwrap();
+    w.lose(&w.sb.original_of(&key));
     fs::remove_file(w.sidecar(0)).unwrap();
     rebuild(&w);
     let begun = w.open().backup_begin().unwrap().accept_gone(true);
@@ -608,7 +656,7 @@ fn an_external_librarys_lost_file_is_not_looked_for_and_its_folder_stays_as_it_i
     let Some(w) = World::new(true) else { return };
     w.push();
     fs::remove_file(w.sb.external().join("theirs.jpg")).unwrap();
-    fs::remove_file(w.original(0)).unwrap();
+    w.lose(&w.original(0));
     let before = folder_snapshot(&w.sb.external());
     let look = w.look(true);
     assert_eq!(look.lost().len(), 1, "{:?}", look.lost());
@@ -620,7 +668,7 @@ fn an_external_librarys_lost_file_is_not_looked_for_and_its_folder_stays_as_it_i
 fn nothing_is_put_back_once_look_only_began_after_the_look() {
     let Some(w) = World::new(false) else { return };
     w.push();
-    fs::remove_file(w.original(0)).unwrap();
+    w.lose(&w.original(0));
     fs::remove_file(w.sidecar(1)).unwrap();
     let (mut look, before) = (w.look(false), w.truth());
     let (target, writer) = (w.target(), Writer::start(w.open()));
@@ -643,7 +691,7 @@ fn nothing_is_put_back_once_look_only_began_after_the_look() {
 fn a_backup_folder_that_is_gone_ends_the_putting_back_and_not_the_writer() {
     let Some(w) = World::new(false) else { return };
     w.push();
-    fs::remove_file(w.original(0)).unwrap();
+    w.lose(&w.original(0));
     let mut look = w.look(false);
     fs::rename(w.folder(), w.sb.dir.path().join("away")).unwrap();
     let (target, writer) = (w.target(), Writer::start(w.open()));
@@ -678,7 +726,7 @@ fn a_copy_is_a_library_of_its_own_with_its_index_in_it() {
     assert!(last.files_total > 0 && last.files_done == last.files_total, "{last:?}");
     assert!(to.join("db/index.db").exists());
     assert_eq!(fs::read(theirs.join("shared/theirs.jpg")).unwrap(), photo(50));
-    assert_eq!(list(&to.join("originals")).len(), list(&w.sb.data().join("originals")).len());
+    assert_eq!(list(&to.join("originals")).len(), w.originals_held());
 }
 
 #[test]

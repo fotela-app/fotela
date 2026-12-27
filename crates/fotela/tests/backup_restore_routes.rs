@@ -5,6 +5,7 @@
 
 use crate::common;
 use common::*;
+use fotela_store::backup::{Busy, Taken};
 use serde_json::{Value, json};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -50,7 +51,10 @@ struct World {
 
 impl World {
     fn new(external: bool, env: &[(&str, &OsStr)]) -> World {
-        let cli = Cli::new();
+        World::of(Cli::new(), external, env)
+    }
+
+    fn of(cli: Cli, external: bool, env: &[(&str, &OsStr)]) -> World {
         for n in 0..3u8 {
             let mut bytes = fotela_media::testkit::photo_jpeg(&Default::default(), 64, 32);
             bytes.push(n);
@@ -120,8 +124,10 @@ impl World {
 
     fn ended(&self, kind: &str) -> Value {
         // A backup that copies originals ahead is in the list of jobs only after that.
+        // Putting back runs beside the desk.
         until("the job did not end", || {
-            self.get("/api/backup").get("running").is_none() && self.get("/api/admin/jobs").get("running").is_none()
+            let jobs = || self.get("/api/admin/jobs");
+            self.get("/api/backup").get("running").is_none() && jobs().get("running").is_none() && jobs().get("beside").is_none()
         });
         self.get("/api/admin/jobs")["last"][kind].clone()
     }
@@ -151,8 +157,35 @@ impl World {
         self.post("/api/backup/copy", body)
     }
 
+    /// Where an original of `family` lies, or would if it were not in a storage.
     fn original(&self) -> PathBuf {
-        self.cli.original_paths().remove(0)
+        let Some(storage) = &self.cli.storage else {
+            return self.cli.original_paths().remove(0);
+        };
+        let name = storage.originals().remove(0);
+        let name = name.rsplit('/').next().unwrap();
+        let folder = self.cli.data().join("originals").join(self.cli.family_folder());
+        folder.join(&name[..2]).join(name)
+    }
+
+    /// The name in the storage of the original at `path`, when it lies there.
+    fn there(&self, path: &Path) -> Option<String> {
+        let end = format!("/{}", path.file_name().unwrap().to_str().unwrap());
+        let names = self.cli.storage.as_ref()?.originals();
+        names.into_iter().find(|name| name.ends_with(&end))
+    }
+
+    /// Whether the original at `path` is here or in the storage.
+    fn has(&self, path: &Path) -> bool {
+        path.exists() || self.there(path).is_some()
+    }
+
+    /// Removes the original at `path`, where it lies.
+    fn lose(&self, path: &Path) {
+        match self.there(path).filter(|_| !path.exists()) {
+            Some(name) => self.cli.storage.as_ref().unwrap().set_file(&name, None),
+            None => std::fs::remove_file(path).unwrap(),
+        }
     }
 }
 
@@ -242,14 +275,14 @@ fn what_a_look_found_is_put_back_once_and_only_as_the_last_look_found_it() {
     assert_eq!(w.get("/api/backup/look"), json!({}));
     let path = w.original();
     let bytes = w.cli.opened(&path);
-    std::fs::remove_file(&path).unwrap();
+    w.lose(&path);
     w.job("look", "/api/backup/look", json!({ "full": false }));
     let old = w.get("/api/backup/look")["look_id"].clone();
     w.job("look", "/api/backup/look", json!({ "full": true }));
     let found = w.get("/api/backup/look");
     assert_eq!((&found["count"], &found["held"]), (&json!(1), &json!(1)), "{found}");
     assert_eq!(found["files"][0]["wrong"], "missing");
-    assert!(!path.exists(), "a look changes nothing");
+    assert!(!w.has(&path), "a look changes nothing");
 
     let put = |id: &Value| w.post("/api/backup/put-back", json!({ "look_id": id }));
     assert_eq!(put(&old).status, 409, "an older look is not acted on");
@@ -265,13 +298,46 @@ fn what_a_look_found_is_put_back_once_and_only_as_the_last_look_found_it() {
 }
 
 #[test]
+fn putting_back_that_could_not_begin_can_be_asked_for_again_with_the_same_look() {
+    if !restic() {
+        return;
+    }
+    // With its originals in a storage, however the tests are run: only copies are claimed.
+    let w = World::of(Cli::with_storage(), false, &[]);
+    w.backup();
+    let path = w.original();
+    let bytes = w.cli.opened(&path);
+    w.lose(&path);
+    w.job("look", "/api/backup/look", json!({ "full": false }));
+    let found = w.get("/api/backup/look");
+    assert_eq!((&found["count"], &found["held"]), (&json!(1), &json!(1)), "{found}");
+    let body = json!({ "look_id": found["look_id"] });
+
+    let Taken::Got(other) = Busy::take(&w.at("repo"), "prune").unwrap() else {
+        panic!("nobody works there");
+    };
+    let ended = w.job("put_back", "/api/backup/put-back", body.clone());
+    assert_eq!(ended["ok"], false, "{ended}");
+    let said = ended["summary"].as_str().unwrap();
+    assert!(said.contains("another program (prune)"), "{ended}");
+    assert!(!w.has(&path));
+    assert_eq!(w.get("/api/backup/look")["look_id"], found["look_id"]);
+    drop(other);
+
+    let ended = w.job("put_back", "/api/backup/put-back", body);
+    assert_eq!(ended["ok"], true, "{ended}");
+    assert_eq!(ended["findings"]["done"], 1, "{ended}");
+    assert_eq!(w.cli.opened(&path), bytes);
+}
+
+#[test]
 fn what_is_known_of_one_backup_folder_is_forgotten_when_another_is_set() {
     if !restic() {
         return;
     }
     let w = World::new(false, &[]);
     w.backup();
-    std::fs::remove_file(w.original()).unwrap();
+    w.lose(&w.original());
     w.job("look", "/api/backup/look", json!({ "full": false }));
     let id = w.get("/api/backup/look")["look_id"].clone();
     w.set_folder("other", false);
@@ -293,7 +359,7 @@ fn a_server_killed_between_two_batches_keeps_what_was_put_back_and_the_rest_foll
     let dump = |cli: &Cli| cli.run(&["debug", "dump"]).ok().stdout;
 
     w = w.again(&[("FOTELA_FAILPOINT", OsStr::new("backup.put_back_batch"))]);
-    std::fs::remove_file(&original).unwrap();
+    w.lose(&original);
     std::fs::remove_file(&sidecar).unwrap();
     w.job("look", "/api/backup/look", json!({ "full": false }));
     let found = w.get("/api/backup/look");

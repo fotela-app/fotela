@@ -44,7 +44,7 @@ impl World {
         Some(w)
     }
 
-    fn of(sb: Sandbox) -> Option<World> {
+    pub fn of(sb: Sandbox) -> Option<World> {
         let tool_dir = std::env::var_os("FOTELA_BACKUP_TOOL_DIR").map(PathBuf::from);
         let Some(tool) = BackupTool::find(tool_dir.as_deref()) else {
             eprintln!("no restic found: NOT TESTED");
@@ -63,7 +63,7 @@ impl World {
         })
     }
 
-    fn set_up(&self, inst: &Instance, encrypted: bool) {
+    pub fn set_up(&self, inst: &Instance, encrypted: bool) {
         fs::create_dir(self.folder()).unwrap();
         let id = InstanceId::parse(&inst.status().unwrap().instance_id).unwrap();
         let setup = Setup {
