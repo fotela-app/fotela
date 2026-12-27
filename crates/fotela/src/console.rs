@@ -3,9 +3,9 @@
 //! `/api/admin/`. Every one is an `Administrator` entry of the route table.
 //!
 //! A long job (a backup, a scan, a verify, emptying the trash, downloading the
-//! search model) runs one at a
-//! time, server-wide: a second start while one runs is refused with a
-//! sentence naming the one that runs.
+//! search model) runs one at a time, server-wide: a second start while one runs
+//! is refused with a sentence naming the one that runs. Putting files back from
+//! a backup is the one job beside them ([`Jobs::begin_beside`]).
 //! The desk keeps what runs, how far it has come, and how the last job of
 //! each kind ended. What a job does is its own module's; the desk only
 //! knows that it runs. A change to what `serve` built at startup (a watched

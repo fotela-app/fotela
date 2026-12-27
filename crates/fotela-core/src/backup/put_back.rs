@@ -28,7 +28,7 @@
 //! read where they lie.
 
 use super::originals::Desk;
-use super::{Listed, Target, lists, tool_error};
+use super::{Listed, Shared, Target, lists, tool_error};
 use crate::instance::RETURNING;
 use crate::repair::{Orphan, examine};
 use crate::{Error, Instance, Result, Writer, failpoint};
@@ -38,13 +38,13 @@ use fotela_protocol::{
     AssetId, BlobEntry, ContentHash, CopyState, EXTRACTOR_VERSION, Exif, LibraryDoc, LibraryId, Locator, Sidecar, SidecarFile,
     SidecarKey, Source, Stub, Timestamp,
 };
-use fotela_store::backup::{Busy, Candidate, Copies, PutBackSource, Repo, Scratch, ToolError};
+use fotela_store::backup::{Candidate, Copies, PutBackSource, Repo, Scratch, ToolError};
 use fotela_store::{DocScope, Promised, Staged, StoreError, Stores, Waits};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// At most this many files, or about this many bytes, come out at a time.
@@ -1307,7 +1307,7 @@ struct Hand<'a> {
     stop: &'a AtomicBool,
     tools: Option<(Repo, Scratch)>,
     /// On the folder's copies of originals, from the first that is read to the last.
-    claim: Option<Arc<Busy>>,
+    claim: Option<Shared>,
     /// Those the writer could not put back.
     failed: Vec<Wanted>,
 }
@@ -1436,7 +1436,7 @@ impl Hand<'_> {
     fn claim_lost(&self) -> Result<Option<String>> {
         let dir = &self.target.doc.dir;
         Ok(match &self.claim {
-            Some(claim) if !claim.is_ours()? => Some(format!(
+            Some(claim) if !claim.busy().is_ours()? => Some(format!(
                 "backup folder {dir}: this stood still for so long that another program took the originals there over"
             )),
             _ => None,

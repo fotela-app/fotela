@@ -33,7 +33,7 @@ pub use restore::{
 pub use restore_storage::{InStorage, Whose};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// What a person is told about the backup that is set up. Never the password.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -467,25 +467,71 @@ pub struct Target {
 /// neither moves or removes a copy the other reads. It is given back with the later of the two.
 /// Whoever does remove some, and every other program, is kept out as ever.
 #[derive(Clone, Default)]
-struct Claim(Arc<Mutex<Weak<Busy>>>);
+struct Claim(Arc<Mutex<Slot>>);
+
+/// The claim as it is held, and by how many.
+type Slot = Option<(Arc<Busy>, usize)>;
+
+/// One holder's part of a [`Claim`].
+struct Shared {
+    claim: Claim,
+    /// `None` only while it is dropped.
+    busy: Option<Arc<Busy>>,
+}
 
 impl Claim {
+    fn slot(&self) -> MutexGuard<'_, Slot> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// `Err` inside: who has it.
-    fn take(&self, dir: &str, what: &str) -> Result<std::result::Result<Arc<Busy>, Held>> {
-        let mut shared = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(busy) = shared.upgrade()
+    fn take(&self, dir: &str, what: &str) -> Result<std::result::Result<Shared, Held>> {
+        let mut slot = self.slot();
+        let shared = |busy: Arc<Busy>| Shared {
+            claim: self.clone(),
+            busy: Some(busy),
+        };
+        if let Some((busy, holders)) = slot.as_mut()
             && busy.is_ours()?
         {
-            return Ok(Ok(busy));
+            *holders += 1;
+            return Ok(Ok(shared(busy.clone())));
         }
         Ok(match Busy::take(Path::new(dir), what)? {
             Taken::Got(busy) => {
                 let busy = Arc::new(busy);
-                *shared = Arc::downgrade(&busy);
-                Ok(busy)
+                *slot = Some((busy.clone(), 1));
+                Ok(shared(busy))
             }
             Taken::Held(held) => Err(held),
         })
+    }
+}
+
+impl Shared {
+    /// For what works in the copies. It must not outlive this.
+    fn busy(&self) -> &Arc<Busy> {
+        self.busy.as_ref().expect("there until it is dropped")
+    }
+}
+
+impl Drop for Shared {
+    /// The last one gives the folder back before the claim is free for another to ask: who came in
+    /// between would find the file not yet `done`, and be refused.
+    fn drop(&mut self) {
+        let mut slot = self.claim.slot();
+        let Some(mine) = self.busy.take() else { return };
+        // Another claim is there when this one was lost and the folder taken anew.
+        if let Some((busy, holders)) = slot.as_mut()
+            && Arc::ptr_eq(busy, &mine)
+        {
+            *holders -= 1;
+            let last = *holders == 0;
+            drop(mine);
+            if last {
+                *slot = None;
+            }
+        }
     }
 }
 
@@ -704,4 +750,49 @@ pub fn prepare(
         encrypted: false,
     };
     prepare_known(env_tool, instance, dir, setup, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn outsider(dir: &Path) -> bool {
+        matches!(Busy::take(dir, "prune").unwrap(), Taken::Got(_))
+    }
+
+    #[test]
+    fn a_shared_claim_keeps_others_out_until_the_later_of_the_two_gives_it_back() {
+        let folder = tempfile::tempdir().unwrap();
+        let (dir, claim) = (folder.path(), Claim::default());
+        let text = dir.to_str().unwrap();
+        for first_goes_first in [true, false] {
+            let first = claim.take(text, "put-back").unwrap().ok().unwrap();
+            let second = claim.take(text, "backup").unwrap().ok().unwrap();
+            let (one, other) = match first_goes_first {
+                true => (first, second),
+                false => (second, first),
+            };
+            drop(one);
+            assert!(!outsider(dir));
+            drop(other);
+            assert!(outsider(dir));
+        }
+    }
+
+    #[test]
+    fn a_claim_taken_while_the_other_holder_gives_it_back_is_not_refused() {
+        let folder = tempfile::tempdir().unwrap();
+        let (text, claim) = (folder.path().to_str().unwrap(), Claim::default());
+        std::thread::scope(|scope| {
+            for what in ["put-back", "backup"] {
+                let claim = &claim;
+                scope.spawn(move || {
+                    for _ in 0..200 {
+                        let taken = claim.take(text, what).unwrap();
+                        assert!(taken.is_ok(), "{what} was refused: {}", taken.err().unwrap().what);
+                    }
+                });
+            }
+        });
+    }
 }

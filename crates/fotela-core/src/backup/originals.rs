@@ -5,18 +5,18 @@
 //!
 //! Fetching a library takes hours the first time. [`Ahead`] does it before the cut is taken, while
 //! everything else goes on; what came since is copied after it, by the same code. One program at a
-//! time works in the folder's copies ([`Busy`]).
+//! time works in the folder's copies ([`Busy`](fotela_store::backup::Busy)).
 
 use super::push::{Step, repository};
-use super::{Claim, Progress, Target, tool_error};
+use super::{Claim, Progress, Shared, Target, tool_error};
 use crate::{Error, Instance, Result, Tuning, failpoint};
 use fotela_protocol::{BackupDoc, CopyState, LibraryId, ListedOriginal, ORIGINALS_LIST, OriginalsList};
-use fotela_store::backup::{BackupSource, Busy, Copies, CopyDone, Have, Original, Problem, Repo, ToolError, Wrong};
+use fotela_store::backup::{BackupSource, Copies, CopyDone, Have, Original, Problem, Repo, ToolError, Wrong};
 use fotela_store::{Known, StoreError, Stores};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 const AT_ONCE: usize = 4;
@@ -237,7 +237,8 @@ impl From<CopyDone> for Got {
 /// The folder's copies, held, and what is known of them so far.
 pub struct Copied {
     copies: Copies,
-    busy: Arc<Busy>,
+    /// After `copies`, which has it too.
+    busy: Shared,
     dir: String,
     how: How,
     got: BTreeMap<Key, Got>,
@@ -257,7 +258,7 @@ impl Copied {
     /// Waits for nobody: refused while another program works in the copies.
     pub(super) fn take(source: &BackupSource, dir: &str, how: How, claim: &Claim) -> Result<Copied> {
         let busy = claim.take(dir, "backup")?.map_err(|held| super::held(dir, &held))?;
-        let copies = Copies::held(Path::new(dir), how.durable, busy.clone());
+        let copies = Copies::held(Path::new(dir), how.durable, busy.busy().clone());
         for lib in source.stores().libraries()? {
             if source.stores().has_storage(&lib.library_id) {
                 copies.tidy(&lib.library_id)?;
@@ -281,7 +282,7 @@ impl Copied {
     }
 
     pub(super) fn still_ours(&self) -> Result<()> {
-        match self.busy.is_ours()? {
+        match self.busy.busy().is_ours()? {
             true => Ok(()),
             false => Err(Error::Environment(format!(
                 "backup folder {}: this backup stood still for so long that another program took the folder over; it was not finished",

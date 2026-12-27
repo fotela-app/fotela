@@ -106,6 +106,12 @@ fn backed_up_before_the_storage(n: u32) -> Option<World> {
     fs::rename(&moved, &data).unwrap();
     w.sb.storage = Some(storage);
     assert_eq!(w.storage().originals().len(), n as usize);
+    keep_the_folder(&w);
+    Some(w)
+}
+
+/// Has the restored library use the backup folder it came from.
+fn keep_the_folder(w: &World) {
     let inst = w.open();
     if inst.backup_target().unwrap().is_none() {
         let id = InstanceId::parse(&inst.status().unwrap().instance_id).unwrap();
@@ -117,8 +123,6 @@ fn backed_up_before_the_storage(n: u32) -> Option<World> {
         let doc = backup::prepare_known(w.tool_dir.as_deref(), &id, &folder, setup, None).unwrap();
         inst.backup_record(&doc).unwrap();
     }
-    drop(inst);
-    Some(w)
 }
 
 /// Six photos of one size, large enough that what sealing adds counts for nothing, backed up; the
@@ -435,5 +439,76 @@ fn an_original_purged_after_the_look_stays_away_from_the_storage() {
     all_done(&put_back(&w, &mut look), 1);
     assert_eq!(w.storage().originals().len(), 1);
     assert_eq!(w.sb.originals().len(), 1, "and none lies here either");
+    verified(&w);
+}
+
+#[test]
+fn a_photo_that_could_not_be_put_back_is_tried_again_when_the_rest_had_to_wait() {
+    let Some((w, names, limit)) = six_large() else { return };
+    for name in &names {
+        w.storage().set_file(name, None);
+    }
+    let inst = w.open_with(|env| {
+        env.storage.originals = OriginalsChoice::Moved;
+        env.tuning.originals_pause_ms = 5;
+        env.tuning.originals_waiting_bytes = Some(limit);
+    });
+    let (target, stores) = (inst.backup_target().unwrap().unwrap(), inst.stores_beside().unwrap());
+    let writer = Writer::start(inst);
+    let (quiet, go) = (|_, _| {}, AtomicBool::new(false));
+    let mut look = backup::look(&writer, &target, false, &quiet, &go).unwrap();
+    // A file where the folder of the first one has to be.
+    let folder =
+        w.sb.data()
+            .join("originals")
+            .join(w.sb.family_folder())
+            .join(&last(&names[0])[..2]);
+    let _ = fs::remove_dir(&folder);
+    fs::write(&folder, b"").unwrap();
+    let report = look.put_back(&target, &writer, &quiet, &go).unwrap();
+    assert!(report.ended.is_some() && !report.left.is_empty(), "{report:?}");
+    assert_eq!(look.lost().len() as u64, 6 - report.done, "{report:?}");
+
+    fs::remove_file(&folder).unwrap();
+    let mut done = report.done;
+    while done < 6 {
+        for lib in stores.libraries().unwrap() {
+            for one in stores.waiting(&lib.library_id).unwrap() {
+                stores.move_original(&lib.library_id, &one.original).unwrap();
+            }
+        }
+        let report = look.put_back(&target, &writer, &quiet, &go).unwrap();
+        assert!(report.left.is_empty() && report.done > 0, "{report:?}");
+        done += report.done;
+    }
+    writer.shutdown();
+    verified(&w);
+}
+
+#[test]
+fn damage_that_restic_has_is_passed_over_for_an_older_backup_with_copies() {
+    let Some(mut w) = backed_up(1) else { return };
+    // Back on the disk, so that the next backup gives the original to restic.
+    let to = w.sb.dir.path().join("on-the-disk");
+    let how = Copying {
+        progress: &|_| {},
+        waiting: &|_| {},
+        stop: &AtomicBool::new(false),
+    };
+    let mut server = env(900);
+    server.storage.backup_tool = w.tool_dir.clone();
+    backup::restore_with(server, options(&w, &to, Some(OriginalsTo::Disk)), &how).unwrap();
+    fs::remove_dir_all(w.sb.data()).unwrap();
+    fs::rename(&to, w.sb.data()).unwrap();
+    w.sb.storage = None;
+    keep_the_folder(&w);
+    let original = w.sb.original_files()[0].clone();
+    let sound = fs::read(&original).unwrap();
+    fs::write(&original, flipped(&sound)).unwrap();
+    w.push();
+    let mut look = look(&w, true);
+    assert_eq!((look.lost().len(), look.held()), (1, 1), "{:?}", look.lost());
+    all_done(&put_back(&w, &mut look), 1);
+    assert_eq!(fs::read(&original).unwrap().len(), sound.len());
     verified(&w);
 }

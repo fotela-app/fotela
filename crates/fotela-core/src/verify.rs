@@ -519,7 +519,7 @@ impl Instance {
             sink.warning(
                 "interrupted-put-back",
                 "meta",
-                "putting back from a backup did not finish; the next start builds the index again",
+                "files put back from a backup are not in the index yet; when nothing is being put back, the next start builds it again",
             );
             pending = true;
         }
@@ -700,7 +700,8 @@ impl VerifyRun {
                 }
             }
         }
-        if self.options.full && !self.only && !self.pending {
+        // Files may be put back beside this, and the sidecars that are back have no rows until the last.
+        if self.options.full && !self.only && !self.pending && !inst.returning()? {
             inst.verify_index_equivalence(&mut self.report)?;
         }
         Ok(self.report)
