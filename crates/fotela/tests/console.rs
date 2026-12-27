@@ -1264,7 +1264,7 @@ fn serve_pausing(cli: &Cli) -> Server {
                 "FOTELA_DEBUG_TUNING",
                 OsStr::new("batch_files=4,durable=0,password_memory_kib=64,password_passes=1"),
             ),
-            ("FOTELA_FAILPOINT", OsStr::new("scan.sidecar_one@1:pause=3000")),
+            ("FOTELA_FAILPOINT", OsStr::new("scan.sidecar_one@1:pause=8000")),
         ],
     )
     .0

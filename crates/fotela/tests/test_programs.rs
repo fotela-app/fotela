@@ -50,6 +50,11 @@ fn every_test_and_file_the_profiles_name_is_there() {
     let mut seen = 0;
     for named in profiles.split("test(=").skip(1) {
         let (file, test) = named.split(')').next().unwrap().split_once("::").unwrap();
+        if let Some(test) = test.strip_prefix("tests::") {
+            let module = std::fs::read_to_string(crates.join(format!("fotela-core/src/{file}.rs"))).unwrap();
+            assert!(module.contains(&format!("fn {test}()")), "{file}::tests::{test} is no test");
+            continue;
+        }
         assert!(source(file).contains(&format!("fn {test}()")), "{file}::{test} is no test");
         seen += 1;
     }
