@@ -57,7 +57,7 @@ pub fn forbid_on_this_thread() {
 }
 
 /// Where the files go and the key that opens it.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Access {
     /// `https://` and a name, with a port if need be. `http://` only for this computer itself.
     pub endpoint: String,
@@ -69,17 +69,53 @@ pub struct Access {
     pub secret: Zeroizing<String>,
 }
 
+/// Without the key.
+impl std::fmt::Debug for Access {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Access({}/{}/{})", self.endpoint, self.bucket, self.folder)
+    }
+}
+
 impl Access {
     /// The key in the file at `path`: its id on the first line and its secret on the second.
-    pub fn read_key(path: &std::path::Path) -> std::result::Result<(String, Zeroizing<String>), String> {
+    pub fn read_key(path: &std::path::Path) -> std::result::Result<Key, String> {
         let shown = path.display();
         let text = std::fs::read_to_string(path).map_err(|e| format!("{shown}: {e}"))?;
         Self::parse_key(&Zeroizing::new(text))
             .ok_or_else(|| format!("{shown}: it has to have two lines, the key's id and its secret"))
     }
 
+    /// The two lines of a key file with this key.
+    pub fn key_text(&self) -> Zeroizing<String> {
+        Zeroizing::new(format!("{}\n{}\n", self.key_id, *self.secret))
+    }
+
+    /// What cannot be asked with, and why. Nothing is asked of the storage.
+    pub fn wrong(&self) -> Option<(Part, String)> {
+        let label = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_graphic() && b != b'/' && b != b',');
+        if let Err(why) = parse_endpoint(&self.endpoint) {
+            return Some((Part::Endpoint, why));
+        }
+        if !is_name(&self.bucket) || self.bucket.contains('/') {
+            return Some((Part::Bucket, format!("{:?} is no name of a bucket", self.bucket)));
+        }
+        if !is_name(&self.folder) {
+            let why = "is no folder: letters, digits, '-', '.' and '_', with '/' between folders";
+            return Some((Part::Folder, format!("{:?} {why}", self.folder)));
+        }
+        if !label(&self.region) {
+            let why = "is no region; many storages take \"auto\"";
+            return Some((Part::Region, format!("{:?} {why}", self.region)));
+        }
+        let (id, secret) = (&self.key_id, self.secret.as_str());
+        if !label(id) || secret.is_empty() || secret.trim() != secret || secret.contains(char::is_control) {
+            return Some((Part::Key, "the key needs an id and a secret, each on one line".into()));
+        }
+        None
+    }
+
     /// The key's id and its secret from the two lines of a key file.
-    pub fn parse_key(text: &str) -> Option<(String, Zeroizing<String>)> {
+    pub fn parse_key(text: &str) -> Option<Key> {
         let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
         let (id, secret) = (lines.next()?, lines.next()?);
         lines
@@ -87,6 +123,19 @@ impl Access {
             .is_none()
             .then(|| (id.to_owned(), Zeroizing::new(secret.to_owned())))
     }
+}
+
+/// A key's id and its secret.
+pub type Key = (String, Zeroizing<String>);
+
+/// A part of an [`Access`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Endpoint,
+    Region,
+    Bucket,
+    Folder,
+    Key,
 }
 
 /// Why a request was not answered as asked.
@@ -140,6 +189,18 @@ pub struct Patience {
     pub piece: Duration,
     /// Before a part is sent again.
     pub pause: Duration,
+}
+
+impl Patience {
+    /// For somebody who typed the address and looks at the page meanwhile.
+    pub fn of_a_person() -> Self {
+        Self {
+            connect: Duration::from_secs(10),
+            stall: Duration::from_secs(30),
+            answer: Duration::from_secs(60),
+            ..Self::default()
+        }
+    }
 }
 
 impl Default for Patience {
@@ -263,23 +324,10 @@ impl Read for Watched<'_> {
 impl Client {
     /// Connects to nothing yet. The error is for whoever wrote the settings.
     pub fn new(access: Access, patience: Patience) -> std::result::Result<Self, String> {
+        if let Some((_, why)) = access.wrong() {
+            return Err(why);
+        }
         let (scheme, host) = parse_endpoint(&access.endpoint)?;
-        let label = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_graphic() && b != b'/' && b != b',');
-        if !is_name(&access.bucket) || access.bucket.contains('/') {
-            return Err(format!("{:?} is no name of a bucket", access.bucket));
-        }
-        if !is_name(&access.folder) {
-            return Err(format!(
-                "{:?} is no folder: letters, digits, '-', '.' and '_', with '/' between folders",
-                access.folder
-            ));
-        }
-        if !label(&access.region) {
-            return Err(format!("{:?} is no region; many storages take \"auto\"", access.region));
-        }
-        if !label(&access.key_id) || access.secret.is_empty() {
-            return Err("the key needs an id and a secret".into());
-        }
 
         #[allow(
             deprecated,

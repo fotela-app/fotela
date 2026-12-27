@@ -22,7 +22,7 @@ use axum::body::Bytes;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use fotela_core::backup::{Copying, Listed, Look, Progress, PutBack, RestoreReport, Target, is_part_of};
+use fotela_core::backup::{CopyTo, Copying, Listed, Look, Progress, PutBack, RestoreReport, Target, is_part_of};
 use fotela_core::{Error, Writer};
 use fotela_protocol::{LibraryDoc, Timestamp};
 use serde_json::{Value, json};
@@ -562,22 +562,27 @@ async fn start_copy(app: Arc<App>, job: Job, asked: Asked) -> Response {
         Err(_) => return abandoned(),
     };
     job.run(app.writer.clone(), move |job| {
-        let made = job.target.copy(
-            &listed.backup_id,
-            &dir,
-            external_dir.as_deref(),
-            &Copying {
-                waiting: &|_| {},
-                progress: &|p: Progress| {
-                    if p.files_total > 0 {
-                        job.ticket().step("check", p.files_done, p.files_total);
-                    } else {
-                        job.ticket().step("copy", p.bytes_done, p.bytes_total);
-                    }
-                },
-                stop: &job.desk.stop,
+        let how = Copying {
+            waiting: &|_| {},
+            progress: &|p: Progress| {
+                if p.files_total > 0 {
+                    job.ticket().step("check", p.files_done, p.files_total);
+                } else {
+                    job.ticket().step("copy", p.bytes_done, p.bytes_total);
+                }
             },
-        );
+            stop: &job.desk.stop,
+        };
+        let to = CopyTo {
+            at: &listed.backup_id,
+            target: &dir,
+            external_to: external_dir.as_deref(),
+            storage: None,
+        };
+        let made = match job.target.prepare_copy(to, how.stop) {
+            Ok(prepared) => prepared.make(&how).map_err(|e| e.error),
+            Err(e) => Err(e.error),
+        };
         // The folders as they were given, not as the system resolves them.
         match made {
             Ok(report) => {

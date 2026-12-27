@@ -4,7 +4,7 @@
 
 use crate::common;
 use common::*;
-use fotela_core::backup::{self, Copying, Listed, Look, PutBack, Target};
+use fotela_core::backup::{self, CopyTo, Copying, Listed, Look, PutBack, Target};
 use fotela_core::upload::{UploadId, UploadOutcome, UploadState};
 use fotela_core::watch::config::Named;
 use fotela_core::{Changes, Env, Error, Instance, Resolved, ScanOptions, StorageOptions, VerifyOptions, Writer, trash};
@@ -707,19 +707,18 @@ fn a_copy_is_a_library_of_its_own_with_its_index_in_it() {
     let at = w.push();
     let (to, theirs) = (w.sb.dir.path().join("copy"), w.sb.dir.path().join("theirs"));
     let last = std::sync::Mutex::new(backup::Progress::default());
-    let report = w
-        .target()
-        .copy(
-            &at,
-            &to,
-            Some(&theirs),
-            &Copying {
-                waiting: &|_| {},
-                progress: &|p| *last.lock().unwrap() = p,
-                stop: &AtomicBool::new(false),
-            },
-        )
-        .unwrap();
+    let asked = CopyTo {
+        at: &at,
+        target: &to,
+        external_to: Some(&theirs),
+        storage: None,
+    };
+    let how = Copying {
+        waiting: &|_| {},
+        progress: &|p| *last.lock().unwrap() = p,
+        stop: &AtomicBool::new(false),
+    };
+    let report = w.target().prepare_copy(asked, how.stop).unwrap().make(&how).unwrap();
     assert!(report.verify.ok(), "{report:?}");
     assert_eq!(report.not_checked, None);
     let last = last.into_inner().unwrap();
@@ -739,7 +738,17 @@ fn a_copy_that_is_stopped_says_so_and_leaves_no_library_behind() {
         progress: &|_| {},
         stop: &AtomicBool::new(true),
     };
-    assert!(w.target().copy(&at, &to, None, &how).is_err());
+    let asked = CopyTo {
+        at: &at,
+        target: &to,
+        external_to: None,
+        storage: None,
+    };
+    let made = w
+        .target()
+        .prepare_copy(asked, how.stop)
+        .map(|prepared| prepared.make(&how).is_ok());
+    assert!(!matches!(made, Ok(true)));
     assert!(Instance::open(&to, w.env()).is_err());
 }
 

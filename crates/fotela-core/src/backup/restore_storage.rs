@@ -7,14 +7,15 @@
 //! without that is tried first ([`Chosen::try_out`]).
 
 use super::originals::Desk;
-use super::restore::{Copying, LOST_COPIES, OriginalsPlace, ToStorage, not_finished};
+use super::restore::{At, Copying, LOST_COPIES, NotMade, OriginalsPlace, Refused, ToStorage, not_finished};
 use super::tool_error;
 use crate::config::{OriginalsSettings, checked_originals};
-use crate::instance::{open_store, storage_client};
+use crate::instance::open_store;
 use crate::{Env, Error, OriginalsChoice, Result, failpoint};
 use fotela_protocol::{ContentHash, CopyState, LibraryId, Locator, OriginalsList};
 use fotela_store::backup::{Busy, Copies, CopySent, Original, Repo, Restoring, Scratch};
-use fotela_store::{BlobStore, Fence, InFolder, Keys, Owner, Storage, StoreError, Stores};
+use fotela_store::s3::{Access, Cause, Client, Fault, Part, Patience, check_that_none_is_replaced};
+use fotela_store::{BlobStore, Fence, InFolder, Keys, ORIGINALS_KEY, Owner, Storage, StoreError, Stores};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -35,6 +36,7 @@ const STEP: Duration = Duration::from_millis(50);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct InStorage {
     pub endpoint: String,
+    pub region: String,
     pub bucket: String,
     pub folder: String,
     pub sent: u64,
@@ -45,6 +47,19 @@ pub struct InStorage {
     pub newer: u64,
     /// Another server had the folder, or an earlier restore.
     pub taken_over: bool,
+    /// Those that are not there, as the backup has none that is whole.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_sent: Vec<NotSent>,
+}
+
+/// An original that did not come out of the backup.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct NotSent {
+    /// The library's slug.
+    pub library: String,
+    pub file: String,
+    /// `damaged` or `missing`, in the backup.
+    pub wrong: &'static str,
 }
 
 /// Whose the folder in the storage is, as far as a restore may use it.
@@ -64,7 +79,41 @@ pub(super) struct Chosen {
     pub settings: OriginalsSettings,
     /// It is the one the backup's `config.toml` names.
     pub same: bool,
+    /// Typed on the page: its key goes into the new data directory.
+    pub typed: bool,
+    access: Access,
     whose: Whose,
+}
+
+impl Chosen {
+    /// The key for the new data directory, when it has to keep it itself.
+    pub fn to_keep(&self) -> Option<&Access> {
+        self.typed.then_some(&self.access)
+    }
+}
+
+fn refused(at: At, why: String) -> Refused {
+    Refused {
+        at: Some(at),
+        error: Error::Rejected(why),
+    }
+}
+
+/// A fault of the storage, by what somebody has to change.
+fn at_fault(cause: Option<Cause>) -> Option<At> {
+    match cause? {
+        Cause::NoAnswer => Some(At::Silent),
+        Cause::Key => Some(At::Key),
+        Cause::NoBucket => Some(At::Bucket),
+        Cause::Full | Cause::Clock | Cause::Strange => None,
+    }
+}
+
+fn faulty(fault: &Fault, error: impl FnOnce(String) -> Error) -> Refused {
+    Refused {
+        at: at_fault(Cause::of(fault)),
+        error: error(fault.to_string()),
+    }
 }
 
 fn shown(settings: &OriginalsSettings) -> String {
@@ -88,12 +137,53 @@ pub(super) fn may_have_a_storage(env: &Env) -> Result<()> {
     }
 }
 
+/// What nothing has to be asked for to refuse.
+pub(super) fn can_be_asked(access: &Access) -> std::result::Result<(), Refused> {
+    let Some((part, why)) = access.wrong() else {
+        return Ok(());
+    };
+    let at = match part {
+        Part::Endpoint => At::Address,
+        Part::Region => At::Region,
+        Part::Bucket => At::Bucket,
+        Part::Folder => At::Folder,
+        Part::Key => At::Key,
+    };
+    Err(refused(at, why))
+}
+
+/// The settings for what was typed on the page.
+fn settle_typed(access: &Access) -> std::result::Result<OriginalsSettings, Refused> {
+    can_be_asked(access)?;
+    let settings = OriginalsSettings {
+        endpoint: access.endpoint.clone(),
+        region: access.region.clone(),
+        bucket: access.bucket.clone(),
+        folder: access.folder.clone(),
+        key_file: ORIGINALS_KEY.into(),
+        waiting_gb: None,
+    };
+    Ok(checked_originals(&settings)?)
+}
+
+/// Whether the two folders are one, or one is in the other.
+pub(super) fn meet(a: &OriginalsPlace, b: &OriginalsPlace) -> bool {
+    let host = |place: &OriginalsPlace| place.endpoint.trim_end_matches('/').to_ascii_lowercase();
+    let within = |a: &str, b: &str| format!("{a}/").starts_with(&format!("{b}/"));
+    host(a) == host(b) && a.bucket == b.bucket && (within(&a.folder, &b.folder) || within(&b.folder, &a.folder))
+}
+
 /// The settings that were asked for. `had`: those in the backup.
 fn settle(to: &ToStorage, had: Option<OriginalsSettings>) -> Result<(OriginalsSettings, bool)> {
     let rejected = |why: String| Err(Error::Rejected(why));
     let key_file = match (&to.key_file, &to.place, &had) {
         (Some(file), ..) => std::path::absolute(file).map_err(crate::io_err(file))?,
         (None, Some(_), _) => return rejected("name the file with the storage's key: --key-file".into()),
+        (None, None, Some(had)) if had.has_key_inside() => {
+            return rejected(
+                "the key of the storage was typed on the page of the original and is in no backup: name a file that has it with --key-file".into(),
+            );
+        }
         (None, None, Some(had)) if had.key_file.is_file() => had.key_file.clone(),
         (None, None, Some(had)) => {
             return rejected(format!(
@@ -143,30 +233,63 @@ fn settle(to: &ToStorage, had: Option<OriginalsSettings>) -> Result<(OriginalsSe
 }
 
 /// `ours`: the libraries of the backup.
-fn whose(found: &InFolder, ours: &BTreeSet<LibraryId>, shown: &str) -> Result<Whose> {
+fn whose(found: &InFolder, ours: &BTreeSet<LibraryId>, shown: &str) -> std::result::Result<Whose, Refused> {
     let unknown = found.libraries.iter().filter(|id| !ours.contains(id)).count();
     let libraries = found.libraries.len();
     if libraries > 0 && unknown == libraries {
-        return Err(Error::Rejected(format!(
+        let why = format!(
             "the {shown} has the originals of {}, and none of it is in this backup: it belongs to another data directory, or the name is mistyped. Nothing is restored there",
             counted(libraries)
-        )));
+        );
+        return Err(refused(At::Used, why));
     }
     match &found.strange {
         _ if libraries > 0 || found.has_owner => Ok(Whose::Somebodys { libraries, unknown }),
-        Some(name) => Err(Error::Rejected(format!(
-            "the {shown} has files that are not fotela's ({name}): name an empty folder, or one of this backup's libraries"
-        ))),
+        Some(name) => Err(refused(
+            At::Folder,
+            format!(
+                "the {shown} has files that are not fotela's ({name}): name an empty folder, or one of this backup's libraries"
+            ),
+        )),
         None => Ok(Whose::Nobodys),
     }
 }
 
+/// Which storage: one that is named with a file for its key, or one that was typed with it.
+pub(super) enum Asked<'a> {
+    Named(&'a ToStorage),
+    Typed(&'a Access),
+}
+
 /// Settles which storage it is and looks whose the folder there is. Changes nothing.
-pub(super) fn look(to: &ToStorage, had: Option<OriginalsSettings>, ours: &BTreeSet<LibraryId>) -> Result<Chosen> {
-    let (settings, same) = settle(to, had)?;
-    let found = Storage::new(storage_client(&settings)?).look()?;
-    let whose = whose(&found, ours, &shown(&settings))?;
-    Ok(Chosen { settings, same, whose })
+pub(super) fn look(
+    asked: &Asked<'_>,
+    had: Option<OriginalsSettings>,
+    ours: &BTreeSet<LibraryId>,
+) -> std::result::Result<Chosen, Refused> {
+    let (settings, same, access) = match asked {
+        Asked::Named(to) => {
+            let (settings, same) = settle(to, had)?;
+            let key = Access::read_key(&settings.key_file).map_err(|why| refused(At::Key, why))?;
+            let access = settings.access(key);
+            (settings, same, access)
+        }
+        Asked::Typed(access) => (settle_typed(access)?, false, (*access).clone()),
+    };
+    let mut chosen = Chosen {
+        settings,
+        same,
+        typed: matches!(asked, Asked::Typed(_)),
+        access,
+        whose: Whose::Nobodys,
+    };
+    let client = chosen.client()?;
+    // Asked first for itself: why it fails is told apart only here.
+    let away = |why| Error::Store(StoreError::Unreachable(why));
+    client.list_top().map_err(|fault| faulty(&fault, away))?;
+    let found = Storage::new(client).look()?;
+    chosen.whose = whose(&found, ours, &shown(&chosen.settings))?;
+    Ok(chosen)
 }
 
 impl Chosen {
@@ -174,9 +297,17 @@ impl Chosen {
         &self.whose
     }
 
+    fn client(&self) -> Result<Client> {
+        let patience = match self.typed {
+            true => Patience::of_a_person(),
+            false => Patience::default(),
+        };
+        Client::new(self.access.clone(), patience).map_err(Error::Environment)
+    }
+
     /// The last that is asked of the storage before anything is made: whether the folder may be
     /// taken, and whether the storage replaces files. The files for that are removed again.
-    pub fn try_out(&self, take_over: bool) -> Result<()> {
+    pub fn try_out(&self, take_over: bool) -> std::result::Result<(), Refused> {
         let shown = shown(&self.settings);
         if let Whose::Somebodys { libraries, unknown } = self.whose
             && !take_over
@@ -192,20 +323,22 @@ impl Chosen {
                     counted(n)
                 ),
             };
-            return Err(Error::Rejected(format!(
-                "the {shown} {what}. With --take-over it is used all the same, and that server stops"
-            )));
+            let why = format!("the {shown} {what}. With --take-over it is used all the same, and that server stops");
+            return Err(refused(At::Used, why));
         }
-        match fotela_store::s3::check_that_none_is_replaced(&storage_client(&self.settings)?) {
+        match check_that_none_is_replaced(&self.client()?) {
             Ok(None) => {
                 failpoint::hit("restore.storage_tried");
                 Ok(())
             }
-            Ok(Some(found)) => Err(Error::Environment(format!(
-                "the storage cannot keep originals: {} {}",
-                found.what, found.detail
-            ))),
-            Err(fault) => Err(Error::Environment(fault.to_string())),
+            Ok(Some(found)) => Err(Refused {
+                at: match found.cause {
+                    None | Some(Cause::Strange) => Some(At::Replaces),
+                    cause => at_fault(cause),
+                },
+                error: Error::Environment(format!("the storage cannot keep originals: {} {}", found.what, found.detail)),
+            }),
+            Err(fault) => Err(faulty(&fault, Error::Environment)),
         }
     }
 }
@@ -252,8 +385,12 @@ pub(super) struct Sent {
 }
 
 /// Takes the folder over and has every original of the restored sidecars there.
-pub(super) fn send(work: &Work<'_>, chosen: &Chosen) -> Result<Sent> {
-    let failed = |e: Error| not_finished(work.target, work.shown, &e);
+pub(super) fn send(work: &Work<'_>, chosen: &Chosen) -> std::result::Result<Sent, NotMade> {
+    let failed = |e: Error| NotMade {
+        silent: e.is_storage_away(),
+        sent: false,
+        error: not_finished(work.target, work.shown, &e),
+    };
     let opened = || -> Result<_> {
         let stores = open_store(work.target, work.target, work.env, Fence::new(), Some(work.keys.clone()))?;
         let all = stores.backup_source()?.originals_beside()?;
@@ -282,20 +419,26 @@ pub(super) fn send(work: &Work<'_>, chosen: &Chosen) -> Result<Sent> {
         failpoint::hit("restore.taken_over");
     }
     sender.all(all, chosen, taken_over).map_err(|why| {
+        let anothers = sender.anothers.load(Ordering::SeqCst);
+        let mine = sender.claimed.load(Ordering::SeqCst) && !anothers;
         let (target, shown) = (work.target.display(), shown(&chosen.settings));
         let stopped = format!("{why}; the restore stopped half way, so {target} is not a data directory");
-        if sender.claimed.load(Ordering::SeqCst) && !sender.anothers.load(Ordering::SeqCst) {
-            return stopped_half_way(work.target, &shown, taken_over, &why);
-        }
-        Error::Environment(if sender.anothers.load(Ordering::SeqCst) {
-            format!(
+        let error = if mine {
+            stopped_half_way(work.target, &shown, taken_over, &why)
+        } else if anothers {
+            Error::Environment(format!(
                 "{stopped}. Whoever has the {shown} now keeps it, and what was sent stays there. If that was not meant, {AGAIN}, which stops that server"
-            )
+            ))
         } else {
-            format!(
+            Error::Environment(format!(
                 "{stopped}. Nothing was sent, but the {shown} may have been taken over already: {AGAIN}, or, should the server that had it have stopped, give the folder back to it with {BACK}"
-            )
-        })
+            ))
+        };
+        NotMade {
+            silent: why.is_storage_away(),
+            sent: mine,
+            error,
+        }
     })
 }
 
@@ -378,11 +521,13 @@ impl Sender<'_> {
         self.still_ours(true)?;
 
         // The storage may have had it from there: only reading it would tell, as `--full` does.
+        let not_sent = self.not_sent(&became)?;
         let mut damaged = became.damaged;
         damaged.extend(self.listed_damaged(&there)?);
         Ok(Sent {
             report: InStorage {
                 endpoint: chosen.settings.endpoint.clone(),
+                region: chosen.settings.region.clone(),
                 bucket: chosen.settings.bucket.clone(),
                 folder: chosen.settings.folder.clone(),
                 sent: became.sent,
@@ -390,6 +535,7 @@ impl Sender<'_> {
                 there: there.len() as u64,
                 newer,
                 taken_over,
+                not_sent,
             },
             damaged: damaged.into_iter().collect(),
             missing: became.missing.into_iter().collect(),
@@ -398,6 +544,22 @@ impl Sender<'_> {
 
     fn label(&self, one: &Original) -> Result<String> {
         Ok(format!("{} {}", one.library, self.stores.copy_name(&one.locator)?))
+    }
+
+    /// The same originals as a person knows them.
+    fn not_sent(&self, became: &Became) -> Result<Vec<NotSent>> {
+        let libraries = self.stores.libraries()?;
+        let mut found: Vec<_> = (became.not_sent.iter())
+            .map(|((library, locator), wrong)| NotSent {
+                library: (libraries.iter())
+                    .find(|lib| lib.library_id == *library)
+                    .map_or_else(|| library.to_string(), |lib| lib.slug.to_string()),
+                file: locator.to_string(),
+                wrong,
+            })
+            .collect();
+        found.sort();
+        Ok(found)
     }
 
     fn listed_damaged(&self, there: &[&Original]) -> Result<Vec<String>> {
@@ -484,14 +646,21 @@ impl Sender<'_> {
         })?;
         let mut whole = Vec::new();
         for (one, sent) in lacking.iter().zip(sent) {
+            let key = || (one.library.clone(), one.locator.clone());
             match sent {
                 CopySent::Sent { len } => {
                     became.sent += 1;
                     became.sent_bytes += len;
                     whole.push(*one);
                 }
-                CopySent::Damaged => drop(became.damaged.insert(self.label(one)?)),
-                CopySent::Missing => drop(became.missing.insert(self.label(one)?)),
+                CopySent::Damaged => {
+                    became.damaged.insert(self.label(one)?);
+                    became.not_sent.insert(key(), "damaged");
+                }
+                CopySent::Missing => {
+                    became.missing.insert(self.label(one)?);
+                    became.not_sent.insert(key(), "missing");
+                }
             }
         }
         Ok(whole)
@@ -682,4 +851,5 @@ struct Became {
     sent_bytes: u64,
     damaged: BTreeSet<String>,
     missing: BTreeSet<String>,
+    not_sent: BTreeMap<Key, &'static str>,
 }

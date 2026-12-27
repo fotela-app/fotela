@@ -281,6 +281,9 @@ pub struct Listed {
     /// Absent when restic noted none for one of its parts.
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub figures: Option<Figures>,
+    /// The bytes of its originals, where they lie as copies beside restic's files.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub originals_bytes: Option<u64>,
     pub parts: Vec<ListedPart>,
 }
 
@@ -443,6 +446,7 @@ pub(super) fn listing(repo: &Repo, shown: &str) -> Result<Listing> {
                 figures.bytes += cut_tags.copies.unwrap_or(0);
                 figures
             }),
+            originals_bytes: cut_tags.copies,
             parts: parts_sorted
                 .into_iter()
                 .map(|(s, t)| ListedPart {

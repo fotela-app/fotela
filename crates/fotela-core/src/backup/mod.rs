@@ -16,23 +16,25 @@ mod put_back;
 mod restore;
 mod restore_storage;
 
-use crate::{Error, Instance, Result, io_err};
+use crate::{Error, Instance, OriginalsChoice, Result, Tuning, io_err};
 use fotela_protocol::backup::{BACKUP_DOC, BACKUP_VERSION, BackupTags, Part};
 use fotela_protocol::{BackupDoc, InstanceId, LibraryDoc, Mode, Slug};
 pub use fotela_store::backup::Progress;
 use fotela_store::backup::{BackupTool, Busy, Copies, Held, Repo, Snapshot, Taken, ToolError};
+use fotela_store::s3::Access;
 use fotela_store::{DocScope, Keys};
 pub use keep::{Backup, Figures, Kept, Listed, ListedPart, Listing, Plan, Pruned, Reason, Verified, list, plan, prune, verify};
 pub use originals::{Ahead, Copied, ToFetch};
 pub use push::{Begun, Problem, Report, Step};
 pub use put_back::{Look, Lost, PutBack, look};
 pub use restore::{
-    Asked, Copying, OriginalsPlace, OriginalsTo, RestoreOptions, RestoreReport, ToStorage, Watched, restore, restore_look,
-    restore_storage_look, restore_with,
+    Asked, At, Copying, NotMade, OriginalsPlace, OriginalsTo, Prepared, Refused, RestoreOptions, RestoreReport, ToStorage,
+    Watched, restore, restore_look, restore_storage_look, restore_with,
 };
-pub use restore_storage::{InStorage, Whose};
+pub use restore_storage::{InStorage, NotSent, Whose};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// What a person is told about the backup that is set up. Never the password.
@@ -366,11 +368,20 @@ impl Instance {
 
     /// The backup that is set up, if any, for looking at on another thread.
     pub fn backup_target(&self) -> Result<Option<Target>> {
+        let own = crate::config::originals_settings_at(&self.root)?;
         Ok(self.backup_doc()?.map(|doc| Target {
             tool_dir: self.env.storage.backup_tool.clone(),
             memory_dir: self.env.storage.memory_dir.clone(),
             instance: self.doc.instance_id.clone(),
             keys: self.keys(),
+            originals: self.env.storage.originals,
+            own: own.map(|own| OriginalsPlace {
+                endpoint: own.endpoint,
+                region: own.region,
+                bucket: own.bucket,
+                folder: own.folder,
+            }),
+            tuning: self.env.tuning.clone(),
             doc,
             claim: Claim::default(),
         }))
@@ -459,12 +470,16 @@ pub struct Target {
     instance: InstanceId,
     /// What a copy of an encrypted data directory is opened with: nobody is there to be asked.
     keys: Option<Keys>,
+    originals: OriginalsChoice,
+    /// The storage this library has its originals in.
+    own: Option<OriginalsPlace>,
+    tuning: Tuning,
     doc: BackupDoc,
     claim: Claim,
 }
 
-/// The claim on the folder's copies ([`Busy`]) that a backup and a putting back of one server share:
-/// neither moves or removes a copy the other reads. It is given back with the later of the two.
+/// The claim on the folder's copies ([`Busy`]) that a backup and a putting back or a copy of one
+/// server share: neither moves or removes a copy the other reads. It is given back with the later of the two.
 /// Whoever does remove some, and every other program, is kept out as ever.
 #[derive(Clone, Default)]
 struct Claim(Arc<Mutex<Slot>>);
@@ -485,7 +500,7 @@ impl Claim {
     }
 
     /// `Err` inside: who has it.
-    fn take(&self, dir: &str, what: &str) -> Result<std::result::Result<Shared, Held>> {
+    fn take(&self, dir: impl AsRef<Path>, what: &str) -> Result<std::result::Result<Shared, Held>> {
         let mut slot = self.slot();
         let shared = |busy: Arc<Busy>| Shared {
             claim: self.clone(),
@@ -497,7 +512,7 @@ impl Claim {
             *holders += 1;
             return Ok(Ok(shared(busy.clone())));
         }
-        Ok(match Busy::take(Path::new(dir), what)? {
+        Ok(match Busy::take(dir.as_ref(), what)? {
             Taken::Got(busy) => {
                 let busy = Arc::new(busy);
                 *slot = Some((busy.clone(), 1));
@@ -595,9 +610,34 @@ impl Target {
         below(self.dir()).map_err(io_err(self.dir()))
     }
 
-    /// Restore the backup `at` into a new data directory beside the one that
-    /// is being served (see [`restore_with`]).
-    pub fn copy(&self, at: &str, target: &Path, external_to: Option<&Path>, how: &Copying<'_>) -> Result<RestoreReport> {
+    /// Whether a copy may keep its originals in a storage.
+    pub fn may_copy_into_storage(&self) -> bool {
+        self.keys.is_some() && self.originals != OriginalsChoice::Refused
+    }
+
+    /// The bytes of the originals in `backup`. Runs restic for one that has them among restic's files.
+    pub fn originals_bytes(&self, backup: &Listed) -> Result<u64> {
+        match backup.originals_bytes {
+            Some(bytes) => Ok(bytes),
+            None => Ok(restore::originals_in(&self.look_only()?, &self.doc.dir, backup, &AtomicBool::new(false))?.1),
+        }
+    }
+
+    /// Asks everything that can be refused of a copy: restoring a backup into a new data directory
+    /// beside the one that is being served. The copies are held together with a backup of this
+    /// server. Waits for the storage, when there is one.
+    pub fn prepare_copy(&self, to: CopyTo<'_>, stop: &AtomicBool) -> std::result::Result<Prepared, Refused> {
+        if let Some(access) = &to.storage {
+            restore_storage::can_be_asked(access)?;
+        }
+        if let (Some(access), Some(own)) = (&to.storage, &self.own)
+            && restore_storage::meet(&OriginalsPlace::of(access), own)
+        {
+            return Err(Refused {
+                at: Some(At::Used),
+                error: Error::Rejected("this library has its own originals in that folder of the storage".into()),
+            });
+        }
         // The running server's own cache folder is this instance's: the copy
         // keeps its index in itself, whatever FOTELA_CACHE and FOTELA_LOCK say.
         let env = crate::Env {
@@ -605,28 +645,39 @@ impl Target {
                 backup_tool: self.tool_dir.clone(),
                 memory_dir: self.memory_dir.clone(),
                 command: Some("backup restore".into()),
+                originals: self.originals,
                 ..Default::default()
             },
+            tuning: self.tuning.clone(),
             ..Default::default()
         };
         // It may be another repository by now: a disk that was swapped.
         self.look_only()?;
-        restore_with(
-            env,
-            RestoreOptions {
-                from: self.dir().to_path_buf(),
-                target: target.to_path_buf(),
-                at: Some(at.to_owned()),
-                external_to: external_to.map(Path::to_path_buf),
-                password: self.doc.password.clone(),
-                keys: self.keys.clone(),
-                recovery_code: false,
-                full: true,
-                originals: Some(OriginalsTo::Disk),
-            },
-            how,
-        )
+        let options = RestoreOptions {
+            from: self.dir().to_path_buf(),
+            target: to.target.to_path_buf(),
+            at: Some(to.at.to_owned()),
+            external_to: to.external_to.map(Path::to_path_buf),
+            password: self.doc.password.clone(),
+            keys: self.keys.clone(),
+            recovery_code: false,
+            // Reading everything back from a storage would take as long as sending it, and may cost.
+            full: to.storage.is_none(),
+            originals: Some(to.storage.map_or(OriginalsTo::Disk, OriginalsTo::Typed)),
+        };
+        restore::prepare(env, options, &self.claim, stop)
     }
+}
+
+/// A copy that is asked for.
+pub struct CopyTo<'a> {
+    /// The backup's id.
+    pub at: &'a str,
+    pub target: &'a Path,
+    /// See [`RestoreOptions::external_to`].
+    pub external_to: Option<&'a Path>,
+    /// Where its originals go, when not into the new data directory.
+    pub storage: Option<Access>,
 }
 
 /// The repository `doc` names, for reading only; refused when the folder holds another.

@@ -19,6 +19,7 @@ use std::time::SystemTime;
 
 use fotela_protocol::{AssetId, BACKUP_DOC, ContentHash, LibraryDoc, LibraryId, Locator, SidecarKey, Timestamp};
 use fotela_seal::{ContainerReader, ContainerWriter, Kind, Scope, SealError, plain_len};
+use zeroize::Zeroizing;
 
 use crate::backup::{Copies, CopyDone, CopySent};
 use crate::fsutil::{
@@ -26,6 +27,7 @@ use crate::fsutil::{
     sync_dir, unique_name, valid_kind,
 };
 use crate::plain::{EXTERNAL_LOCATOR_PREFIX, LIBRARY_DOC, STAGING};
+use crate::s3::{Access, Key};
 use crate::stores::Own;
 use crate::upload::{Area, space_at};
 use crate::waiting::stage_in;
@@ -37,6 +39,10 @@ use folder::Folder;
 pub use keys::{KEYRING, Keys};
 pub use originals::{Known, Moved, Promised, Storage, Turn};
 pub use owner::{InFolder, Owner};
+
+/// The document with the key of the storage the originals are in, for a data directory that was
+/// given it on the page: the two lines of a key file. No backup has it.
+pub const ORIGINALS_KEY: &str = "originals-key";
 
 /// What the storage has yet to do.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -182,6 +188,13 @@ impl SealedStore {
             store.know(&doc.library_id)?;
         }
         Ok(store)
+    }
+
+    /// The key in [`ORIGINALS_KEY`]; none when there is none, or no key in it.
+    pub fn storage_key(&self) -> Result<Option<Key>> {
+        let text = self.get_doc(&DocScope::Instance, ORIGINALS_KEY)?.map(Zeroizing::new);
+        let text = text.as_ref().and_then(|text| std::str::from_utf8(text).ok());
+        Ok(text.and_then(Access::parse_key))
     }
 
     /// Has the originals in this storage too.
@@ -468,7 +481,9 @@ impl SealedStore {
             DocScope::Instance => {
                 let sealed = match name {
                     "instance.json" | "config.toml" => None,
-                    BACKUP_DOC | "watch.json" | "watch.json.restored" => Some((self.keys.system().clone(), name.to_owned())),
+                    BACKUP_DOC | ORIGINALS_KEY | "watch.json" | "watch.json.restored" => {
+                        Some((self.keys.system().clone(), name.to_owned()))
+                    }
                     _ => return Err(StoreError::Unsupported("this document in an encrypted data directory")),
                 };
                 Ok((safe_join(&self.root, name)?, sealed))

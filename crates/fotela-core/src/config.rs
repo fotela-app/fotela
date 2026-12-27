@@ -23,7 +23,8 @@
 //! [`MetaStore::put_doc`]: fotela_store::MetaStore::put_doc
 
 use crate::{Error, Instance, Result};
-use fotela_store::DocScope;
+use fotela_store::s3::{Access, Key};
+use fotela_store::{DocScope, ORIGINALS_KEY};
 use std::collections::BTreeSet;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -414,10 +415,28 @@ pub struct OriginalsSettings {
     /// The folder in the bucket.
     pub folder: String,
     /// The file its key is in, not in `config.toml`, which goes into backups: the key's id on the
-    /// first line and its secret on the second.
+    /// first line and its secret on the second. Or [`ORIGINALS_KEY`], the sealed document.
     pub key_file: PathBuf,
     /// How many gigabytes of originals may wait to be moved, where whoever runs the server has said.
     pub waiting_gb: Option<u64>,
+}
+
+impl OriginalsSettings {
+    /// The key is a document of the data directory itself.
+    pub fn has_key_inside(&self) -> bool {
+        self.key_file.as_os_str() == ORIGINALS_KEY
+    }
+
+    pub(crate) fn access(&self, (key_id, secret): Key) -> Access {
+        Access {
+            endpoint: self.endpoint.clone(),
+            region: self.region.clone(),
+            bucket: self.bucket.clone(),
+            folder: self.folder.clone(),
+            key_id,
+            secret,
+        }
+    }
 }
 
 /// The `[originals]` table of `table`, when there is one. A key it does not know is an error, as for
@@ -438,7 +457,7 @@ fn originals_of(table: &toml::Table) -> Result<Option<OriginalsSettings>> {
         (None, None) => Err(damaged(format!("[originals] has no {key}"))),
     };
     let key_file = PathBuf::from(text("key_file", None)?);
-    if !key_file.is_absolute() {
+    if !key_file.is_absolute() && key_file.as_os_str() != ORIGINALS_KEY {
         return Err(damaged("[originals] key_file is not an absolute path"));
     }
     let waiting_gb = match originals.get("waiting_gb") {
@@ -1043,10 +1062,14 @@ mod tests {
         assert_eq!(read("").unwrap(), None);
         let found = read(whole).unwrap().unwrap();
         assert_eq!((found.region.as_str(), found.folder.as_str()), ("auto", "fotela"));
+        assert!(!found.has_key_inside());
+        let inside = whole.replace("/etc/key", "originals-key");
+        assert!(read(&inside).unwrap().unwrap().has_key_inside());
         for (text, why) in [
             (format!("{whole}buckets = \"x\"\n"), "buckets"),
             (whole.replace("bucket = \"photos\"\n", ""), "has no bucket"),
             (whole.replace("/etc/key", "key"), "not an absolute path"),
+            (whole.replace("/etc/key", "./originals-key"), "not an absolute path"),
             (whole.replace("\"photos\"", "7"), "bucket is not a string"),
             (whole.replace("[originals]", "[originals"), "cannot be read"),
         ] {

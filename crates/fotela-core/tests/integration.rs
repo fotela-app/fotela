@@ -14,6 +14,7 @@ mod changes;
 mod collect;
 mod common;
 mod config;
+mod copy_into_storage;
 mod detail;
 mod encrypted;
 mod encrypted_backup;

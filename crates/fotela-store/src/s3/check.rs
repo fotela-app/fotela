@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use ring::rand::{SecureRandom, SystemRandom};
 
-use super::{Client, Fault, Put, Result, digest, hex};
+use super::{Cause, Client, Fault, Put, Result, digest, hex};
 
 /// What the names of a check's own folders begin with. One that was killed leaves its folder.
 pub(crate) const CHECKS: &str = "fotela-check-";
@@ -33,6 +33,8 @@ pub struct Finding {
     pub grade: Grade,
     /// More about it, or nothing.
     pub detail: String,
+    /// For an answer that was a refusal: of what.
+    pub cause: Option<Cause>,
 }
 
 /// An answer to one question: how good it is, and more about it.
@@ -380,11 +382,20 @@ fn ask_all(client: &Client, late: Duration, questions: &[Question], say: &mut dy
     // A wrong key or bucket says nothing about the storage, and would fail every question.
     client.list(Some(&check.folder)).next().transpose()?;
     let asked = questions.iter().try_for_each(|(what, ask)| {
+        let mut cause = None;
         let (grade, detail) = match ask(&check) {
-            Err(fault @ (Fault::Refused { .. } | Fault::Missing | Fault::Strange(_))) => (Grade::Bad, fault.to_string()),
+            Err(fault @ (Fault::Refused { .. } | Fault::Missing | Fault::Strange(_))) => {
+                cause = Cause::of(&fault);
+                (Grade::Bad, fault.to_string())
+            }
             other => other?,
         };
-        say(Finding { what, grade, detail });
+        say(Finding {
+            what,
+            grade,
+            detail,
+            cause,
+        });
         Ok(())
     });
     asked.and(check.tidy())

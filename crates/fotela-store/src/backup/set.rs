@@ -11,7 +11,10 @@
 
 use super::restic::{Progress, Push, Pushed, Repo, ToolError};
 use crate::fsutil::{atomic_write_private, io_err, unique_name};
-use crate::{BlobStat, BlobStore, DocScope, Durability, Fence, Keys, MetaStore, Result, SealedStore, StoreError, Stores};
+use crate::s3::Access;
+use crate::{
+    BlobStat, BlobStore, DocScope, Durability, Fence, Keys, MetaStore, ORIGINALS_KEY, Result, SealedStore, StoreError, Stores,
+};
 use fotela_protocol::{BlobEntry, ContentHash, LibraryDoc, LibraryId, Locator, Sidecar, SidecarFile};
 use fotela_seal::sealed_len;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -22,7 +25,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The documents at the root of the data directory that are backed up. Not
-/// `backup.json`: a copy must not write into the backup of the original.
+/// `backup.json`: a copy must not write into the backup of the original. Nor `originals-key`, which
+/// opens the storage to whoever has the backup and its passphrase of that day.
 const ROOT_DOCS: [&str; 3] = ["instance.json", "config.toml", "watch.json"];
 const CUT_PREFIX: &str = "backup-cut-";
 /// Written first into every cut: only a folder that has it is fotela's to remove.
@@ -347,6 +351,11 @@ pub fn complete_restored(root: &Path, keys: Option<&Keys>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Keeps the key of `access` in a data directory that is being restored, sealed, once its keyring is there.
+pub fn keep_storage_key(root: &Path, keys: &Keys, access: &Access) -> Result<()> {
+    restored(root, Some(keys))?.put_doc(&DocScope::Instance, ORIGINALS_KEY, access.key_text().as_bytes())
 }
 
 /// Puts the document `name` of a data directory that is being restored aside as `aside`, and

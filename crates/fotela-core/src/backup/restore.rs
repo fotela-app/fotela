@@ -22,11 +22,14 @@
 //! it is not yet a data directory and is handled here with plain file calls.
 
 use super::restore_storage::{self, Chosen, InStorage, Source, Whose, Work};
-use super::{Listed, Listing, Progress, overlaps, tool_error};
+use super::{Claim, Listed, Listing, Progress, Shared, overlaps, tool_error};
 use crate::config::{originals_settings_in, with_originals};
 use crate::{Error, Instance, Result, VerifyOptions, VerifyReport, failpoint, io_err};
 use fotela_protocol::{CopyState, InstanceDoc, InstanceId, LibraryId, Mode, ORIGINALS_LIST, OriginalsList, Slug};
-use fotela_store::backup::{BackupTool, Busy, Copies, CopyDone, Repo, Restoring, Taken, ToolError, complete_restored, set_aside};
+use fotela_store::backup::{
+    BackupTool, Busy, Copies, CopyDone, Repo, Restoring, ToolError, complete_restored, keep_storage_key, set_aside,
+};
+use fotela_store::s3::Access;
 use fotela_store::{KEYRING, Keys, StoreError};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -49,6 +52,9 @@ pub(super) const LOST_COPIES: &str = "this restore stood still for so long that 
 pub enum OriginalsTo {
     Disk,
     Storage(ToStorage),
+    /// An empty folder in the storage somebody typed, with its key, which the new data directory
+    /// keeps.
+    Typed(Access),
 }
 
 /// A storage for the originals.
@@ -62,6 +68,80 @@ pub struct ToStorage {
     pub take_over: bool,
 }
 
+/// What about a storage has to be changed for a restore into it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum At {
+    /// Nothing answers at the address.
+    Silent,
+    Address,
+    Region,
+    Bucket,
+    /// Somebody's originals are in the folder.
+    Used,
+    Folder,
+    Key,
+    /// It replaces files that are there: another storage is needed.
+    Replaces,
+}
+
+/// A restore that was refused: nothing was made, here or in the storage.
+#[derive(Debug)]
+pub struct Refused {
+    /// None: it is not about the storage, or nothing somebody typed is wrong.
+    pub at: Option<At>,
+    pub error: Error,
+}
+
+impl From<Error> for Refused {
+    fn from(error: Error) -> Self {
+        Refused { at: None, error }
+    }
+}
+
+impl From<StoreError> for Refused {
+    fn from(error: StoreError) -> Self {
+        Error::from(error).into()
+    }
+}
+
+impl From<Refused> for Error {
+    fn from(refused: Refused) -> Self {
+        refused.error
+    }
+}
+
+/// A restore that began and did not end well.
+#[derive(Debug)]
+pub struct NotMade {
+    pub error: Error,
+    /// The folder in the storage is this restore's, and what was sent stays there.
+    pub sent: bool,
+    /// The storage stopped answering.
+    pub silent: bool,
+}
+
+impl From<Error> for NotMade {
+    fn from(error: Error) -> Self {
+        NotMade {
+            error,
+            sent: false,
+            silent: false,
+        }
+    }
+}
+
+impl From<StoreError> for NotMade {
+    fn from(error: StoreError) -> Self {
+        Error::from(error).into()
+    }
+}
+
+impl From<NotMade> for Error {
+    fn from(not_made: NotMade) -> Self {
+        not_made.error
+    }
+}
+
 /// See [`OriginalsSettings`](crate::config::OriginalsSettings).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OriginalsPlace {
@@ -69,6 +149,17 @@ pub struct OriginalsPlace {
     pub region: String,
     pub bucket: String,
     pub folder: String,
+}
+
+impl OriginalsPlace {
+    pub(super) fn of(access: &Access) -> Self {
+        OriginalsPlace {
+            endpoint: access.endpoint.clone(),
+            region: access.region.clone(),
+            bucket: access.bucket.clone(),
+            folder: access.folder.clone(),
+        }
+    }
 }
 
 /// What `restore` is asked for.
@@ -303,7 +394,12 @@ fn libraries_of(repo: &Repo, dir: &str, cut: &str) -> Result<BTreeSet<LibraryId>
 }
 
 /// Which storage the originals would go to, and whose the folder there is. Changes nothing.
-fn look_at_storage(repo: &Repo, dir: &str, cut: &str, to: &ToStorage) -> Result<Chosen> {
+fn look_at_storage(
+    repo: &Repo,
+    dir: &str,
+    cut: &str,
+    asked: &restore_storage::Asked<'_>,
+) -> std::result::Result<Chosen, Refused> {
     let config = (repo.list_files(cut, &format!("/{CONFIG}"))).map_err(|e| tool_error(dir, e))?;
     let had = match config.is_empty() {
         true => None,
@@ -313,7 +409,7 @@ fn look_at_storage(repo: &Repo, dir: &str, cut: &str, to: &ToStorage) -> Result<
             originals_settings_in(&bytes).unwrap_or(None)
         }
     };
-    restore_storage::look(to, had, &libraries_of(repo, dir, cut)?)
+    restore_storage::look(asked, had, &libraries_of(repo, dir, cut)?)
 }
 
 /// The same for asking a person before the restore. The restore looks again.
@@ -325,7 +421,8 @@ pub fn restore_storage_look(env: &crate::Env, options: &RestoreOptions, to: &ToS
     let cut = cut_of(choose(&listing, options.at.as_deref(), &shown)?)?;
     let tool = BackupTool::find(tool_dir).ok_or_else(super::no_restic)?;
     let repo = Repo::new(tool, &options.from, options.password.as_deref());
-    Ok(look_at_storage(&repo, &shown, &cut, to)?.whose().clone())
+    let asked = restore_storage::Asked::Named(to);
+    Ok(look_at_storage(&repo, &shown, &cut, &asked)?.whose().clone())
 }
 
 /// What the backup that would be restored has. Writes nothing.
@@ -342,16 +439,10 @@ pub fn restore_look(env: &crate::Env, options: &RestoreOptions) -> Result<Asked>
     let list = list_of(&repo, &shown, &chosen.backup_id, &cut, &stop)?;
     let encrypted = InstanceDoc::parse(&read(INSTANCE)?)?.mode != Mode::Plain;
     // Without a list only the question about a storage counts them, which a plain one never gets.
-    let files = chosen.parts.iter().find(|p| p.part == "files");
-    let (originals, bytes) = match (&list, files.filter(|_| encrypted)) {
-        (Some(list), _) => copies_of(list),
-        (None, Some(files)) => {
-            let found = repo
-                .list_sizes(&files.snapshot, &["/originals".into()], &stop)
-                .map_err(|e| tool_error(&shown, e))?;
-            (found.len() as u64, found.iter().map(|(_, size)| size).sum())
-        }
-        (None, None) => (0, 0),
+    let (originals, bytes) = match &list {
+        Some(list) => copies_of(list),
+        None if encrypted => originals_in(&repo, &shown, chosen, &stop)?,
+        None => (0, 0),
     };
     let config = repo
         .list_files(&cut, &format!("/{CONFIG}"))
@@ -367,6 +458,17 @@ pub fn restore_look(env: &crate::Env, options: &RestoreOptions) -> Result<Asked>
     })
 }
 
+/// How many originals a backup without a list has among restic's files, and their bytes.
+pub(super) fn originals_in(repo: &Repo, dir: &str, chosen: &Listed, stop: &AtomicBool) -> Result<(u64, u64)> {
+    let Some(files) = chosen.parts.iter().find(|p| p.part == "files") else {
+        return Ok((0, 0));
+    };
+    let found = repo
+        .list_sizes(&files.snapshot, &["/originals".into()], stop)
+        .map_err(|e| tool_error(dir, e))?;
+    Ok((found.len() as u64, found.iter().map(|(_, size)| size).sum()))
+}
+
 /// The originals that came back damaged, and those the backup has no copy of.
 #[derive(Default)]
 struct Lacking {
@@ -375,7 +477,7 @@ struct Lacking {
 }
 
 /// The claim on the folder's copies, and how often it is looked whether it still holds.
-struct Claim<'a> {
+struct Holding<'a> {
     busy: &'a Busy,
     look: Duration,
 }
@@ -384,7 +486,7 @@ struct Claim<'a> {
 /// the bytes copied so far.
 fn bring_originals(
     copies: &Copies,
-    claim: Claim<'_>,
+    claim: Holding<'_>,
     list: &OriginalsList,
     target: &Path,
     dir: &str,
@@ -524,6 +626,39 @@ pub fn restore(env: crate::Env, options: RestoreOptions) -> Result<RestoreReport
 /// As [`restore`], followed and stopped. A copy that was stopped is not a
 /// data directory unless it was only being checked.
 pub fn restore_with(env: crate::Env, options: RestoreOptions, how: &Copying<'_>) -> Result<RestoreReport> {
+    Ok(prepare(env, options, &Claim::default(), how.stop)?.make(how)?)
+}
+
+/// A restore of which everything that can be refused has been asked. Nothing is made yet, here or
+/// in the storage, and the copies of the backup are held for it.
+pub struct Prepared {
+    env: crate::Env,
+    from: PathBuf,
+    /// The backup folder, as it is told.
+    shown: String,
+    target: PathBuf,
+    external_to: Option<PathBuf>,
+    full: bool,
+    chosen: Listed,
+    newest_complete: Option<String>,
+    repo: Repo,
+    files: Option<String>,
+    cut: String,
+    /// The files of external libraries: the library's name, and the snapshot.
+    external_parts: Vec<(Slug, String)>,
+    list: Option<OriginalsList>,
+    keys: Option<Keys>,
+    storage: Option<Chosen>,
+    busy: Option<Shared>,
+}
+
+/// Asks everything that can be refused. `claim`: what holds the copies of the backup folder.
+pub(super) fn prepare(
+    env: crate::Env,
+    options: RestoreOptions,
+    claim: &Claim,
+    stop: &AtomicBool,
+) -> std::result::Result<Prepared, Refused> {
     let RestoreOptions {
         from,
         target,
@@ -535,10 +670,9 @@ pub fn restore_with(env: crate::Env, options: RestoreOptions, how: &Copying<'_>)
         full,
         originals,
     } = options;
-    if let Some(OriginalsTo::Storage(_)) = &originals {
+    if let Some(OriginalsTo::Storage(_) | OriginalsTo::Typed(_)) = &originals {
         restore_storage::may_have_a_storage(&env)?;
     }
-    let durable = env.tuning.durable;
     let tool_dir = env.storage.backup_tool.clone();
     let cache_root = env.storage.cache_root.clone();
     let shown = from.display().to_string();
@@ -567,7 +701,8 @@ pub fn restore_with(env: crate::Env, options: RestoreOptions, how: &Copying<'_>)
         return Err(Error::Rejected(format!(
             "{}: the new data directory and the backup folder must not contain one another",
             target.display()
-        )));
+        ))
+        .into());
     }
     if let Some(external) = &external_to {
         must_be_empty(external, "--external-to")?;
@@ -576,13 +711,15 @@ pub fn restore_with(env: crate::Env, options: RestoreOptions, how: &Copying<'_>)
             return Err(Error::Rejected(format!(
                 "{}: --external-to and the backup folder must not contain one another",
                 external.display()
-            )));
+            ))
+            .into());
         }
         if overlaps(&external_path, &target_path) {
             return Err(Error::Rejected(format!(
                 "{}: --external-to and the new data directory must not contain one another",
                 external.display()
-            )));
+            ))
+            .into());
         }
     }
     // The copy has the original's instance id, and so would use its index.
@@ -592,56 +729,20 @@ pub fn restore_with(env: crate::Env, options: RestoreOptions, how: &Copying<'_>)
             return Err(Error::Environment(format!(
                 "{} already exists: a copy of this data directory would use the index of the one that is there. Give the copy another FOTELA_CACHE",
                 theirs.display()
-            )));
+            ))
+            .into());
         }
     }
 
     let tool = BackupTool::find(tool_dir.as_deref()).ok_or_else(super::no_restic)?;
     let repo = Repo::new(tool, &from, password.as_deref());
-    let stop = how.stop;
     let list = list_of(&repo, &shown, &chosen.backup_id, &cut, stop)?;
     if list.is_some() && originals.is_none() {
         return Err(Error::Rejected(
             "this backup has its originals beside it: say where they go, --originals disk or --originals storage".into(),
-        ));
+        )
+        .into());
     }
-    let bytes_of = |snapshot: &str| {
-        (chosen.parts.iter())
-            .find(|p| p.snapshot == snapshot)
-            .and_then(|p| p.bytes)
-            .unwrap_or(0)
-    };
-    let total: u64 = files.iter().map(|s| bytes_of(s)).sum::<u64>()
-        + external_parts
-            .iter()
-            .filter(|_| external_to.is_some())
-            .map(|(_, s)| bytes_of(s))
-            .sum::<u64>();
-    let total = total.saturating_add(list.as_ref().map_or(0, |list| copies_of(list).1));
-    let before = std::cell::Cell::new(0u64);
-    // `counted`: how much of the total that snapshot is, with `only` less than all of it.
-    let bring = |snapshot: &str, into: &Path, only: Option<&[String]>, counted: u64| {
-        let base = before.get();
-        let done = repo.restore_with(
-            snapshot,
-            into,
-            &Restoring {
-                only,
-                progress: &|p| {
-                    (how.progress)(Progress {
-                        bytes_done: base + p.bytes_done,
-                        bytes_total: total.max(base + p.bytes_total),
-                        ..Progress::default()
-                    })
-                },
-                stop,
-            },
-        );
-        before.set(base + counted);
-        done
-    };
-    let half = |e| half_way(&target, &shown, e);
-
     let keys = match keys {
         Some(keys) => Some(keys.for_copy(&target)?),
         None => ask_for_keys(&repo, &shown, &cut, &target, recovery_code, &env, stop)?,
@@ -652,227 +753,326 @@ pub fn restore_with(env: crate::Env, options: RestoreOptions, how: &Copying<'_>)
         }
         external_parts.sort();
     }
-    let storage = match &originals {
-        Some(OriginalsTo::Storage(to)) => {
-            if keys.is_none() {
-                return Err(Error::Rejected(
-                    "only an encrypted data directory keeps its originals in a storage, and this backup is not encrypted".into(),
-                ));
-            }
-            let chosen = look_at_storage(&repo, &shown, &cut, to)?;
-            chosen.try_out(to.take_over)?;
+    let asked = match &originals {
+        Some(OriginalsTo::Storage(to)) => Some((restore_storage::Asked::Named(to), to.take_over)),
+        Some(OriginalsTo::Typed(access)) => Some((restore_storage::Asked::Typed(access), false)),
+        Some(OriginalsTo::Disk) | None => None,
+    };
+    let storage = match asked {
+        Some(_) if keys.is_none() => {
+            return Err(Error::Rejected(
+                "only an encrypted data directory keeps its originals in a storage, and this backup is not encrypted".into(),
+            )
+            .into());
+        }
+        Some((asked, take_over)) => {
+            let chosen = look_at_storage(&repo, &shown, &cut, &asked)?;
+            chosen.try_out(take_over)?;
             Some(chosen)
         }
-        _ => None,
+        None => None,
     };
     // The last refusal: a prune elsewhere must not remove copies that are being brought out.
-    let mut busy = match &list {
-        Some(_) => match Busy::take(&from, "restore")? {
-            Taken::Got(busy) => Some(busy),
-            Taken::Held(held) => return Err(super::held(&shown, &held)),
+    let busy = match &list {
+        Some(_) => match claim.take(&from, "restore")? {
+            Ok(shared) => Some(shared),
+            Err(held) => return Err(super::held(&shown, &held).into()),
         },
         None => None,
     };
-
-    // Files first: nothing there looks like a data directory. Originals that go to a storage stay
-    // in restic until they are sent, and are told as there only then.
-    if let Some(files) = &files {
-        if list.is_none() && storage.is_some() {
-            let meta = repo.list_sizes(files, &["/meta".into()], stop).map_err(half)?;
-            let meta_bytes = meta.iter().map(|(_, size)| size).sum();
-            bring(files, &target, Some(&["meta".into()]), meta_bytes).map_err(half)?;
-        } else {
-            bring(files, &target, None, bytes_of(files)).map_err(half)?;
-        }
-    }
-    // The files of external libraries, each into a folder of its own; before the
-    // folder can look like a data directory.
-    let mut external = Vec::new();
-    let mut external_not_restored = Vec::new();
-    for (slug, snapshot) in &external_parts {
-        match &external_to {
-            Some(dir) => {
-                bring(snapshot, &dir.join(slug.as_str()), None, bytes_of(snapshot)).map_err(half)?;
-                external.push(slug.as_str().to_owned());
-            }
-            None => external_not_restored.push(slug.as_str().to_owned()),
-        }
-    }
-
-    failpoint::hit("backup.restored_files");
-
-    let mut lacking = Lacking::default();
-    let base = before.get();
-    let progress = |done: u64| {
-        (how.progress)(Progress {
-            bytes_done: base + done,
-            bytes_total: total.max(base + done),
-            ..Progress::default()
-        })
-    };
-    if let (Some(list), None) = (&list, &storage)
-        && let Some(busy) = busy.take()
-    {
-        let copies = Copies::at(&from, durable);
-        let claim = Claim {
-            busy: &busy,
-            look: Duration::from_millis(env.tuning.restore_look_ms),
-        };
-        lacking = bring_originals(&copies, claim, list, &target, &shown, stop, &progress)?;
-        // The originals are in place: a pruning may go on while the copy is checked.
-        drop(busy);
-        failpoint::hit("backup.originals_restored");
-    }
-
-    let restoring = target.join(RESTORING);
-    fs::create_dir_all(&restoring).map_err(io_err(&restoring))?;
-    repo.restore(&cut, &restoring, stop).map_err(half)?;
-    let watched = set_aside(&restoring, keys.as_ref(), WATCH, WATCH_ASIDE)?;
-    let folders = watched
-        .and_then(|bytes| serde_json::from_slice::<WatchDocShape>(&bytes).ok())
-        .map(|doc| doc.folders)
-        .unwrap_or_default();
-    let config_doc = restoring.join(CONFIG);
-    let (mut listening_set_aside, mut search_helper_set_aside) = (false, false);
-    let (mut workers_set_aside, mut fixed_set_aside, mut operator_set_aside) = (false, false, false);
-    let (mut sign_in_set_aside, mut originals_set_aside) = (false, false);
-    if config_doc.is_file() {
-        let mut bytes = fs::read(&config_doc).map_err(io_err(&config_doc))?;
-        if storage.as_ref().is_some_and(|chosen| chosen.same) {
-            // Not set aside: it is written again below.
-            bytes = with_originals(&bytes, None)?;
-            fs::write(&config_doc, &bytes).map_err(io_err(&config_doc))?;
-        }
-        if let Some(set) = crate::config::set_aside(&bytes) {
-            // Aside first: until `config.toml` is rewritten the setting is in both.
-            let config_aside = restoring.join(CONFIG_ASIDE);
-            fs::write(&config_aside, set.aside).map_err(io_err(&config_aside))?;
-            fs::write(&config_doc, set.kept).map_err(io_err(&config_doc))?;
-            (listening_set_aside, search_helper_set_aside) = (set.serve, set.search_helper);
-            (workers_set_aside, fixed_set_aside, operator_set_aside) = (set.workers, set.fixed, set.operator);
-            (sign_in_set_aside, originals_set_aside) = (set.sign_in, set.originals);
-        }
-    }
-    if let Some(chosen) = &storage {
-        let bytes = match config_doc.is_file() {
-            true => fs::read(&config_doc).map_err(io_err(&config_doc))?,
-            false => Vec::new(),
-        };
-        let bytes = with_originals(&bytes, Some(&chosen.settings))?;
-        fs::write(&config_doc, bytes).map_err(io_err(&config_doc))?;
-    }
-    failpoint::hit("backup.restored_cut");
-
-    // `instance.json` last: it is what makes the folder a data directory.
-    move_into(&restoring, &target, &[INSTANCE, ORIGINALS_LIST])?;
-    if let Some(keys) = &keys {
-        keys.save()?;
-    }
-    let mut in_storage = None;
-    if let (Some(chosen), Some(keys)) = (&storage, &keys) {
-        // Given back once all is sent.
-        let claim = busy.take();
-        let originals = match (&list, &claim) {
-            (Some(list), Some(busy)) => Source::Copies { from: &from, list, busy },
-            _ => Source::Restic {
-                repo: &repo,
-                snapshot: files.as_deref(),
-                scratch: &restoring,
-            },
-        };
-        let sent = restore_storage::send(
-            &Work {
-                target: &target,
-                env: &env,
-                keys,
-                shown: &shown,
-                originals,
-                how,
-                progress: &progress,
-            },
-            chosen,
-        )?;
-        lacking = Lacking {
-            damaged: sent.damaged,
-            missing: sent.missing,
-        };
-        in_storage = Some(sent.report);
-    }
-    let finish = || -> Result<()> {
-        // Of the backup, and no document of a data directory.
-        let listed = restoring.join(ORIGINALS_LIST);
-        if listed.is_file() {
-            fs::remove_file(&listed).map_err(io_err(&listed))?;
-        }
-        complete_restored(&target, keys.as_ref())?;
-        // What makes it a data directory, so all that one needs is there by now.
-        let instance_doc = restoring.join(INSTANCE);
-        if instance_doc.is_file() {
-            let bytes = fs::read(&instance_doc).map_err(io_err(&instance_doc))?;
-            let mut doc = InstanceDoc::parse(&bytes)?;
-            if std::mem::replace(&mut doc.originals_elsewhere, storage.is_some()) != storage.is_some() {
-                fs::write(&instance_doc, doc.to_bytes()).map_err(io_err(&instance_doc))?;
-            }
-            fs::rename(&instance_doc, target.join(INSTANCE)).map_err(io_err(&instance_doc))?;
-        }
-        Ok(())
-    };
-    finish().map_err(|e| match &in_storage {
-        Some(sent) => restore_storage::not_finished_after_sending(&target, sent, &e),
-        None => e,
-    })?;
-    failpoint::hit("restore.instance_written");
-    fs::remove_dir(&restoring).map_err(io_err(&restoring))?;
-
-    // Opening builds the index; `FOTELA_CACHE` applies.
-    let kind = fotela_store::fs_kind(&target).map_err(io_err(&target))?;
-    let (inst, not_checked) = if cache_root.is_none() && !kind.is_local() {
-        // Its index may not live there, so it cannot be opened from here.
-        let why = format!("{} is not on a local disk", target.display());
-        (None, Some(why))
-    } else {
-        (Some(Instance::open_restored(&target, env, keys)?), None)
-    };
-    let verify = match &inst {
-        Some(inst) => check(inst, full, how)?,
-        None => VerifyReport::default(),
-    };
-    let watched = folders
-        .into_iter()
-        .map(|f| Watched {
-            library: (inst.iter())
-                .flat_map(|inst| inst.libraries())
-                .find(|l| l.library_id == f.library_id)
-                .map(|l| l.slug.as_str().to_owned()),
-            dir: f.dir,
-            delete_after_import: f.delete_after_import,
-        })
-        .collect();
-    Ok(RestoreReport {
-        backup_id: chosen.backup_id.clone(),
-        time: chosen.time.clone(),
-        complete: chosen.complete,
-        newest_complete: listing
-            .backups
-            .iter()
-            .find(|b| !chosen.complete && b.complete && b.instance == chosen.instance)
-            .map(|b| b.backup_id.clone()),
-        watched,
-        listening_set_aside,
-        search_helper_set_aside,
-        workers_set_aside,
-        fixed_set_aside,
-        operator_set_aside,
-        sign_in_set_aside,
-        originals_set_aside,
-        in_storage,
-        originals_damaged: lacking.damaged,
-        originals_missing: lacking.missing,
-        external,
-        external_not_restored,
-        not_checked,
-        verify,
+    let newest_complete = (listing.backups.iter())
+        .find(|b| !chosen.complete && b.complete && b.instance == chosen.instance)
+        .map(|b| b.backup_id.clone());
+    Ok(Prepared {
+        chosen: chosen.clone(),
+        newest_complete,
+        env,
+        from,
+        shown,
+        target,
+        external_to,
+        full,
+        repo,
+        files,
+        cut,
+        external_parts,
+        list,
+        keys,
+        storage,
+        busy,
     })
+}
+
+impl Prepared {
+    pub fn make(self, how: &Copying<'_>) -> std::result::Result<RestoreReport, NotMade> {
+        let Prepared {
+            env,
+            from,
+            shown,
+            target,
+            external_to,
+            full,
+            chosen,
+            newest_complete,
+            repo,
+            files,
+            cut,
+            external_parts,
+            list,
+            keys,
+            storage,
+            mut busy,
+        } = self;
+        let stop = how.stop;
+        let durable = env.tuning.durable;
+        let cache_root = env.storage.cache_root.clone();
+        let bytes_of = |snapshot: &str| {
+            (chosen.parts.iter())
+                .find(|p| p.snapshot == snapshot)
+                .and_then(|p| p.bytes)
+                .unwrap_or(0)
+        };
+        let total: u64 = files.iter().map(|s| bytes_of(s)).sum::<u64>()
+            + external_parts
+                .iter()
+                .filter(|_| external_to.is_some())
+                .map(|(_, s)| bytes_of(s))
+                .sum::<u64>();
+        let total = total.saturating_add(list.as_ref().map_or(0, |list| copies_of(list).1));
+        let before = std::cell::Cell::new(0u64);
+        // `counted`: how much of the total that snapshot is, with `only` less than all of it.
+        let bring = |snapshot: &str, into: &Path, only: Option<&[String]>, counted: u64| {
+            let base = before.get();
+            let done = repo.restore_with(
+                snapshot,
+                into,
+                &Restoring {
+                    only,
+                    progress: &|p| {
+                        (how.progress)(Progress {
+                            bytes_done: base + p.bytes_done,
+                            bytes_total: total.max(base + p.bytes_total),
+                            ..Progress::default()
+                        })
+                    },
+                    stop,
+                },
+            );
+            before.set(base + counted);
+            done
+        };
+        let half = |e| half_way(&target, &shown, e);
+
+        // Files first: nothing there looks like a data directory. Originals that go to a storage stay
+        // in restic until they are sent, and are told as there only then.
+        if let Some(files) = &files {
+            if list.is_none() && storage.is_some() {
+                let meta = repo.list_sizes(files, &["/meta".into()], stop).map_err(half)?;
+                let meta_bytes = meta.iter().map(|(_, size)| size).sum();
+                bring(files, &target, Some(&["meta".into()]), meta_bytes).map_err(half)?;
+            } else {
+                bring(files, &target, None, bytes_of(files)).map_err(half)?;
+            }
+        }
+        // The files of external libraries, each into a folder of its own; before the
+        // folder can look like a data directory.
+        let mut external = Vec::new();
+        let mut external_not_restored = Vec::new();
+        for (slug, snapshot) in &external_parts {
+            match &external_to {
+                Some(dir) => {
+                    bring(snapshot, &dir.join(slug.as_str()), None, bytes_of(snapshot)).map_err(half)?;
+                    external.push(slug.as_str().to_owned());
+                }
+                None => external_not_restored.push(slug.as_str().to_owned()),
+            }
+        }
+
+        failpoint::hit("backup.restored_files");
+
+        let mut lacking = Lacking::default();
+        let base = before.get();
+        let progress = |done: u64| {
+            (how.progress)(Progress {
+                bytes_done: base + done,
+                bytes_total: total.max(base + done),
+                ..Progress::default()
+            })
+        };
+        if let (Some(list), None) = (&list, &storage)
+            && let Some(busy) = busy.take()
+        {
+            let copies = Copies::at(&from, durable);
+            let claim = Holding {
+                busy: busy.busy(),
+                look: Duration::from_millis(env.tuning.restore_look_ms),
+            };
+            lacking = bring_originals(&copies, claim, list, &target, &shown, stop, &progress)?;
+            // The originals are in place: a pruning may go on while the copy is checked.
+            drop(busy);
+            failpoint::hit("backup.originals_restored");
+        }
+
+        let restoring = target.join(RESTORING);
+        fs::create_dir_all(&restoring).map_err(io_err(&restoring))?;
+        repo.restore(&cut, &restoring, stop).map_err(half)?;
+        let watched = set_aside(&restoring, keys.as_ref(), WATCH, WATCH_ASIDE)?;
+        let folders = watched
+            .and_then(|bytes| serde_json::from_slice::<WatchDocShape>(&bytes).ok())
+            .map(|doc| doc.folders)
+            .unwrap_or_default();
+        let config_doc = restoring.join(CONFIG);
+        let (mut listening_set_aside, mut search_helper_set_aside) = (false, false);
+        let (mut workers_set_aside, mut fixed_set_aside, mut operator_set_aside) = (false, false, false);
+        let (mut sign_in_set_aside, mut originals_set_aside) = (false, false);
+        if config_doc.is_file() {
+            let mut bytes = fs::read(&config_doc).map_err(io_err(&config_doc))?;
+            if storage.as_ref().is_some_and(|chosen| chosen.same) {
+                // Not set aside: it is written again below.
+                bytes = with_originals(&bytes, None)?;
+                fs::write(&config_doc, &bytes).map_err(io_err(&config_doc))?;
+            }
+            if let Some(set) = crate::config::set_aside(&bytes) {
+                // Aside first: until `config.toml` is rewritten the setting is in both.
+                let config_aside = restoring.join(CONFIG_ASIDE);
+                fs::write(&config_aside, set.aside).map_err(io_err(&config_aside))?;
+                fs::write(&config_doc, set.kept).map_err(io_err(&config_doc))?;
+                (listening_set_aside, search_helper_set_aside) = (set.serve, set.search_helper);
+                (workers_set_aside, fixed_set_aside, operator_set_aside) = (set.workers, set.fixed, set.operator);
+                (sign_in_set_aside, originals_set_aside) = (set.sign_in, set.originals);
+            }
+        }
+        if let Some(chosen) = &storage {
+            let bytes = match config_doc.is_file() {
+                true => fs::read(&config_doc).map_err(io_err(&config_doc))?,
+                false => Vec::new(),
+            };
+            let bytes = with_originals(&bytes, Some(&chosen.settings))?;
+            fs::write(&config_doc, bytes).map_err(io_err(&config_doc))?;
+        }
+        failpoint::hit("backup.restored_cut");
+
+        // `instance.json` last: it is what makes the folder a data directory.
+        move_into(&restoring, &target, &[INSTANCE, ORIGINALS_LIST])?;
+        if let Some(keys) = &keys {
+            keys.save()?;
+            if let Some(access) = storage.as_ref().and_then(Chosen::to_keep) {
+                keep_storage_key(&target, keys, access)?;
+            }
+        }
+        let mut in_storage = None;
+        if let (Some(chosen), Some(keys)) = (&storage, &keys) {
+            // Given back once all is sent.
+            let claim = busy.take();
+            let originals = match (&list, &claim) {
+                (Some(list), Some(shared)) => Source::Copies {
+                    from: &from,
+                    list,
+                    busy: shared.busy(),
+                },
+                _ => Source::Restic {
+                    repo: &repo,
+                    snapshot: files.as_deref(),
+                    scratch: &restoring,
+                },
+            };
+            let sent = restore_storage::send(
+                &Work {
+                    target: &target,
+                    env: &env,
+                    keys,
+                    shown: &shown,
+                    originals,
+                    how,
+                    progress: &progress,
+                },
+                chosen,
+            )?;
+            lacking = Lacking {
+                damaged: sent.damaged,
+                missing: sent.missing,
+            };
+            in_storage = Some(sent.report);
+        }
+        let finish = || -> Result<()> {
+            // Of the backup, and no document of a data directory.
+            let listed = restoring.join(ORIGINALS_LIST);
+            if listed.is_file() {
+                fs::remove_file(&listed).map_err(io_err(&listed))?;
+            }
+            complete_restored(&target, keys.as_ref())?;
+            // What makes it a data directory, so all that one needs is there by now.
+            let instance_doc = restoring.join(INSTANCE);
+            if instance_doc.is_file() {
+                let bytes = fs::read(&instance_doc).map_err(io_err(&instance_doc))?;
+                let mut doc = InstanceDoc::parse(&bytes)?;
+                if std::mem::replace(&mut doc.originals_elsewhere, storage.is_some()) != storage.is_some() {
+                    fs::write(&instance_doc, doc.to_bytes()).map_err(io_err(&instance_doc))?;
+                }
+                fs::rename(&instance_doc, target.join(INSTANCE)).map_err(io_err(&instance_doc))?;
+            }
+            Ok(())
+        };
+        // The folder in the storage stays this one's, whatever fails now.
+        let sent = in_storage.is_some();
+        let failed = |error: Error| NotMade {
+            silent: error.is_storage_away(),
+            sent,
+            error,
+        };
+        finish().map_err(|e| match &in_storage {
+            Some(sent) => failed(restore_storage::not_finished_after_sending(&target, sent, &e)),
+            None => failed(e),
+        })?;
+        failpoint::hit("restore.instance_written");
+        fs::remove_dir(&restoring).map_err(io_err(&restoring))?;
+
+        // Opening builds the index; `FOTELA_CACHE` applies.
+        let kind = fotela_store::fs_kind(&target).map_err(io_err(&target))?;
+        let (inst, not_checked) = if cache_root.is_none() && !kind.is_local() {
+            // Its index may not live there, so it cannot be opened from here.
+            let why = format!("{} is not on a local disk", target.display());
+            (None, Some(why))
+        } else {
+            (Some(Instance::open_restored(&target, env, keys).map_err(failed)?), None)
+        };
+        let verify = match &inst {
+            Some(inst) => check(inst, full, how).map_err(failed)?,
+            None => VerifyReport::default(),
+        };
+        let watched = folders
+            .into_iter()
+            .map(|f| Watched {
+                library: (inst.iter())
+                    .flat_map(|inst| inst.libraries())
+                    .find(|l| l.library_id == f.library_id)
+                    .map(|l| l.slug.as_str().to_owned()),
+                dir: f.dir,
+                delete_after_import: f.delete_after_import,
+            })
+            .collect();
+        Ok(RestoreReport {
+            backup_id: chosen.backup_id.clone(),
+            time: chosen.time.clone(),
+            complete: chosen.complete,
+            newest_complete,
+            watched,
+            listening_set_aside,
+            search_helper_set_aside,
+            workers_set_aside,
+            fixed_set_aside,
+            operator_set_aside,
+            sign_in_set_aside,
+            originals_set_aside,
+            in_storage,
+            originals_damaged: lacking.damaged,
+            originals_missing: lacking.missing,
+            external,
+            external_not_restored,
+            not_checked,
+            verify,
+        })
+    }
 }
 
 fn check(inst: &Instance, full: bool, how: &Copying<'_>) -> Result<VerifyReport> {

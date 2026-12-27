@@ -3,7 +3,7 @@
 #![cfg(not(windows))]
 
 use crate::common::{PASSPHRASE, Sandbox, env, folder_snapshot, list, photo};
-use fotela_core::backup::{self, Copying, Report, RestoreOptions, RestoreReport, Setup};
+use fotela_core::backup::{self, CopyTo, Copying, Report, RestoreOptions, RestoreReport, Setup};
 use fotela_core::watch::config::Named;
 use fotela_core::{
     Env, Error, ExternalFolder, Instance, Opener, RecoveryCode, Resolved, Result, ScanOptions, StorageOptions, Typed,
@@ -266,7 +266,14 @@ fn a_copy_made_by_the_server_opens_with_the_passphrase_of_today() {
         progress: &|_| {},
         stop: &AtomicBool::new(false),
     };
-    let copy = target.copy(&backup, &w.to("copy"), None, &how).unwrap();
+    let to = w.to("copy");
+    let asked = CopyTo {
+        at: &backup,
+        target: &to,
+        external_to: None,
+        storage: None,
+    };
+    let copy = target.prepare_copy(asked, how.stop).unwrap().make(&how).unwrap();
     assert!(copy.verify.ok(), "{:?}", copy.verify);
     assert_eq!(copy.not_checked, None);
     assert_eq!(
