@@ -58,10 +58,10 @@ slow-timeout = { period = "60s", terminate-after = 4 }
 default-filter = """
 ( binary_id(fotela::integration)
     & ( test(/^(backup_restore_routes|batch|crash|device_cli|external|family|look_only|originals|originals_bounds|originals_role|trash_routes|watch_bulk|watch_cli|watch_serve)::/)
-      | test(=backup_cli::a_push_killed_at_any_of_the_three_points_leaves_the_earlier_backup_whole_and_the_next_push_succeeds)
+      | test(=backup_cli::a_push_killed_at_any_of_the_three_points_leaves_the_earlier_backups_whole_and_the_next_push_succeeds)
       | test(=backup_external_cli::a_push_killed_after_an_external_part_leaves_earlier_backups_whole_and_the_next_push_succeeds)
       | test(=backup_restore::a_restore_killed_at_either_point_leaves_a_folder_no_command_takes_for_a_data_directory)
-      | test(=backup_restore::the_copy_has_the_sources_index_tags_albums_trash_and_accounts_and_verifies_clean)
+      | test(=backup_restore::the_copy_has_the_sources_index_tags_albums_trash_and_accounts_but_no_kept_session_and_verifies_clean)
       | test(=backup_routes::a_folder_is_set_a_backup_made_and_shown_and_the_backup_password_is_in_no_answer_and_no_output)
       | test(=backup_routes::setting_the_same_folder_again_keeps_its_password_and_another_folder_never_gets_it)
       | test(=guest_door::with_a_share_address_the_guest_flow_works_there_and_the_collect_routes_name_the_share_origin)
