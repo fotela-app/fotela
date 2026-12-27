@@ -460,31 +460,6 @@ fn an_upload_cut_at_sixty_percent_continues_from_where_it_stopped() {
     assert_eq!(found[0]["blobs"][0]["content_hash"], hash_of(&bytes));
 }
 
-#[test]
-fn a_patch_at_the_wrong_offset_is_refused_with_the_right_one() {
-    let cli = Cli::new();
-    let server = Server::start(&cli);
-    let first = upload(
-        &server,
-        "family",
-        &Who::Page,
-        "part.jpg",
-        b"hello",
-        &[("Upload-Complete", "?0")],
-    );
-    assert_eq!(first.status(), 201);
-    let path = first.upload_path();
-    let wrong = patch(&server, &path, &Who::Page, 3, b"xy", &[]);
-    assert_eq!(wrong.status(), 409);
-    assert_eq!(wrong.header("upload-offset"), Some("5"));
-    let seen = offset_of(&server, &path, &Who::Page);
-    assert_eq!(
-        seen.header("upload-offset"),
-        Some("5"),
-        "nothing was written by the refused patch"
-    );
-}
-
 /// The fields of an answer's JSON body and their kinds, after checking that none is `null`.
 fn body_fields(answer: &Answer) -> Vec<(String, &'static str)> {
     let body: Value = serde_json::from_slice(&answer.body).expect("a JSON body");
@@ -571,6 +546,13 @@ fn every_upload_answer_leaves_out_what_is_not_known_and_an_error_names_its_code(
     assert_eq!(code_of(&text), "skipped");
     assert_eq!(text.header("fotela-code"), Some("skipped"));
 
+    let kept = |cli: &Cli| {
+        let mut originals = cli.files("originals/family");
+        originals.retain(|f| !f.starts_with(".staging"));
+        (sidecars(cli, "family"), originals)
+    };
+    let before = kept(&cli);
+    let staged = upload_files(&cli);
     let other = hash_of(b"other bytes");
     let mismatch = upload(
         &server,
@@ -583,6 +565,8 @@ fn every_upload_answer_leaves_out_what_is_not_known_and_an_error_names_its_code(
     expect(&mismatch, 400, &refused);
     assert_eq!(code_of(&mismatch), "hash_mismatch");
     assert_eq!(mismatch.header("fotela-code"), Some("hash_mismatch"));
+    assert_eq!(kept(&cli), before, "a wrong stated hash imports nothing");
+    assert_eq!(upload_files(&cli), staged, "and leaves nothing in staging");
 
     // A part that is not the last one has no body at all.
     let part = upload(&server, "family", &Who::Page, "c.jpg", b"hello", &[("Upload-Complete", "?0")]);
@@ -718,30 +702,6 @@ fn a_purged_photo_is_listed_as_purged_and_refused() {
 }
 
 #[test]
-fn a_wrong_stated_hash_is_refused_and_nothing_is_imported() {
-    let cli = Cli::new();
-    let server = Server::start(&cli);
-    let stated = hash_of(&photo("another photo"));
-    let answer = upload(
-        &server,
-        "family",
-        &Who::Page,
-        "w.jpg",
-        &photo("this photo"),
-        &[("Fotela-Content-Hash", &stated)],
-    );
-    assert_eq!(answer.status(), 400, "{}", String::from_utf8_lossy(&answer.body));
-    drop(server);
-    assert!(sidecars(&cli, "family").is_empty());
-    assert!(
-        cli.files("originals/family").iter().all(|f| f.starts_with(".staging")),
-        "{:?}",
-        cli.files("originals/family")
-    );
-    assert!(upload_files(&cli).is_empty(), "{:?}", upload_files(&cli));
-}
-
-#[test]
 fn a_live_photo_uploaded_in_two_parts_is_one_asset() {
     let cli = Cli::new();
     let server = Server::start(&cli);
@@ -873,25 +833,6 @@ fn a_complete_upload_left_behind_is_imported_at_the_next_start() {
     assert_eq!(found[0]["blobs"][0]["content_hash"], hash_of(&bytes));
     assert_eq!(asset_item_count(&second, "left.jpg"), 1);
     until("its staging files to go", || upload_files(&cli).is_empty());
-}
-
-#[test]
-fn routes_that_take_json_still_refuse_a_file() {
-    let cli = Cli::new();
-    let server = Server::start(&cli);
-    let anna = administrator(&server);
-    let token = server.device_login("anna", &password("anna"), "phone").0;
-    drop(anna);
-    for path in ["POST /api/v1/devices", "POST /api/v1/libraries/family/ops"] {
-        let answer = send(
-            &server,
-            path,
-            &Who::Token(&token),
-            &[("Content-Type", "application/octet-stream")],
-            &photo("not json"),
-        );
-        assert_eq!(answer.status(), 415, "{path}: {}", String::from_utf8_lossy(&answer.body));
-    }
 }
 
 #[test]

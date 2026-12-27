@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 
 use crate::keyring::hex;
 use crate::keys::{LibraryKey, Scope, Secret, SystemKey};
-use crate::{ContainerWriter, Dice, Keyring, Kind, Next, Records, RecoveryCode, Result, Typed};
+use crate::{ContainerWriter, Cost, Dice, Keyring, Kind, Next, Records, RecoveryCode, Result, Typed};
 
 const DEK: [u8; 32] = [0x42; 32];
 const SK: [u8; 32] = [0x53; 32];
@@ -171,7 +171,7 @@ fn all() -> Value {
     let dice: &mut Dice = &mut counted();
     let code = RecoveryCode::rolled(dice).unwrap();
     let passphrase = "nine green bicycles sing";
-    let (mut ring, master) = Keyring::rolled(&Typed::new(passphrase).new_passphrase().unwrap(), &code, dice).unwrap();
+    let (mut ring, master) = Keyring::rolled(&Typed::new(passphrase).new_passphrase().unwrap(), &code, Cost::REAL, dice).unwrap();
     let dek = ring.add_rolled(&master, &library_id(), dice).unwrap();
     let keyring = json!({
         "passphrase": passphrase, "recovery_code": *code.grouped(),

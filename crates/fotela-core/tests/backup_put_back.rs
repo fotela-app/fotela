@@ -136,12 +136,12 @@ fn spoil(path: &Path) {
 }
 
 #[test]
-fn a_backup_says_what_it_holds_and_what_it_added() {
+fn a_backup_with_external_files_says_what_it_holds_is_copied_whole_and_puts_nothing_back_into_their_folder() {
     let Some(w) = World::new(true) else { return };
     w.push();
     w.sb.write("late.jpg", &photo(99));
     w.open().import("family", &w.sb.src()).unwrap();
-    w.push();
+    let at = w.push();
     let found = w.backups();
     assert_eq!(found.len(), 2);
     let (new, old) = (found[0].figures.unwrap(), found[1].figures.unwrap());
@@ -151,31 +151,51 @@ fn a_backup_says_what_it_holds_and_what_it_added() {
     let shared = found[0].parts.iter().find(|p| p.part == part).unwrap();
     assert_eq!(shared.bytes, Some(photo(50).len() as u64));
     assert!(w.target().bytes().unwrap() > 0);
-}
 
-#[test]
-fn a_look_finds_what_is_missing_or_damaged_and_changes_nothing() {
-    let Some(w) = World::new(false) else { return };
-    w.push();
+    // A copy is a library of its own, with its index in it.
+    let (to, theirs) = (w.sb.dir.path().join("copy"), w.sb.dir.path().join("theirs"));
+    let last = std::sync::Mutex::new(backup::Progress::default());
+    let report = w
+        .target()
+        .copy(
+            &at,
+            &to,
+            Some(&theirs),
+            &Copying {
+                progress: &|p| *last.lock().unwrap() = p,
+                stop: &AtomicBool::new(false),
+            },
+        )
+        .unwrap();
+    assert!(report.verify.ok(), "{report:?}");
+    assert_eq!(report.not_checked, None);
+    let last = last.into_inner().unwrap();
+    assert!(last.files_total > 0 && last.files_done == last.files_total, "{last:?}");
+    assert!(to.join("db/index.db").exists());
+    assert_eq!(fs::read(theirs.join("shared/theirs.jpg")).unwrap(), photo(50));
+    assert_eq!(list(&to.join("originals")).len(), list(&w.sb.data().join("originals")).len());
+
+    // One that is stopped says so and leaves no library behind.
+    let to = w.sb.dir.path().join("stopped");
+    let how = Copying {
+        progress: &|_| {},
+        stop: &AtomicBool::new(true),
+    };
+    assert!(w.target().copy(&at, &to, None, &how).is_err(), "a stopped copy");
+    assert!(Instance::open(&to, w.env()).is_err(), "a stopped copy left a library");
+
+    // An external library's lost file is not looked for.
+    fs::remove_file(w.sb.external().join("theirs.jpg")).unwrap();
     fs::remove_file(w.original(0)).unwrap();
-    fs::write(w.original(0), b"short").unwrap();
-    spoil(&w.original(1));
-    fs::remove_file(w.original(2)).unwrap();
-    fs::remove_file(w.sidecar(3)).unwrap();
-    let before = w.truth();
-    let wrong = |look: &Look| look.lost().iter().map(|l| l.wrong).collect::<Vec<_>>();
-    // Bytes of the right length are found wrong only by reading them.
-    let quick = w.look(false);
-    assert_eq!(quick.lost().len(), 4, "{:?}", quick.lost());
-    let full = w.look(true);
-    assert_eq!(full.lost().len(), 5, "{:?}", full.lost());
-    assert_eq!(wrong(&full).iter().filter(|s| **s == "damaged").count(), 2);
-    assert_eq!(full.held(), 5);
-    assert_eq!(w.truth(), before);
+    let before = folder_snapshot(&w.sb.external());
+    let look = w.look(true);
+    assert_eq!(look.lost().len(), 1, "{:?}", look.lost());
+    assert_eq!(w.put_back(look).done, 1);
+    assert_eq!(folder_snapshot(&w.sb.external()), before, "the external folder changed");
 }
 
 #[test]
-fn what_was_lost_is_put_back_byte_for_byte_and_the_index_is_as_it_was() {
+fn a_look_finds_what_is_lost_and_changes_nothing_and_it_is_put_back_byte_for_byte_with_the_index_as_it_was() {
     let Some(w) = World::new(false) else { return };
     // What was decided of the photo whose sidecar is lost below.
     let sidecar: serde_json::Value = serde_json::from_str(&w.sb.sidecar(&w.sb.sidecars()[0])).unwrap();
@@ -200,13 +220,25 @@ fn what_was_lost_is_put_back_byte_for_byte_and_the_index_is_as_it_was() {
     }
     w.push();
     let (before, dump) = (w.truth(), w.open().dump().unwrap());
-    let (a, b, c, d) = (w.original(0), w.original(1), w.original(2), w.sidecar(0));
+    let [a, b, c, d] = [0, 1, 2, 3].map(|n| w.original(n));
+    let sidecar = w.sidecar(0);
     fs::remove_file(a).unwrap();
     spoil(&b);
     fs::write(c, b"short").unwrap();
     fs::remove_file(d).unwrap();
-    let report = w.put_back(w.look(true));
-    assert_eq!((report.done, report.left.len()), (4, 0), "{report:?}");
+    fs::remove_file(sidecar).unwrap();
+    let damaged = w.truth();
+    // Bytes of the right length are found wrong only by reading them.
+    let quick = w.look(false);
+    assert_eq!(quick.lost().len(), 4, "{:?}", quick.lost());
+    let full = w.look(true);
+    assert_eq!(full.lost().len(), 5, "{:?}", full.lost());
+    assert_eq!(full.lost().iter().filter(|l| l.wrong == "damaged").count(), 2);
+    assert_eq!(full.held(), 5);
+    assert_eq!(w.truth(), damaged, "a look changed something");
+
+    let report = w.put_back(full);
+    assert_eq!((report.done, report.left.len()), (5, 0), "{report:?}");
     assert_eq!(w.truth(), before);
     assert_eq!(w.open().dump().unwrap(), dump);
     w.verified();
@@ -604,25 +636,27 @@ fn a_reader_beside_sees_the_photo_come_back_and_no_old_position_goes_on() {
 }
 
 #[test]
-fn an_external_librarys_lost_file_is_not_looked_for_and_its_folder_stays_as_it_is() {
-    let Some(w) = World::new(true) else { return };
-    w.push();
-    fs::remove_file(w.sb.external().join("theirs.jpg")).unwrap();
-    fs::remove_file(w.original(0)).unwrap();
-    let before = folder_snapshot(&w.sb.external());
-    let look = w.look(true);
-    assert_eq!(look.lost().len(), 1, "{:?}", look.lost());
-    assert_eq!(w.put_back(look).done, 1);
-    assert_eq!(folder_snapshot(&w.sb.external()), before);
-}
-
-#[test]
-fn nothing_is_put_back_once_look_only_began_after_the_look() {
+fn a_putting_back_without_the_backup_folder_or_under_look_only_changes_nothing_and_the_next_puts_all_back() {
     let Some(w) = World::new(false) else { return };
     w.push();
     fs::remove_file(w.original(0)).unwrap();
     fs::remove_file(w.sidecar(1)).unwrap();
-    let (look, before) = (w.look(false), w.truth());
+    let before = w.truth();
+
+    // The folder is gone: that ends the putting back, and not the writer.
+    let look = w.look(false);
+    let away = w.sb.dir.path().join("away");
+    fs::rename(w.folder(), &away).unwrap();
+    let (target, writer) = (w.target(), Writer::start(w.open()));
+    let ended = look.put_back(&target, &writer, &|_, _| {}, &AtomicBool::new(false));
+    assert!(ended.is_err(), "without the folder: {ended:?}");
+    assert!(!writer.stopped());
+    writer.shutdown();
+    assert_eq!(w.truth(), before, "without the folder");
+    fs::rename(&away, w.folder()).unwrap();
+
+    // Look only began after the look.
+    let look = w.look(false);
     let (target, writer) = (w.target(), Writer::start(w.open()));
     let throw = |on| {
         writer.run(move |inst| {
@@ -633,64 +667,10 @@ fn nothing_is_put_back_once_look_only_began_after_the_look() {
     throw(true).unwrap();
     let ended = look.put_back(&target, &writer, &|_, _| {}, &AtomicBool::new(false));
     assert!(matches!(ended, Err(Error::LookOnly)), "{ended:?}");
-    assert_eq!(w.truth(), before);
+    assert_eq!(w.truth(), before, "under look only");
     throw(false).unwrap();
     writer.shutdown();
     assert_eq!(w.put_back(w.look(false)).done, 2);
-}
-
-#[test]
-fn a_backup_folder_that_is_gone_ends_the_putting_back_and_not_the_writer() {
-    let Some(w) = World::new(false) else { return };
-    w.push();
-    fs::remove_file(w.original(0)).unwrap();
-    let look = w.look(false);
-    fs::rename(w.folder(), w.sb.dir.path().join("away")).unwrap();
-    let (target, writer) = (w.target(), Writer::start(w.open()));
-    let ended = look.put_back(&target, &writer, &|_, _| {}, &AtomicBool::new(false));
-    assert!(ended.is_err());
-    assert!(!writer.stopped());
-    writer.shutdown();
-}
-
-#[test]
-fn a_copy_is_a_library_of_its_own_with_its_index_in_it() {
-    let Some(w) = World::new(true) else { return };
-    let at = w.push();
-    let (to, theirs) = (w.sb.dir.path().join("copy"), w.sb.dir.path().join("theirs"));
-    let last = std::sync::Mutex::new(backup::Progress::default());
-    let report = w
-        .target()
-        .copy(
-            &at,
-            &to,
-            Some(&theirs),
-            &Copying {
-                progress: &|p| *last.lock().unwrap() = p,
-                stop: &AtomicBool::new(false),
-            },
-        )
-        .unwrap();
-    assert!(report.verify.ok(), "{report:?}");
-    assert_eq!(report.not_checked, None);
-    let last = last.into_inner().unwrap();
-    assert!(last.files_total > 0 && last.files_done == last.files_total, "{last:?}");
-    assert!(to.join("db/index.db").exists());
-    assert_eq!(fs::read(theirs.join("shared/theirs.jpg")).unwrap(), photo(50));
-    assert_eq!(list(&to.join("originals")).len(), list(&w.sb.data().join("originals")).len());
-}
-
-#[test]
-fn a_copy_that_is_stopped_says_so_and_leaves_no_library_behind() {
-    let Some(w) = World::new(false) else { return };
-    let at = w.push();
-    let to = w.sb.dir.path().join("copy");
-    let how = Copying {
-        progress: &|_| {},
-        stop: &AtomicBool::new(true),
-    };
-    assert!(w.target().copy(&at, &to, None, &how).is_err());
-    assert!(Instance::open(&to, w.env()).is_err());
 }
 
 #[test]

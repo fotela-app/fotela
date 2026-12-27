@@ -38,9 +38,10 @@ concurrency:
 #                                 the walk holds the server's answers to it
 #
 # The legs run side by side, so the slowest one is how long a run takes: the
-# walk has two jobs of its own rather than following the Linux tests, and the
-# tests run with cargo-nextest (the tests of every test program at once, where
-# `cargo test` runs one program after another).
+# walk has two jobs of its own rather than following the Linux tests, the tests
+# on an encrypted data directory and the release build have a leg of their own,
+# and the tests run with cargo-nextest (the tests of every test program at once,
+# where `cargo test` runs one program after another).
 #
 # The tests run on Linux every time: x86_64, and arm64, which is what the Docker
 # image runs on an ARM server and on a Mac with Apple silicon. macOS and Windows
@@ -109,13 +110,14 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
         run: |
-          legs='{"name":"linux","runs-on":"ubuntu-24.04","lint":true,"smoke":true,"doc":true}'
-          legs="$legs"',{"name":"linux arm64","runs-on":"ubuntu-24.04-arm"}'
+          legs='{"name":"linux","runs-on":"ubuntu-24.04","tests":true,"lint":true,"doc":true}'
+          legs="$legs"',{"name":"linux arm64","runs-on":"ubuntu-24.04-arm","tests":true}'
+          legs="$legs"',{"name":"linux encrypted","runs-on":"ubuntu-24.04","encrypted":true,"smoke":true}'
           case $EVENT in
             schedule|workflow_dispatch)
               for os in macos:macos-15 windows:windows-2025; do
-                legs="$legs"',{"name":"'"${os%%:*}"' 1/2","runs-on":"'"${os#*:}"'","partition":"count:1/2","lint":true}'
-                legs="$legs"',{"name":"'"${os%%:*}"' 2/2","runs-on":"'"${os#*:}"'","partition":"count:2/2","smoke":true}'
+                legs="$legs"',{"name":"'"${os%%:*}"' 1/2","runs-on":"'"${os#*:}"'","tests":true,"partition":"count:1/2","lint":true}'
+                legs="$legs"',{"name":"'"${os%%:*}"' 2/2","runs-on":"'"${os#*:}"'","tests":true,"partition":"count:2/2","smoke":true}'
               done ;;
           esac
           echo "matrix={\"include\":[$legs]}" | tee -a "$GITHUB_OUTPUT"
@@ -199,27 +201,37 @@ jobs:
           dir=$(cd target/backup-tool/fotela-backup && (pwd -W 2>/dev/null || pwd))
           echo "FOTELA_BACKUP_TOOL_DIR=$dir" >> "$GITHUB_ENV"
           echo "FOTELA_TEST_BACKUP=works" >> "$GITHUB_ENV"
+      # On Linux the tests use that restic with repositories that open at once,
+      # which halves their time; the script says where the real `init` runs.
+      - name: restic for the tests
+        if: runner.os == 'Linux'
+        run: |
+          sh scripts/restic-for-tests.sh "$FOTELA_BACKUP_TOOL_DIR" target/restic-for-tests
+          echo "FOTELA_BACKUP_TOOL_DIR=$PWD/target/restic-for-tests" >> "$GITHUB_ENV"
+      # Most of a test's time is waiting (for a server to look again, for restic's
+      # lock), not work: three tests for each of the runner's four processors.
+      - if: runner.os == 'Linux'
+        run: echo "NEXTEST_TEST_THREADS=12" >> "$GITHUB_ENV"
       # The encrypted format's second implementation, on one leg: it reads the
       # same vectors everywhere.
       - if: matrix.doc
         name: Python for the encrypted format's vectors
         run: |
-          python3 -m venv target/vectors
-          target/vectors/bin/pip install --quiet cryptography==51.0.1
-          echo "FOTELA_PYTHON=$PWD/target/vectors/bin/python" >> "$GITHUB_ENV"
+          echo "FOTELA_PYTHON=$PWD/target/restic-for-tests/python/bin/python" >> "$GITHUB_ENV"
           echo "FOTELA_TEST_VECTORS=works" >> "$GITHUB_ENV"
       # Every test runs even after one fails, so one run shows everything a
       # platform gets wrong (the `ci` profile; it also stops a test that hangs).
       # The RAW helper (fotela-raw) is built by the same cargo run, so the
       # DNG tests must find it working: a skip here would be a failure.
-      - run: cargo nextest run --workspace --profile ci ${{ matrix.partition && format('--partition {0}', matrix.partition) || '' }}
+      - if: matrix.tests
+        run: cargo nextest run --workspace --profile ci ${{ matrix.partition && format('--partition {0}', matrix.partition) || '' }}
         env:
           FOTELA_TEST_RAW: works
           # The photo worker is built by the same cargo run as well.
           FOTELA_TEST_WORKER: works
-      # The tests that hold on an encrypted data directory, on one: the
-      # profile names them.
-      - if: matrix.doc
+      # The tests that hold on an encrypted data directory, on one, in a leg of
+      # their own beside the rest: the profile names them.
+      - if: matrix.encrypted
         run: cargo nextest run -p fotela-core -p fotela --test integration --profile encrypted
         env:
           FOTELA_TEST_ENCRYPTED: 1

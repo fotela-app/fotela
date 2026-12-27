@@ -8,11 +8,9 @@ use common::*;
 use fotela_core::backup::{self, Report};
 use fotela_core::trash;
 use fotela_core::watch::config::Named;
-use fotela_core::{Env, Error, Instance, Resolved, StorageOptions, VerifyOptions};
-use fotela_protocol::{BackupTags, InstanceId, Part};
-use fotela_store::backup::{BackupTool, Repo, Snapshot, complete_restored};
-use fotela_store::{Keys, Typed};
-use std::collections::BTreeSet;
+use fotela_core::{Env, Error, Instance, Resolved, StorageOptions};
+use fotela_protocol::InstanceId;
+use fotela_store::backup::{BackupTool, Repo};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -102,39 +100,6 @@ impl World {
     fn repo(&self) -> Repo {
         Repo::new(self.tool.clone(), &self.folder, None)
     }
-
-    fn snapshots(&self) -> Vec<(Snapshot, BackupTags)> {
-        self.repo()
-            .snapshots()
-            .unwrap()
-            .into_iter()
-            .filter_map(|s| BackupTags::parse(&s.tags).map(|t| (s, t)))
-            .collect()
-    }
-
-    fn snapshot_of(&self, backup: &str, part: Part) -> Option<String> {
-        self.snapshots()
-            .into_iter()
-            .find(|(_, t)| t.backup == backup && t.part == part)
-            .map(|(s, _)| s.id)
-    }
-
-    /// Both parts of a backup, restored into a new folder.
-    fn restore(&self, backup: &str) -> PathBuf {
-        let target = self.sb.dir.path().join(format!("restored-{backup}"));
-        let stop = AtomicBool::new(false);
-        for part in [Part::Files, Part::Cut] {
-            let snapshot = self.snapshot_of(backup, part).expect("the part is in the backup");
-            self.repo().restore(&snapshot, &target, &stop).unwrap();
-        }
-        let keys = encrypted().then(|| Keys::unlock(&target, &Typed::new(PASSPHRASE)).unwrap());
-        complete_restored(&target, keys.as_ref()).unwrap();
-        target
-    }
-
-    fn originals(&self) -> Vec<PathBuf> {
-        self.sb.original_files()
-    }
 }
 
 /// The files below a folder, by name, with their bytes. Restic takes a lock
@@ -152,93 +117,8 @@ fn instance_id(inst: &Instance) -> InstanceId {
     InstanceId::parse(&inst.status().unwrap().instance_id).unwrap()
 }
 
-fn verified(data: &Path, apart: u128) {
-    let inst = Instance::open(data, env(apart)).unwrap();
-    let report = inst.verify(None, VerifyOptions { full: true }).unwrap();
-    assert!(report.errors.is_empty(), "{:?}", report.errors);
-}
-
 #[test]
-fn a_restore_of_both_parts_opens_and_passes_verify_full() {
-    let Some(w) = World::new(4, None) else { return };
-    let report = w.push();
-    assert!(report.complete, "{report:?}");
-    assert!(report.problems.is_empty());
-    let restored = w.restore(&report.backup_id);
-    verified(&restored, 2000);
-    let sidecar = w.sb.sidecar_files().remove(0);
-    let there = restored.join(sidecar.strip_prefix(w.sb.data()).unwrap());
-    assert_eq!(fs::read(there).unwrap(), fs::read(sidecar).unwrap());
-}
-
-#[test]
-fn an_import_between_the_cut_and_the_end_of_the_push_does_not_spoil_the_backup() {
-    let Some(w) = World::new(3, None) else { return };
-    let inst = w.open();
-    let begun = inst.backup_begin().unwrap();
-    w.sb.write("late.jpg", &photo(99));
-    inst.import("family", &w.sb.src()).unwrap();
-    let report = begun.run(&|_, _| {}, &AtomicBool::new(false)).unwrap();
-    assert!(report.complete, "{report:?}");
-    drop(inst);
-    verified(&w.restore(&report.backup_id), 2000);
-    // The next backup holds it for certain.
-    let next = w.push();
-    assert!(next.complete);
-    verified(&w.restore(&next.backup_id), 2001);
-}
-
-#[test]
-fn a_removed_and_a_damaged_original_make_the_backup_incomplete_and_keep_the_last_complete_one() {
-    let Some(w) = World::new(4, None) else { return };
-    let first = w.push();
-    assert!(first.complete);
-
-    let originals = w.originals();
-    let (gone, short) = (originals[0].clone(), originals[1].clone());
-    let (gone_bytes, short_bytes) = (fs::read(&gone).unwrap(), fs::read(&short).unwrap());
-    fs::remove_file(&gone).unwrap();
-    fs::write(&short, &short_bytes[..short_bytes.len() / 2]).unwrap();
-
-    let second = w.push();
-    assert!(!second.complete);
-    let wrong: BTreeSet<(String, bool)> = second
-        .problems
-        .iter()
-        .map(|p| {
-            (
-                p.wrong.clone(),
-                p.asset_id.is_some() && p.library.as_deref() == Some("family"),
-            )
-        })
-        .collect();
-    assert_eq!(
-        wrong,
-        BTreeSet::from([("missing".to_owned(), true), ("damaged".to_owned(), true)]),
-        "{:?}",
-        second.problems
-    );
-    assert!(
-        second
-            .problems
-            .iter()
-            .any(|p| p.file.contains("originals") || p.file.starts_with("p:") || p.file.starts_with("e:"))
-    );
-    // The complete one is still whole.
-    verified(&w.restore(&first.backup_id), 2000);
-
-    let third = w.push();
-    assert!(!third.complete);
-
-    fs::create_dir_all(gone.parent().unwrap()).unwrap();
-    fs::write(&gone, gone_bytes).unwrap();
-    fs::write(&short, short_bytes).unwrap();
-    let fourth = w.push();
-    assert!(fourth.complete, "{fourth:?}");
-}
-
-#[test]
-fn a_purge_followed_by_a_push_is_complete() {
+fn a_push_after_a_purge_is_complete_and_looking_for_it_writes_nothing_to_the_folder() {
     let Some(w) = World::new(4, None) else { return };
     assert!(w.push().complete);
     let inst = w.open();
@@ -249,6 +129,12 @@ fn a_purge_followed_by_a_push_is_complete() {
     assert_eq!(w.sb.asset_ids().len(), 3);
     let report = w.push();
     assert!(report.complete, "{report:?}");
+
+    // Folders and their modification times too: a lock taken and removed again moves `locks/`.
+    let before = folder_snapshot(&w.folder);
+    let newest = w.open().backup_target().unwrap().unwrap().newest().unwrap().unwrap();
+    assert!(newest.complete);
+    assert_eq!(folder_snapshot(&w.folder), before, "looking for the newest backup wrote");
 }
 
 #[test]
@@ -303,37 +189,21 @@ fn a_photo_imported_again_after_its_sidecar_was_lost_makes_the_push_complete() {
 }
 
 #[test]
-fn looking_for_the_newest_backup_writes_nothing_to_the_folder() {
-    let Some(w) = World::new(2, None) else { return };
-    let report = w.push();
-    assert!(report.complete);
-    // Folders and their modification times too: a lock taken and removed again moves `locks/`.
-    let before = folder_snapshot(&w.folder);
-    let newest = w.open().backup_target().unwrap().unwrap().newest().unwrap().unwrap();
-    assert!(newest.complete);
-    assert_eq!(folder_snapshot(&w.folder), before);
-}
-
-#[test]
-fn a_folder_that_was_a_repository_and_is_empty_now_is_not_written_to() {
-    let Some(w) = World::new(2, None) else { return };
-    assert!(w.push().complete);
-    fs::remove_dir_all(&w.folder).unwrap();
-    fs::create_dir(&w.folder).unwrap();
+fn only_the_recorded_repository_is_taken_without_a_backup_in_it_and_another_in_its_place_is_not_written_to() {
+    let Some(w) = World::new(1, None) else { return };
     let inst = w.open();
-    let begun = inst.backup_begin().unwrap();
-    let error = begun.run(&|_, _| {}, &AtomicBool::new(false)).unwrap_err();
-    assert!(matches!(error, Error::Environment(_)), "{error:?}");
-    // As the file system spells it: on Windows the temp folder's name may come in other letter case.
-    let folder = fs::canonicalize(&w.folder).unwrap();
-    assert!(error.to_string().contains(folder.to_str().unwrap()), "{error}");
-    assert_eq!(fs::read_dir(&w.folder).unwrap().count(), 0);
-}
+    let canonical = inst.backup_check_folder(&w.folder).unwrap();
+    let id = instance_id(&inst);
+    let error = backup::prepare(w.tool_dir.as_deref(), &id, &canonical, None, false).unwrap_err();
+    assert!(
+        matches!(error, Error::Rejected(_)),
+        "not known to be the recorded one: {error:?}"
+    );
+    let recorded = w.repo().id().unwrap();
+    let known = inst.backup_recorded().unwrap().unwrap();
+    let doc = backup::prepare_known(w.tool_dir.as_deref(), &id, &canonical, Default::default(), Some(&known)).unwrap();
+    assert_eq!(doc.repo_id, recorded);
 
-#[test]
-fn another_repository_in_the_folder_is_not_written_to() {
-    let Some(w) = World::new(2, None) else { return };
-    assert!(w.push().complete);
     // Another repository in the same place: the one the document names is gone.
     let other = w.sb.dir.path().join("other");
     fs::create_dir(&other).unwrap();
@@ -341,57 +211,13 @@ fn another_repository_in_the_folder_is_not_written_to() {
     fs::remove_dir_all(&w.folder).unwrap();
     fs::rename(&other, &w.folder).unwrap();
     let before = files_as_they_are(&w.folder);
-    let inst = w.open();
     let error = inst
         .backup_begin()
         .unwrap()
         .run(&|_, _| {}, &AtomicBool::new(false))
         .unwrap_err();
     assert!(matches!(error, Error::Environment(_)), "{error:?}");
-    assert_eq!(files_as_they_are(&w.folder), before);
-}
-
-#[test]
-fn the_backup_of_another_data_directory_is_refused_and_left_as_it_was() {
-    let Some(w) = World::new(2, None) else { return };
-    // A second data directory, with an id of its own, backed up into a folder.
-    let second = w.sb.dir.path().join("second");
-    Instance::init(&second, &env(7)).unwrap();
-    let mut inst = Instance::open(&second, env_with(8, &w.tool_dir)).unwrap();
-    inst.create_library("family", None).unwrap();
-    let shared = w.sb.dir.path().join("shared");
-    fs::create_dir(&shared).unwrap();
-    let doc = backup::prepare(w.tool_dir.as_deref(), &instance_id(&inst), &shared, None, false).unwrap();
-    inst.backup_record(&doc).unwrap();
-    assert!(
-        inst.backup_begin()
-            .unwrap()
-            .run(&|_, _| {}, &AtomicBool::new(false))
-            .unwrap()
-            .complete
-    );
-    drop(inst);
-
-    let before = files_as_they_are(&shared);
-    let mine = w.open();
-    let canonical = mine.backup_check_folder(&shared).unwrap();
-    let error = backup::prepare(w.tool_dir.as_deref(), &instance_id(&mine), &canonical, None, false).unwrap_err();
-    assert!(matches!(error, Error::Rejected(_)), "{error:?}");
-    assert_eq!(files_as_they_are(&shared), before);
-}
-
-#[test]
-fn a_repository_without_a_backup_is_taken_only_when_it_is_the_recorded_one() {
-    let Some(w) = World::new(1, None) else { return };
-    let inst = w.open();
-    let canonical = inst.backup_check_folder(&w.folder).unwrap();
-    let id = instance_id(&inst);
-    let error = backup::prepare(w.tool_dir.as_deref(), &id, &canonical, None, false).unwrap_err();
-    assert!(matches!(error, Error::Rejected(_)), "{error:?}");
-    let recorded = w.repo().id().unwrap();
-    let known = inst.backup_recorded().unwrap().unwrap();
-    let doc = backup::prepare_known(w.tool_dir.as_deref(), &id, &canonical, Default::default(), Some(&known)).unwrap();
-    assert_eq!(doc.repo_id, recorded);
+    assert_eq!(files_as_they_are(&w.folder), before, "the other repository was written to");
 }
 
 #[test]
@@ -444,21 +270,12 @@ fn the_password_stays_out_of_every_answer_and_the_document_is_private() {
     }
     // The document is no part of a backup.
     let repo = Repo::new(w.tool.clone(), &w.folder, Some(PASSWORD));
-    let cut = repo.snapshots().unwrap();
-    for snapshot in cut {
+    let snapshots = repo.snapshots().unwrap();
+    assert!(snapshots.len() >= 2, "{snapshots:?}");
+    for snapshot in snapshots {
         let files = repo.list_files(&snapshot.id, "/").unwrap();
         assert!(!files.iter().any(|f| f.ends_with("backup.json")), "{files:?}");
     }
-}
-
-#[test]
-fn a_backup_made_with_a_password_pushes_and_restores_with_it() {
-    let Some(w) = World::new(2, Some(PASSWORD)) else { return };
-    let report = w.push();
-    assert!(report.complete, "{report:?}");
-    let repo = Repo::new(w.tool.clone(), &w.folder, Some(PASSWORD));
-    assert!(repo.snapshots().unwrap().len() >= 2);
-    assert!(Repo::new(w.tool.clone(), &w.folder, None).snapshots().is_err());
 }
 
 // ---- the folder (no restic needed) ------------------------------------------

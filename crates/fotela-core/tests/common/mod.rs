@@ -74,6 +74,7 @@ pub fn env(apart: u128) -> Env {
             durable: false,
             password_memory_kib: 64,
             password_passes: 1,
+            keyring_costs_nothing: true,
             ..Tuning::default()
         },
         storage: StorageOptions {

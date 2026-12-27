@@ -240,18 +240,19 @@ mod tests {
             }
             both
         };
-        // Partly transparent, and no two parts alike.
-        let picture = RgbaImage::from_fn(1600, 240, |x, y| {
-            Rgba([(x / 8) as u8, (y / 6) as u8, ((x * y) / 9000) as u8, 255 - (x % 90) as u8])
+        // Partly transparent, and no two parts alike. Longer than 1440, so that every size is
+        // scaled, and low, since encoding is what takes the time.
+        let picture = RgbaImage::from_fn(1500, 80, |x, y| {
+            Rgba([(x / 8) as u8, (y * 3) as u8, ((x * y) / 500) as u8, 255 - (x % 90) as u8])
         });
         let turned = JpegSpec {
             orientation: Some(6),
             ..Default::default()
         };
         let photos: [(&str, Option<u32>, Vec<u8>); 8] = [
-            ("image/jpeg", Some(6), photo_jpeg(&turned, 2000, 400)),
+            ("image/jpeg", Some(6), photo_jpeg(&turned, 1500, 100)),
             ("image/jpeg", None, photo_jpeg(&JpegSpec::default(), 400, 300)),
-            ("image/png", Some(3), picture_png(b"", 1700, 300)),
+            ("image/png", Some(3), picture_png(b"", 1500, 80)),
             ("image/webp", Some(8), encoded(picture.clone(), ImageFormat::WebP)),
             ("image/gif", None, encoded(picture, ImageFormat::Gif)),
             ("image/heic", None, display_p3_heic().to_vec()),

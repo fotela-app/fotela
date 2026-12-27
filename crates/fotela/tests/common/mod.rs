@@ -167,7 +167,7 @@ impl Cli {
             // the waits the login tests measure.
             .env(
                 "FOTELA_DEBUG_TUNING",
-                "batch_files=4,durable=0,segment_max_records=3,password_memory_kib=64,password_passes=1",
+                "batch_files=4,durable=0,segment_max_records=3,password_memory_kib=64,password_passes=1,keyring_costs_nothing=1",
             )
             .env("FOTELA_DEBUG_ORIGINALS", "at_once")
             .env_remove("FOTELA_FAILPOINT");
@@ -427,12 +427,31 @@ pub struct Server {
     pub child: Child,
     /// `127.0.0.1:<port>`
     pub addr: String,
+    /// The file of the data directory it holds a lock on.
+    pub lock: PathBuf,
+}
+
+/// The file `serve` locks in the data directory of `cli`.
+pub fn lock_of(cli: &Cli) -> PathBuf {
+    cli.data().join("LOCK")
 }
 
 impl Drop for Server {
+    /// Killed, and its data directory free for the next command. A helper it was just starting holds
+    /// a copy of the lock until its program has been read from the disk: on a busy computer longer
+    /// than the quarter of a second a command waits before it says that the directory is in use.
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        let Ok(file) = std::fs::File::options().read(true).append(true).open(&self.lock) else {
+            return;
+        };
+        let began = std::time::Instant::now();
+        while matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+            && began.elapsed() < std::time::Duration::from_secs(5)
+        {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 }
 
@@ -447,6 +466,11 @@ impl Captured {
     /// Whether standard error has said `text` yet; the server may still be running.
     pub fn has_said(&self, text: &str) -> bool {
         self.has_said_times(text, 1)
+    }
+
+    /// What standard error has said until now.
+    pub fn errors(&self) -> String {
+        String::from_utf8_lossy(&self.err.lock().unwrap()).into_owned()
     }
 
     /// Whether standard error has said `text` at least `times` times yet.
@@ -508,6 +532,7 @@ impl Server {
         Self {
             child,
             addr: url.strip_prefix("http://").unwrap().to_owned(),
+            lock: lock_of(cli),
         }
     }
 
@@ -519,6 +544,7 @@ impl Server {
         let mut server = Self {
             child: cli.spawn_with(&command, env),
             addr: String::new(),
+            lock: lock_of(cli),
         };
         let mut out = BufReader::new(server.child.stdout.take().unwrap());
         // The announcement is pretty-printed JSON; read up to its last line.
@@ -550,6 +576,7 @@ impl Server {
         let mut server = Self {
             child: cli.spawn_with(&command, env),
             addr: String::new(),
+            lock: lock_of(cli),
         };
         let mut out = BufReader::new(server.child.stdout.take().unwrap());
         let mut lines = Vec::new();
@@ -585,6 +612,7 @@ impl Server {
         let mut server = Self {
             child: cli.spawn_with(&command, env),
             addr: String::new(),
+            lock: lock_of(cli),
         };
         let out_buffer = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let err_buffer = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));

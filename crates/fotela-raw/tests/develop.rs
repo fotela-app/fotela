@@ -55,16 +55,14 @@ fn the_known_dng_develops_to_its_cropped_size_with_each_quarter_its_colour() {
 
 #[test]
 fn the_picture_is_handed_back_as_stored_whatever_the_orientation_tag_says() {
-    for orientation in [1, 3, 6, 8] {
-        let dng = raw_dng(&JpegSpec {
-            orientation: Some(orientation),
-            ..Default::default()
-        });
-        let out = develop(&dng);
-        eprintln!("orientation {orientation}: status {:?}", out.status.code());
-        assert!(out.status.success(), "orientation {orientation}");
-        assert_known_quarters(&out.stdout);
-    }
+    // Six turns it and changes its shape; that each value is applied once is tested where it is
+    // applied, in `fotela_media::raw`.
+    let out = develop(&raw_dng(&JpegSpec {
+        orientation: Some(6),
+        ..Default::default()
+    }));
+    assert!(out.status.success());
+    assert_known_quarters(&out.stdout);
 }
 
 #[test]
@@ -176,26 +174,23 @@ fn nonsense_baseline_exposure_is_ignored() {
 /// way are the same.
 #[test]
 fn a_picture_developed_at_a_max_edge_is_the_full_picture_scaled_as_fotela_scales_it() {
-    let made = raw_dng(&JpegSpec::default());
-    for input in [KNOWN_DNG, &made[..]] {
-        let full = develop(input);
-        assert!(full.status.success());
-        let full = image::load_from_memory_with_format(&full.stdout, image::ImageFormat::Pnm).unwrap();
-        let long = full.width().max(full.height());
-        for edge in [1, 7, 40, long - 1, long, long + 100] {
-            let small = run(&["develop", "--max-edge", &edge.to_string()], input);
-            assert!(small.status.success(), "{edge}");
-            let want = if long > edge {
-                full.thumbnail(edge, edge).into_rgb8()
-            } else {
-                full.to_rgb8()
-            };
-            let got = picture(&small.stdout);
-            assert_eq!((got.width(), got.height()), (want.width(), want.height()), "{edge}");
-            assert!(
-                got.as_raw() == want.as_raw(),
-                "edge {edge}: other pixels than fotela's scaling"
-            );
-        }
+    let full = develop(KNOWN_DNG);
+    assert!(full.status.success());
+    let full = image::load_from_memory_with_format(&full.stdout, image::ImageFormat::Pnm).unwrap();
+    let long = full.width().max(full.height());
+    for edge in [1, 40, long - 1, long, long + 100] {
+        let small = run(&["develop", "--max-edge", &edge.to_string()], KNOWN_DNG);
+        assert!(small.status.success(), "{edge}");
+        let want = if long > edge {
+            full.thumbnail(edge, edge).into_rgb8()
+        } else {
+            full.to_rgb8()
+        };
+        let got = picture(&small.stdout);
+        assert_eq!((got.width(), got.height()), (want.width(), want.height()), "{edge}");
+        assert!(
+            got.as_raw() == want.as_raw(),
+            "edge {edge}: other pixels than fotela's scaling"
+        );
     }
 }

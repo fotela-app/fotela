@@ -91,6 +91,22 @@ chacha20.opt-level = 3
 poly1305.opt-level = 3
 chacha20poly1305.opt-level = 3
 fotela-seal.opt-level = 3
+# These take most of the tests' processor time: SQLite, hashing, pictures, and the RAW developer,
+# which every `serve` tries on a known picture when it starts.
+rawler.opt-level = 3
+fotela-raw.opt-level = 3
+libsqlite3-sys.opt-level = 3
+rusqlite.opt-level = 3
+blake3.opt-level = 3
+sha2.opt-level = 3
+image.opt-level = 3
+png.opt-level = 3
+fdeflate.opt-level = 3
+miniz_oxide.opt-level = 3
+crc32fast.opt-level = 3
+adler2.opt-level = 3
+zune-jpeg.opt-level = 3
+zune-core.opt-level = 3
 
 [profile.release]
 debug = "line-tables-only"
