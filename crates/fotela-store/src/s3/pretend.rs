@@ -386,6 +386,10 @@ fn before(asked: &Asked, state: &mut State) -> Option<Answer> {
     };
     let mark = if asked.query.is_empty() { "" } else { "?" };
     state.asked.push(format!("{} {key}{mark}{}", asked.method, asked.query));
+    // A body in chunks is not read here, and what is left of one would be taken for the next request.
+    if asked.header("transfer-encoding").is_some() {
+        return Some(refusal(411, "MissingContentLength"));
+    }
     if !asked.is_signed() {
         return Some(refusal(403, "SignatureDoesNotMatch"));
     }

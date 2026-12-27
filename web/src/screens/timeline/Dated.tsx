@@ -376,6 +376,13 @@ export function Dated({ slug }: { slug: string }) {
   // itself is not a direction the person took: after each, this is the new position.
   const lastY = useRef(0);
   const up = useRef(false);
+  /** Takes note of where the page is, and which way it went. Also before months are applied: the browser tells of a move
+   * a moment later, and may by then have brought the page up to a shorter timeline's end (`scrollBefore`). */
+  const noteScroll = useCallback(() => {
+    const y = window.scrollY;
+    if (y !== lastY.current) up.current = y < lastY.current;
+    lastY.current = y;
+  }, []);
 
   const [wanted, setWanted] = useState<readonly string[]>([]);
   const want = useCallback(() => {
@@ -442,6 +449,8 @@ export function Dated({ slug }: { slug: string }) {
   const waiting = useRef(new Map<string, Item[]>());
   const idle = useRef<Idle | null>(null);
   const held = useRef(false);
+  // The rows as they were last drawn, for keeping what is on screen where it is.
+  const before = useRef<{ rows: Row[]; slots: Slot[]; rowHeight: number }>({ rows: [], slots: [], rowHeight: 0 });
 
   // A month that arrives (or changes) is applied at once, unless it is wholly above the window while it scrolls.
   // This runs after every render (the results are new each time): the scroll position, which makes the browser lay
@@ -476,12 +485,14 @@ export function Dated({ slug }: { slug: string }) {
     });
     // In this frame, before it is painted: a month that arrived takes its real height in the same frame as the
     // scroll that keeps what is on screen still.
+    if (next === null) return;
+    // Rows that changed in this very drawing are still to be kept in place, from the position noted before them.
+    if (before.current.rows === rows) noteScroll();
     // oxlint-disable-next-line react/set-state-in-effect
-    if (next !== null) setApplied(next);
-  }, [wanted, results, applied, slots, margin, top]);
+    setApplied(next);
+  }, [wanted, results, applied, rows, slots, margin, top, noteScroll]);
 
   // Every change of the rows keeps the row at the top of the window where it was, before it is painted.
-  const before = useRef<{ rows: Row[]; slots: Slot[]; rowHeight: number }>({ rows: [], slots: [], rowHeight: 0 });
   const kept = useRef<Kept | null>(null);
   useLayoutEffect(() => {
     const was = before.current;
@@ -534,6 +545,7 @@ export function Dated({ slug }: { slug: string }) {
       const ready = new Map(waiting.current);
       waiting.current.clear();
       held.current = true;
+      noteScroll();
       setApplied((was) => {
         const next = new Map(was);
         for (const [month, items] of ready) next.set(month, items);
@@ -577,9 +589,7 @@ export function Dated({ slug }: { slug: string }) {
     writer = addressWriter(placeNow, () => tracker.isIdle(), write);
     idle.current = tracker;
     const onScroll = () => {
-      const y = window.scrollY;
-      if (y !== lastY.current) up.current = y < lastY.current;
-      lastY.current = y;
+      noteScroll();
       tracker.scrolled();
       if (frame === null) {
         frame = requestAnimationFrame(() => {
@@ -624,7 +634,7 @@ export function Dated({ slug }: { slug: string }) {
       writer.stop();
       idle.current = null;
     };
-  }, [navigate, router, slug, want]);
+  }, [navigate, router, slug, want, noteScroll]);
 
   // The browser's own anchoring would correct a second time.
   useEffect(() => {
