@@ -325,6 +325,30 @@ fn nothing_is_deleted_in_a_storage_that_answers_everything_but_whose_the_folder_
 }
 
 #[test]
+fn an_outage_that_is_over_leaves_nothing_to_say_before_the_mover_looks_again() {
+    let sb = Sandbox::stored();
+    sb.write("0.jpg", &photo(0));
+    // Three tries within half a second, and then nothing for six.
+    let inst = open_with(&sb, 100, |tuning| tuning.originals_pause_ms = 6000);
+    inst.import("family", &sb.src()).unwrap();
+    storage(&sb).trouble(Trouble {
+        away: true,
+        ..Default::default()
+    });
+    let stores = inst.stores_beside().unwrap();
+    let writer = Writer::start(inst);
+    let mover = start(&writer).unwrap();
+    wait_until(&mover, "the storage to be away", |_| mover.is_away());
+    std::thread::sleep(Duration::from_millis(500));
+    storage(&sb).trouble(Trouble::default());
+    // Somebody opens a photo.
+    stores.greet_storage();
+    let status = mover.status().unwrap();
+    assert_eq!((status.waits.originals, status.problem), (1, None));
+    wait_for("the photo to leave", || here(&sb) == 0);
+}
+
+#[test]
 fn an_original_damaged_both_here_and_in_the_storage_is_counted() {
     let (sb, inst) = with_photos(1);
     let file = sb.original_files().remove(0);

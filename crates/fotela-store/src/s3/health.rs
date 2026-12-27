@@ -89,6 +89,8 @@ struct Kept {
     /// When the failures one after the other began.
     began: Option<SystemTime>,
     newest: Option<Failure>,
+    /// When it last answered again after so many failures that it was away.
+    back: Option<Instant>,
 }
 
 impl Kept {
@@ -105,7 +107,12 @@ impl Kept {
                 self.began.get_or_insert(failure.at);
                 self.newest = Some(failure);
             }
-            None => (self.in_a_row, self.began) = (0, None),
+            None => {
+                if self.in_a_row >= IN_A_ROW {
+                    self.back = Some(now);
+                }
+                (self.in_a_row, self.began) = (0, None);
+            }
         }
     }
 
@@ -161,6 +168,11 @@ impl Health {
         read.ill(now).or_else(|| often(store)).or_else(|| often(delete))
     }
 
+    /// When it last came back after it was away. What failed before that says nothing of it now.
+    pub fn back_at(&self) -> Option<Instant> {
+        self.0.lock().unwrap()[Use::Read as usize].back
+    }
+
     /// Reading failed just now, and not often enough to say that the storage is away.
     pub fn is_doubtful(&self) -> bool {
         (1..IN_A_ROW).contains(&self.0.lock().unwrap()[Use::Read as usize].in_a_row)
@@ -207,6 +219,7 @@ mod tests {
         for n in 0..2 {
             note(Some(&no_answer()), n);
             assert_eq!(health.at(start), None, "one or two are nothing to speak of");
+            assert_eq!(health.back_at(), None);
             assert!(health.is_doubtful());
         }
         note(Some(&no_answer()), 2);
@@ -218,6 +231,11 @@ mod tests {
         // That there is no such file is an answer.
         note(Some(&Fault::Missing), 3);
         assert_eq!(health.at(start + Duration::from_secs(3)), None);
+        let back = Some(start + Duration::from_secs(3));
+        assert_eq!(health.back_at(), back);
+        note(Some(&no_answer()), 4);
+        note(None, 5);
+        assert_eq!(health.back_at(), back, "it was not away");
     }
 
     #[test]

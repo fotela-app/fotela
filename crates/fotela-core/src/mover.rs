@@ -159,6 +159,7 @@ struct Why {
     text: String,
     /// On this computer, and not in the storage.
     here: bool,
+    at: Option<Instant>,
 }
 
 /// The one thing to say of the storage: first what stops the most.
@@ -171,19 +172,27 @@ fn problem_of(stores: &Stores, told: &Told) -> Option<Problem> {
             false => (trouble, why.text.clone(), None),
         }
     };
+    // What failed in an outage that is over tells nothing, and the thread may not have looked since.
+    let back = stores.storage_back_at();
+    let still = |why: &&Why| why.here || back.is_none() || why.at > back;
     let of_ill = |trouble| move |ill: &Ill| (trouble, ill.why.clone(), Some(ill.since));
     let refused = || stores.storage_stores_nothing_by().filter(|cause| *cause != Cause::NoAnswer);
     let (trouble, why, since) = (away.map(|ill| of_ill(Trouble::Away(ill.cause))(ill)))
-        .or_else(|| told.sending.as_ref().map(|why| stuck(Trouble::TakesNothing(refused()))(why)))
+        .or_else(|| {
+            told.sending
+                .as_ref()
+                .filter(still)
+                .map(|why| stuck(Trouble::TakesNothing(refused()))(why))
+        })
         .or_else(|| {
             // Whose a new folder is cannot be written down where nothing is stored.
             let trouble = match stores.storage_stores_nothing_by() {
                 Some(_) => Trouble::TakesNothing(refused()),
                 None => Trouble::OwnerUnknown,
             };
-            told.asking.as_ref().map(stuck(trouble))
+            told.asking.as_ref().filter(still).map(stuck(trouble))
         })
-        .or_else(|| told.deleting.as_ref().map(stuck(Trouble::DeletesNothing)))
+        .or_else(|| told.deleting.as_ref().filter(still).map(stuck(Trouble::DeletesNothing)))
         .or_else(|| ill.as_ref().map(of_ill(Trouble::Often)))?;
     Some(Problem { trouble, why, since })
 }
@@ -240,7 +249,7 @@ impl MoverHandle {
             stop: stop.clone(),
             told: told.clone(),
             said: None,
-            was_away: false,
+            back: None,
             damaged: HashMap::new(),
             asking: Pace::new(pause),
             sending: Pace::new(pause),
@@ -372,8 +381,8 @@ struct Mover {
     told: Arc<Mutex<Told>>,
     /// What was last said of the storage.
     said: Option<Trouble>,
-    /// It was away at the last look.
-    was_away: bool,
+    /// When it had last come back after it was away, at the last look.
+    back: Option<Instant>,
     /// Damaged here and in the storage, and when that was found.
     damaged: HashMap<(LibraryId, Locator), Instant>,
     /// Whose the folder is.
@@ -439,8 +448,8 @@ impl Mover {
         if self.stores.storage_greeted_in(self.pause).is_zero() {
             self.stores.greet_storage();
         }
-        let away = self.stores.storage_ill().is_some_and(|ill| !ill.at_times);
-        if std::mem::replace(&mut self.was_away, away) && !away {
+        let back = self.stores.storage_back_at();
+        if std::mem::replace(&mut self.back, back) != back {
             self.sending.worked();
             self.deleting.worked();
             self.asking.worked();
@@ -614,6 +623,7 @@ impl Mover {
             Ok(()) => Ok(Some(Why {
                 text: "it has a damaged file in the place of an original".into(),
                 here: false,
+                at: Some(Instant::now()),
             })),
             Err(e) => told(e).map(Some),
         }
@@ -670,6 +680,7 @@ fn told(e: StoreError) -> std::result::Result<Why, Ended> {
         e => Ok(Why {
             here: !matches!(e, StoreError::Unreachable(_)),
             text: e.to_string(),
+            at: Some(Instant::now()),
         }),
     }
 }

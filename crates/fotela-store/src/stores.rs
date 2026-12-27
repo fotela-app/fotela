@@ -15,7 +15,7 @@ use fotela_protocol::{AssetId, ContentHash, LibraryDoc, LibraryId, Locator, Side
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 /// A store of the data directory's own files, plain or encrypted. The whole directory is one or
@@ -384,6 +384,11 @@ impl Stores {
     /// What is wrong with the storage, as far as its answers tell.
     pub fn storage_ill(&self) -> Option<Ill> {
         self.stored()?.storage()?.client.health().now()
+    }
+
+    /// When the storage last came back after it was away.
+    pub fn storage_back_at(&self) -> Option<Instant> {
+        self.stored()?.storage()?.client.health().back_at()
     }
 
     /// Why the storage did not store the newest file. None: it did.
