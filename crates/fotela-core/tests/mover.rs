@@ -4,15 +4,19 @@ use crate::common;
 use common::*;
 use fotela_core::bring::{STOPPED, bring};
 use fotela_core::mover::{MoverHandle, MoverStatus};
+use fotela_core::search::VectorSpace;
 use fotela_core::watch::config::Named;
 use fotela_core::watch::run::WatchHandle;
-use fotela_core::{Instance, OriginalsChoice, Resolved, Tuning, VerifyOptions, Writer, trash};
-use fotela_protocol::{LibraryId, Op};
+use fotela_core::{Instance, OriginalsChoice, Resolved, Tuning, VerifyOptions, Viewer, Writer, trash};
+use fotela_media::testkit::{JpegSpec, photo_jpeg};
+use fotela_protocol::{ContentHash, LibraryId, Op};
 use fotela_sources::example::Shoebox;
 use fotela_store::s3::pretend::{Pretend, Trouble};
 use fotela_store::s3::{Client, Patience};
 use fotela_store::{BlobStore, NameHint};
 use serde_json::json;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const PAUSE_MS: u64 = 600;
@@ -28,6 +32,10 @@ fn open_with(sb: &Sandbox, salt: u128, tune: impl FnOnce(&mut Tuning)) -> Instan
     env.tuning.originals_pause_ms = PAUSE_MS;
     tune(&mut env.tuning);
     Instance::open(&sb.data(), env).unwrap()
+}
+
+fn start(writer: &Writer) -> Option<MoverHandle> {
+    MoverHandle::start(writer, Box::new(|_, _| true)).unwrap()
 }
 
 /// `n` photos, imported and not moved.
@@ -99,7 +107,7 @@ fn what_an_earlier_run_left_and_what_comes_in_go_to_the_storage_and_every_photo_
     let (sb, inst) = with_photos(3);
     drop(inst);
     let writer = Writer::start(open(&sb, 200));
-    let mover = MoverHandle::start(&writer).unwrap().unwrap();
+    let mover = start(&writer).unwrap();
     wait_for("the first three", || storage(&sb).names().len() == 3 && here(&sb) == 0);
 
     sb.write("later.jpg", &photo(9));
@@ -113,12 +121,12 @@ fn what_an_earlier_run_left_and_what_comes_in_go_to_the_storage_and_every_photo_
 #[test]
 fn a_library_on_the_disk_has_no_mover_plain_or_encrypted() {
     let plain = Sandbox::with(false);
-    assert!(MoverHandle::start(&Writer::start(plain.open())).unwrap().is_none());
+    assert!(start(&Writer::start(plain.open())).is_none());
     let encrypted = tempfile::tempdir().unwrap();
     let data = encrypted.path().join("data");
     init_encrypted(&data);
     let inst = Instance::open(&data, env(1)).unwrap();
-    assert!(MoverHandle::start(&Writer::start(inst)).unwrap().is_none());
+    assert!(start(&Writer::start(inst)).is_none());
 }
 
 #[test]
@@ -130,7 +138,7 @@ fn while_the_storage_is_silent_changes_are_made_and_the_mover_is_dropped_at_once
         ..Default::default()
     });
     let writer = Writer::start(inst);
-    let mover = MoverHandle::start(&writer).unwrap().unwrap();
+    let mover = start(&writer).unwrap();
     wait_for("a request", || storage(&sb).connections() > 0);
     let began = Instant::now();
     let op = Op::AssetTrash { assets };
@@ -148,7 +156,7 @@ fn a_storage_that_takes_nothing_is_left_alone_for_longer_each_time_and_used_when
         ..Default::default()
     });
     let writer = Writer::start(inst);
-    let mover = MoverHandle::start(&writer).unwrap().unwrap();
+    let mover = start(&writer).unwrap();
     let status = wait_until(&mover, "a problem", |s| s.problem.is_some());
     assert!(
         status
@@ -183,7 +191,7 @@ fn one_original_that_cannot_go_does_not_hold_up_the_others() {
         ..Default::default()
     });
     let writer = Writer::start(inst);
-    let _mover = MoverHandle::start(&writer).unwrap().unwrap();
+    let _mover = start(&writer).unwrap();
     wait_for("the small ones", || storage(&sb).names().len() == 3 && here(&sb) == 1);
 }
 
@@ -191,7 +199,7 @@ fn one_original_that_cannot_go_does_not_hold_up_the_others() {
 fn what_was_purged_is_deleted_in_the_storage_once_that_answers() {
     let (sb, inst) = with_photos(2);
     let writer = Writer::start(inst);
-    let mover = MoverHandle::start(&writer).unwrap().unwrap();
+    let mover = start(&writer).unwrap();
     wait_for("both", || storage(&sb).names().len() == 2 && here(&sb) == 0);
     storage(&sb).trouble(Trouble {
         away: true,
@@ -227,7 +235,7 @@ fn an_original_no_sidecar_names_is_not_sent() {
     };
     stores.commit(&lib, staged, &hint).unwrap();
     let writer = Writer::start(inst);
-    let mover = MoverHandle::start(&writer).unwrap().unwrap();
+    let mover = start(&writer).unwrap();
     wait_for("the photo", || storage(&sb).names().len() == 1);
     let status = wait_until(&mover, "a look", |s| s.waits.originals == 1);
     assert_eq!(status.problem, None);
@@ -244,7 +252,7 @@ fn a_file_cut_short_in_the_storage_gives_way_to_the_whole_one() {
     let name = format!("photos/{}/{}/{id}", family(&inst), &id[..2]);
     storage(&sb).set_file(&name, Some(&whole[..whole.len() / 2]));
     let writer = Writer::start(inst);
-    let _mover = MoverHandle::start(&writer).unwrap().unwrap();
+    let _mover = start(&writer).unwrap();
     wait_for("the move", || here(&sb) == 0);
     assert!(storage(&sb).file(&name).unwrap() == whole);
     assert_eq!(verified(writer), []);
@@ -257,7 +265,7 @@ fn parts_that_an_earlier_run_left_are_removed_and_those_of_others_stay() {
     client.start_parts(&format!("{}/00/x", family(&inst))).unwrap();
     client.start_parts("somebody/00/x").unwrap();
     let writer = Writer::start(inst);
-    let _mover = MoverHandle::start(&writer).unwrap().unwrap();
+    let _mover = start(&writer).unwrap();
     wait_for("the parts to go", || storage(&sb).unfinished() == 1);
     let left = client.unfinished().unwrap();
     assert_eq!(left[0].0, "somebody/00/x");
@@ -267,7 +275,7 @@ fn parts_that_an_earlier_run_left_are_removed_and_those_of_others_stay() {
 fn a_library_made_while_the_mover_runs_is_moved_too() {
     let (sb, inst) = with_photos(1);
     let writer = Writer::start(inst);
-    let mover = MoverHandle::start(&writer).unwrap().unwrap();
+    let mover = start(&writer).unwrap();
     wait_for("the first", || storage(&sb).names().len() == 1);
     let src = sb.src();
     writer
@@ -314,7 +322,7 @@ fn files_of_a_watched_folder_stay_there_until_there_is_room_for_them() {
     )
     .unwrap();
     let writer = Writer::start(inst);
-    let _mover = MoverHandle::start(&writer).unwrap().unwrap();
+    let _mover = start(&writer).unwrap();
     let watch = WatchHandle::start(writer.clone()).unwrap();
     wait_for("the folder's problem", || {
         watch.status()[0]
@@ -339,7 +347,7 @@ fn export(sb: &Sandbox) -> Shoebox {
 fn what_is_moved_in_waits_for_the_storage_and_can_be_stopped_meanwhile() {
     let (sb, inst) = behind(5);
     let writer = Writer::start(inst);
-    let _mover = MoverHandle::start(&writer).unwrap().unwrap();
+    let _mover = start(&writer).unwrap();
     let begun = Instant::now();
     let report = bring(&writer, &mut export(&sb), "family", true, &mut |_| {
         begun.elapsed() < Duration::from_secs(3)
@@ -372,4 +380,99 @@ fn a_file_larger_than_what_may_wait_is_let_in_while_nothing_waits_and_one_at_a_t
     assert!(stores.promise(&lib, 30_000).unwrap().is_none());
     assert!(stores.promise(&lib, 20_000).unwrap().is_some());
     drop((small, sb));
+}
+
+/// A mover that is told by the flag whether anything is still to be made from the originals.
+fn start_with(writer: &Writer, used_up: &Arc<AtomicBool>) -> MoverHandle {
+    let used_up = used_up.clone();
+    let is_used_up = Box::new(move |_: &LibraryId, _: &ContentHash| used_up.load(Ordering::SeqCst));
+    MoverHandle::start(writer, is_used_up).unwrap().unwrap()
+}
+
+#[test]
+fn an_original_is_sent_at_once_and_stays_here_until_nothing_more_is_made_from_it() {
+    let (sb, inst) = with_photos(2);
+    let stores = inst.stores_beside().unwrap();
+    let writer = Writer::start(inst);
+    let used_up = Arc::new(AtomicBool::new(false));
+    let mover = start_with(&writer, &used_up);
+    wait_for("both to be sent", || storage(&sb).names().len() == 2);
+    let status = wait_until(&mover, "no only copy", |s| s.waits.originals == 0);
+    assert!(status.waits.sent_bytes > 0 && status.waits.oldest.is_none());
+    assert_eq!(here(&sb), 2);
+    used_up.store(true, Ordering::SeqCst);
+    stores.stir_mover();
+    wait_for("both to leave", || here(&sb) == 0);
+    assert_eq!(verified(writer), []);
+}
+
+#[test]
+fn an_original_that_an_earlier_run_sent_is_not_sent_again() {
+    let (sb, inst) = with_photos(2);
+    let writer = Writer::start(inst);
+    let mover = start_with(&writer, &Arc::default());
+    wait_until(&mover, "both to be sent", |s| s.waits.originals == 0);
+    drop(mover);
+    writer.shutdown();
+    drop(writer);
+    storage(&sb).asked();
+    let writer = Writer::start(open(&sb, 200));
+    let _mover = start(&writer).unwrap();
+    wait_for("both to leave", || here(&sb) == 0);
+    let asked = storage(&sb).asked();
+    assert!(!asked.iter().any(|request| request.starts_with("PUT")), "{asked:?}");
+    assert_eq!(storage(&sb).names().len(), 2);
+}
+
+#[test]
+fn an_original_purged_after_it_was_sent_leaves_both_places() {
+    let (sb, inst) = with_photos(1);
+    let writer = Writer::start(inst);
+    let mover = start_with(&writer, &Arc::default());
+    wait_until(&mover, "it to be sent", |s| s.waits.originals == 0);
+    let assets = sb.asset_ids();
+    writer
+        .run(move |inst| {
+            inst.submit("family", Op::AssetTrash { assets }, None, "user:test")?;
+            trash::empty(inst, "family", 0, "user:test")
+        })
+        .unwrap();
+    assert_eq!(here(&sb), 0);
+    wait_for("the storage to be empty", || storage(&sb).names().is_empty());
+}
+
+#[test]
+fn what_was_sent_does_not_stay_when_the_room_is_needed() {
+    let (sb, inst) = behind(5);
+    storage(&sb).trouble(Trouble::default());
+    let writer = Writer::start(inst);
+    let _mover = start_with(&writer, &Arc::default());
+    let src = sb.src();
+    writer.run(move |inst| inst.import("family", &src)).unwrap();
+    wait_for("all to be sent and only what fits in half of the room to stay", || {
+        storage(&sb).names().len() == 5 && here(&sb) == 1
+    });
+}
+
+#[test]
+fn a_photo_is_used_up_once_its_thumbnails_faces_and_vectors_are_made() {
+    let sb = Sandbox::with(false);
+    let spec = JpegSpec {
+        date_time_original: Some("2022:05:06 07:08:09"),
+        ..Default::default()
+    };
+    let bytes = photo_jpeg(&spec, 480, 360);
+    sb.write("a.jpg", &bytes);
+    let inst = sb.open();
+    inst.import("family", &sb.src()).unwrap();
+    let lib = family(&inst);
+    drop(inst);
+    let viewer = Viewer::open(&sb.data(), env(300)).unwrap();
+    let hash = ContentHash::from_bytes(blake3::hash(&bytes).as_bytes());
+    let is = |faces, spaces: &[VectorSpace], make| viewer.is_used_up(&lib, &hash, faces, spaces, make).unwrap();
+    assert!(!is(None, &[], false), "a photo worker has yet to make its thumbnails");
+    assert!(is(None, &[], true));
+    assert!(is(None, &[], false), "they were made and kept");
+    assert!(!is(Some("v1"), &[], true));
+    assert!(!is(None, &[VectorSpace::new("a-model", 4).unwrap()], true));
 }

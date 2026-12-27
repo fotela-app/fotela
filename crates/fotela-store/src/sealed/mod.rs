@@ -44,15 +44,19 @@ pub struct Waits {
     pub oldest: Option<SystemTime>,
     /// Files in the storage that are still to be deleted.
     pub leaving: u64,
+    /// Bytes of originals that are in the storage and lie here too, for what is made from them.
+    pub sent_bytes: u64,
 }
 
-/// An original that was not moved to the storage yet.
+/// An original in the data directory that goes to the storage.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Waiting {
     pub original: Locator,
     /// Of the file as it lies there.
     pub bytes: u64,
     pub since: Option<Timestamp>,
+    /// Known to be in the storage as well.
+    pub sent: bool,
 }
 
 use originals::{Opened, Originals};
@@ -218,15 +222,16 @@ impl SealedStore {
         self.library(lib)?.originals.send_anew(blob_id(loc)?, self.flush)
     }
 
-    /// The originals that were not moved yet.
+    /// The originals that lie in the data directory.
     pub fn waiting(&self, lib: &LibraryId) -> Result<Vec<Waiting>> {
         let waiting = self.library(lib)?.originals.waiting()?.into_iter();
         let seconds = |t: SystemTime| t.duration_since(SystemTime::UNIX_EPOCH).ok().map(|d| d.as_secs() as i64);
         Ok(waiting
-            .map(|(id, bytes, since)| Waiting {
-                original: Locator::from_raw(format!("{LOCATOR_PREFIX}{id}")),
-                bytes,
-                since: since.and_then(seconds).map(Timestamp::from_unix_seconds),
+            .map(|local| Waiting {
+                original: Locator::from_raw(format!("{LOCATOR_PREFIX}{}", local.id)),
+                bytes: local.bytes,
+                since: local.since.and_then(seconds).map(Timestamp::from_unix_seconds),
+                sent: local.sent,
             })
             .collect())
     }
@@ -236,10 +241,14 @@ impl SealedStore {
         let libraries: Vec<Library> = self.libs.read().unwrap().values().cloned().collect();
         let mut sum = Waits::default();
         for library in libraries {
-            for (_, bytes, since) in library.originals.waiting()? {
+            for local in library.originals.waiting()? {
+                if local.sent {
+                    sum.sent_bytes += local.bytes;
+                    continue;
+                }
                 sum.originals += 1;
-                sum.bytes += bytes;
-                sum.oldest = [sum.oldest, since].into_iter().flatten().min();
+                sum.bytes += local.bytes;
+                sum.oldest = [sum.oldest, local.since].into_iter().flatten().min();
             }
             sum.leaving += library.originals.notes()?.len() as u64;
         }
@@ -253,9 +262,31 @@ impl SealedStore {
         };
         storage.promise(
             bytes,
-            || Ok(self.waits()?.bytes),
+            || self.waits().map(|w| w.bytes + w.sent_bytes),
             || Ok(space_at(&self.root)?.map(|(free, _)| free)),
         )
+    }
+
+    /// Sends an original to the storage; the one here stays until [`drop_sent`](Self::drop_sent).
+    pub fn send_original(&self, lib: &LibraryId, loc: &Locator) -> Result<Moved> {
+        self.fence.check()?;
+        let library = self.library(lib)?;
+        library.originals.send(&library.scope, blob_id(loc)?, self.flush, &self.fence)
+    }
+
+    /// Removes an original here that is known to be in the storage. Says whether it did.
+    pub fn drop_sent(&self, lib: &LibraryId, loc: &Locator) -> Result<bool> {
+        self.fence.check()?;
+        self.library(lib)?.originals.drop_sent(blob_id(loc)?)
+    }
+
+    /// See [`Storage::is_tight`].
+    pub fn is_tight(&self) -> Result<bool> {
+        let Some(storage) = &self.storage else { return Ok(false) };
+        let waits = self.waits()?;
+        storage.is_tight(waits.bytes + waits.sent_bytes, || {
+            Ok(space_at(&self.root)?.map(|(free, _)| free))
+        })
     }
 
     /// Removes the parts in the storage that an earlier run left unfinished.

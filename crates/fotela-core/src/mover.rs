@@ -1,5 +1,5 @@
 //! The mover: a thread of its own that sends the originals of an encrypted data directory to its
-//! storage and removes the local copies, and deletes there what was purged or put back (OpenSpec
+//! storage and later removes the local copies, and deletes there what was purged or put back (OpenSpec
 //! `s3-originals`). Nobody waits for it, and it alone changes the storage.
 //!
 //! It keeps no list. What still lies in the data directory is what still has to go, and a note is
@@ -8,13 +8,13 @@
 use crate::watch::remove::{ReadBack, read_back};
 use crate::{Error, Instance, Result, Writer};
 use fotela_index as index;
-use fotela_protocol::{ContentHash, LibraryDoc, LibraryId, Locator};
+use fotela_protocol::{ContentHash, LibraryDoc, LibraryId, Locator, Timestamp};
 use fotela_store::{Moved, StoreError, Stores, Waiting, Waits};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Originals sent before the notes and the waiting area are looked at again.
 const PART: usize = 64;
@@ -24,6 +24,8 @@ const ASKED: usize = 1000;
 const TRIES: u32 = 3;
 /// A look without anybody having asked for one.
 const LOOK_EVERY: Duration = Duration::from_secs(60);
+/// An original that was sent stays no longer than this for what is still to be made from it.
+const STAYS: i64 = 24 * 3600;
 
 /// What waits for the storage.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -32,6 +34,10 @@ pub struct MoverStatus {
     /// Why nothing is sent or deleted at the moment, in words.
     pub problem: Option<String>,
 }
+
+/// Whether nothing more is to be made from an original, so that it need not stay in the data
+/// directory once it is in the storage.
+pub type IsUsedUp = Box<dyn Fn(&LibraryId, &ContentHash) -> bool + Send>;
 
 /// The running mover. Dropping it has the thread end, without waiting for it: it may stand in the
 /// middle of a long video, and may be stopped anywhere.
@@ -44,7 +50,7 @@ pub struct MoverHandle {
 
 impl MoverHandle {
     /// None where the originals stay in the data directory.
-    pub fn start(writer: &Writer) -> Result<Option<Self>> {
+    pub fn start(writer: &Writer, is_used_up: IsUsedUp) -> Result<Option<Self>> {
         let made = writer.run(|inst| {
             let pause = Duration::from_millis(inst.tuning().originals_pause_ms);
             if inst.stores().moves_at_once() {
@@ -60,6 +66,7 @@ impl MoverHandle {
         let mover = Mover {
             writer: writer.clone(),
             stores: stores.clone(),
+            is_used_up,
             stop: stop.clone(),
             problem: problem.clone(),
             sending: Pace::new(pause),
@@ -150,6 +157,7 @@ struct Ended;
 struct Mover {
     writer: Writer,
     stores: Arc<Stores>,
+    is_used_up: IsUsedUp,
     stop: Arc<AtomicBool>,
     problem: Arc<Mutex<Option<String>>>,
     sending: Pace,
@@ -188,6 +196,7 @@ impl Mover {
             let libraries: Vec<LibraryId> = libraries.into_iter().map(|l| l.library_id).collect();
             self.delete(&libraries)?;
             let more = self.send(&libraries)?;
+            self.drop_sent(&libraries)?;
             self.publish();
             if !more {
                 return Ok(());
@@ -240,6 +249,7 @@ impl Mover {
                 return Ok(false);
             }
         };
+        waiting.retain(|(_, w)| !w.sent);
         self.failed
             .retain(|one, _| waiting.iter().any(|(lib, w)| (lib, &w.original) == (&one.0, &one.1)));
         let failed = &self.failed;
@@ -256,7 +266,7 @@ impl Mover {
         let more = ready.len() > PART;
         for (lib, original, hash) in ready.into_iter().take(PART) {
             self.go_on()?;
-            let moved = self.stores.move_original(&lib, &original);
+            let moved = self.stores.send_original(&lib, &original);
             let why = match moved {
                 Ok(Moved::Done) => {
                     self.failed.remove(&(lib, original));
@@ -280,6 +290,34 @@ impl Mover {
         }
         // After a failure the short pause comes first.
         Ok(more && self.sending.until.is_none())
+    }
+
+    /// Removes what is in the storage as well, once nothing more is to be made from it, it has
+    /// stayed for a day, or the room is needed.
+    fn drop_sent(&self, libraries: &[LibraryId]) -> std::result::Result<(), Ended> {
+        let sent = |mut all: Vec<(LibraryId, Waiting)>| {
+            all.retain(|(_, w)| w.sent);
+            all.sort_by_key(|(_, w)| w.since);
+            all
+        };
+        let mut rest = self.waiting(libraries).map(sent).or_else(|e| told(e).map(|_| Vec::new()))?;
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        while !rest.is_empty() {
+            let later = rest.split_off(rest.len().min(ASKED));
+            let asked = std::mem::replace(&mut rest, later);
+            let since: HashMap<Locator, Option<Timestamp>> = asked.iter().map(|(_, w)| (w.original.clone(), w.since)).collect();
+            for (lib, original, hash) in self.writer.run(|inst| named(inst, asked)).map_err(|_| Ended)? {
+                self.go_on()?;
+                let day = since[&original].is_none_or(|t| now - t.unix_seconds() > STAYS);
+                let goes = day || self.stores.is_tight().or_else(|e| told(e).map(|_| false))? || (self.is_used_up)(&lib, &hash);
+                if goes && let Err(e) = self.stores.drop_sent(&lib, &original) {
+                    told(e)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The storage has a file in the place of `original` that is not it. It goes if the copy here is
@@ -312,6 +350,9 @@ impl Mover {
             .find(|(pace, _)| pace.given_up_for_now())
             .map(|(pace, what)| format!("{what}: {}", pace.why));
         let before = std::mem::replace(&mut *self.problem.lock().unwrap_or_else(|e| e.into_inner()), problem.clone());
+        if before.is_some() == problem.is_some() {
+            return;
+        }
         let _ = self.writer.run(move |inst| {
             match (before, problem) {
                 (None, Some(problem)) => (inst.env.warn)(&format!("{problem}; it is tried again")),

@@ -90,3 +90,24 @@ fn a_full_waiting_area_asks_a_phone_to_come_back_and_everything_else_goes_on() {
     item_named(&server, "large2.jpg");
     wait_for("nothing to wait", || shown()["waiting"] == 0 && !stuck());
 }
+
+#[test]
+fn thumbnails_are_made_before_an_original_leaves_so_that_it_is_not_fetched_back_for_them() {
+    let cli = Cli::with_storage();
+    let storage = cli.storage.as_ref().unwrap();
+    let server = start(&cli);
+    assert_eq!(send(&server, 0).status, 201);
+    let here = || cli.original_paths().iter().filter(|path| path.exists()).count();
+    wait_for("the photo to leave", || storage.names().len() == 1 && here() == 0);
+    storage.trouble(Trouble {
+        away: true,
+        ..Default::default()
+    });
+    let item = item_named(&server, "large0.jpg");
+    let id = item["id"].as_str().unwrap();
+    for size in ["256", "1440"] {
+        let thumbnail = server.get(&format!("/t/{id}/{size}"));
+        assert_eq!(thumbnail.status, 200, "{size}");
+        assert!(jpeg_size(&thumbnail.body).0 > 0);
+    }
+}

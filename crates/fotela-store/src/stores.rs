@@ -380,6 +380,21 @@ impl Stores {
         self.own().open_library(doc);
     }
 
+    /// See [`SealedStore::send_original`].
+    pub fn send_original(&self, lib: &LibraryId, loc: &Locator) -> Result<Moved> {
+        self.storing(lib)?.send_original(lib, loc)
+    }
+
+    /// See [`SealedStore::drop_sent`].
+    pub fn drop_sent(&self, lib: &LibraryId, loc: &Locator) -> Result<bool> {
+        self.storing(lib)?.drop_sent(lib, loc)
+    }
+
+    /// See [`Storage::is_tight`].
+    pub fn is_tight(&self) -> Result<bool> {
+        self.stored().map_or(Ok(false), SealedStore::is_tight)
+    }
+
     /// See [`SealedStore::give_up_parts`].
     pub fn give_up_parts(&self, libraries: &[LibraryId]) -> Result<()> {
         libraries.iter().try_for_each(|lib| self.storing(lib)?.give_up_parts(lib))

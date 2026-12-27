@@ -31,6 +31,9 @@ pub struct Storage {
     changing: Mutex<()>,
     /// `<library>/<name>` of the originals that were found missing or damaged there since the start.
     doubtful: Mutex<HashSet<String>>,
+    /// The same of those that are known to be there and still lie here too.
+    sent: Mutex<HashSet<String>>,
+    begun: SystemTime,
     /// Whether there may be something for the mover to do, and what wakes it.
     stirred: (Mutex<bool>, Condvar),
     /// How many bytes may wait to be moved; none for what [`usual_limit`] says.
@@ -69,6 +72,8 @@ impl Storage {
             client: Arc::new(client),
             changing: Mutex::default(),
             doubtful: Mutex::default(),
+            sent: Mutex::default(),
+            begun: SystemTime::now(),
             stirred: Default::default(),
             limit: None,
             promised: AtomicU64::new(0),
@@ -81,6 +86,19 @@ impl Storage {
     pub fn limited(mut self: Arc<Self>, limit: Option<u64>) -> Arc<Self> {
         Arc::get_mut(&mut self).expect("nobody else has it yet").limit = limit;
         self
+    }
+
+    fn limit_now(&self, waiting: u64, free: impl FnOnce() -> Result<Option<u64>>) -> Result<u64> {
+        Ok(match self.limit {
+            Some(limit) => limit,
+            None => usual_limit(free()?.map(|free| free.saturating_add(waiting))),
+        })
+    }
+
+    /// Whether more than half of what may lie here does, so that nothing should stay for longer
+    /// than it must.
+    pub fn is_tight(&self, waiting: u64, free: impl FnOnce() -> Result<Option<u64>>) -> Result<bool> {
+        Ok(waiting > self.limit_now(waiting, free)? / 2)
     }
 
     /// Lets a file of `bytes` in, unless too much would wait then; none when it has to come later.
@@ -96,10 +114,7 @@ impl Storage {
         // Before those that wait are counted: one that begins to wait meanwhile counts twice, not never.
         let promised = self.promised.load(Ordering::SeqCst);
         let waiting = waiting()?;
-        let limit = match self.limit {
-            Some(limit) => limit,
-            None => usual_limit(free()?.map(|free| free.saturating_add(waiting))),
-        };
+        let limit = self.limit_now(waiting, free)?;
         let before = waiting.saturating_add(promised);
         if before > 0 && before.saturating_add(bytes) > limit {
             return Ok(None);
@@ -159,10 +174,20 @@ pub enum Known {
     Lost,
 }
 
+/// An original in the data directory whose library has a storage.
+pub(super) struct Local {
+    pub id: String,
+    /// Of the file as it lies here.
+    pub bytes: u64,
+    pub since: Option<SystemTime>,
+    /// Known to be in the storage as well.
+    pub sent: bool,
+}
+
 /// What became of an original that was to be moved to the storage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Moved {
-    /// It is there, and no longer here.
+    /// It is there.
     Done,
     /// There was none here.
     NothingHere,
@@ -250,6 +275,10 @@ impl There {
         self.storage.doubtful.lock().unwrap().insert(self.mark(id));
     }
 
+    fn is_sent(&self, id: &str) -> bool {
+        self.storage.sent.lock().unwrap().contains(&self.mark(id))
+    }
+
     fn trust(&self, id: &str) {
         self.storage.doubtful.lock().unwrap().remove(&self.mark(id));
     }
@@ -274,6 +303,9 @@ impl Originals {
         fs::create_dir_all(&dir).map_err(io_err(&dir))?;
         let path = dir.join(id);
         File::create(&path).map_err(io_err(&path))?;
+        if let Some(there) = &self.there {
+            there.storage.sent.lock().unwrap().remove(&there.mark(id));
+        }
         self.local.changed(&dir);
         Ok(())
     }
@@ -484,14 +516,19 @@ impl Originals {
         Ok(())
     }
 
-    /// Those that are here alone, each with its length as it lies there and since when.
-    pub fn waiting(&self) -> Result<Vec<(String, u64, Option<SystemTime>)>> {
+    /// Those that lie here.
+    pub fn waiting(&self) -> Result<Vec<Local>> {
         let mut out = Vec::new();
         for id in self.local.list()? {
             let id = id?;
             let path = self.local.path(&id)?;
             match fs::symlink_metadata(&path) {
-                Ok(meta) => out.push((id, meta.len(), meta.modified().ok())),
+                Ok(meta) => out.push(Local {
+                    bytes: meta.len(),
+                    since: meta.modified().ok(),
+                    sent: self.there.as_ref().is_some_and(|there| there.is_sent(&id)),
+                    id,
+                }),
                 Err(e) if e.kind() == ErrorKind::NotFound => {}
                 Err(e) => return Err(io_err(&path)(e)),
             }
@@ -512,8 +549,31 @@ impl Originals {
     }
 
     /// Sends the original `id` to the storage and removes it here once it is known to be there.
-    /// Done again after any failure it comes to the same end. Waits for the network.
     pub fn move_out(&self, scope: &Scope, id: &str, flush: bool, fence: &Fence) -> Result<Moved> {
+        let sent = self.send(scope, id, flush, fence)?;
+        if sent == Moved::Done && !self.drop_sent(id)? {
+            return Ok(Moved::Overtaken);
+        }
+        Ok(sent)
+    }
+
+    /// Removes the original `id` here if it is known to be in the storage. Says whether it did.
+    pub fn drop_sent(&self, id: &str) -> Result<bool> {
+        let there = self.storage_or_none()?;
+        let _changing = there.storage.changing.lock().unwrap();
+        // Purged or put back since it was sent.
+        if !there.is_sent(id) || self.is_noted(id)? {
+            return Ok(false);
+        }
+        self.local.delete(id)?;
+        there.storage.sent.lock().unwrap().remove(&there.mark(id));
+        there.trust(id);
+        Ok(true)
+    }
+
+    /// Sends the original `id` to the storage; the one here stays. Done again after any failure it
+    /// comes to the same end. Waits for the network.
+    pub fn send(&self, scope: &Scope, id: &str, flush: bool, fence: &Fence) -> Result<Moved> {
         let there = self.storage_or_none()?;
         if self.is_noted(id)? {
             self.carry_out(id, flush)?;
@@ -522,8 +582,16 @@ impl Originals {
             Err(e) if is_missing(&e) => return Ok(Moved::NothingHere),
             file => file?,
         };
-        let is_there = match there.client().put_new(&there.name(id), &mut file) {
+        // An earlier run may have sent it. To ask is less than to send it for nothing.
+        let earlier = (file.metadata().and_then(|m| m.modified())).is_ok_and(|t| t <= there.storage.begun);
+        let found = if earlier { self.holds(there, scope, id)? } else { None };
+        let put = match found {
+            Some(_) => Ok(Put::AlreadyThere),
+            None => there.client().put_new(&there.name(id), &mut file),
+        };
+        let is_there = match put {
             Ok(Put::Made) => true,
+            Ok(Put::AlreadyThere) if found.is_some() => found == Some(true),
             Ok(Put::AlreadyThere) => match self.holds(there, scope, id)? {
                 Some(right) => right,
                 None => return Err(StoreError::Unreachable("it has a file and does not have it".into())),
@@ -549,8 +617,7 @@ impl Originals {
         if !is_there {
             return Ok(Moved::Differs);
         }
-        self.local.delete(id)?;
-        there.trust(id);
+        there.storage.sent.lock().unwrap().insert(there.mark(id));
         Ok(Moved::Done)
     }
 

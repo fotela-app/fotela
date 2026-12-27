@@ -48,6 +48,7 @@ mod sign_in;
 mod signals;
 mod throttle;
 mod upload;
+mod wanted;
 mod watched;
 mod workers;
 

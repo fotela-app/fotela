@@ -1059,6 +1059,7 @@ impl Worker {
     /// Asks for no vectors while search is off, as which model they would be for is not known, or
     /// while they cannot be kept. What a worker makes meanwhile waits until it is known.
     fn let_go(&self, app: &App) {
+        app.wanted.vectors(Vec::new());
         if app.search.describes() == Describes::Workers {
             for doc in app.libraries.now().iter() {
                 app.workers.wants(&doc.library_id, Desk::Search, Instant::now(), None);
@@ -1403,6 +1404,9 @@ impl Worker {
             .into_iter()
             .flatten()
             .collect();
+        let made = describes != Describes::Nobody && desk.settings().speed != Speed::Paused;
+        let spaces = sides.iter().filter(|_| made).map(|side| side.space());
+        app.wanted.vectors(spaces.collect::<Result<_, _>>()?);
         let libraries = app.libraries.now();
         self.libraries
             .retain(|(lib, _), _| libraries.iter().any(|d| &d.library_id == lib));

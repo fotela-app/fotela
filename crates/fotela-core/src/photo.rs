@@ -7,7 +7,7 @@ use crate::{IndexReader, Result, Viewer};
 use fotela_index::{self as index, ArrivedPhoto, PrimaryBlob};
 use fotela_media::{InPlace, Stored};
 use fotela_protocol::{ContentHash, LibraryId, Locator};
-use fotela_store::{BlobRead, BlobStore, DerivedStore, StoreError};
+use fotela_store::{BlobRead, BlobStore, DerivedStore, StoreError, VectorSpace, VectorStore};
 
 /// What there is to read of a photo that was chosen.
 pub enum Opened {
@@ -100,6 +100,52 @@ impl Viewer {
             }
         }
         Ok(lacks)
+    }
+
+    /// Whether nothing more is to be made from this original: its thumbnails, its faces under
+    /// `faces`, the version in use, and its vectors in `spaces`. With `make` the thumbnails are made
+    /// now; otherwise somebody else makes them.
+    pub fn is_used_up(
+        &self,
+        lib: &LibraryId,
+        of: &ContentHash,
+        faces: Option<&str>,
+        spaces: &[VectorSpace],
+        make: bool,
+    ) -> Result<bool> {
+        let blob = {
+            let index = self.index.lock().unwrap();
+            let Some(row) = index::find_blob(index.conn(), lib, of)? else {
+                return Ok(true);
+            };
+            // Nothing is made from one in the trash, nor from the video of a Live Photo.
+            index::primary_blob(index.conn(), &row.asset_id)?.filter(|blob| blob.content_hash == *of)
+        };
+        let Some(blob) = blob else { return Ok(true) };
+        if fotela_media::can_thumbnail(&blob.mime) {
+            for size in self.lacks_thumbnails(lib, of, blob.orientation)? {
+                if !make {
+                    return Ok(false);
+                }
+                // One that cannot be made is not made later either.
+                self.thumbnail(&blob.asset_id, size)?;
+            }
+        }
+        if !blob.mime.starts_with("image/") {
+            return Ok(true);
+        }
+        let stores = self.stores();
+        if let Some(version) = faces
+            && !stores.has_derived(lib, &crate::faces::kind(version), of)?
+        {
+            return Ok(false);
+        }
+        for space in spaces {
+            if stores.vectors(lib, space)?.get(of).is_none() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Keeps a thumbnail made elsewhere, one that is not provisional. Says whether it did: not of a

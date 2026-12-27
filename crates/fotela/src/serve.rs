@@ -41,7 +41,7 @@ use axum::{Extension, Json, RequestExt, Router};
 use fotela_core::upload::UploadId;
 use fotela_core::{Error, Fixable, FixedSettings, Instance, Shown, ThumbSize, Viewer, Writer, time_zone};
 use fotela_protocol::family::FamilyDoc;
-use fotela_protocol::{AccountsDoc, LibraryDoc, LibraryId, LinksDoc, Op};
+use fotela_protocol::{AccountsDoc, ContentHash, LibraryDoc, LibraryId, LinksDoc, Op};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
@@ -143,6 +143,7 @@ pub(crate) struct App {
     /// Imports from the watched folders; it runs with none as well, lives as
     /// long as the server, and reads `watch.json` again on `reload`.
     pub(crate) watch: fotela_core::watch::run::WatchHandle,
+    pub(crate) wanted: crate::wanted::Wanted,
     /// Where the originals go to a storage.
     pub(crate) mover: Option<fotela_core::mover::MoverHandle>,
     /// Decoding a photo takes a core and tens of megabytes; a grid asks for
@@ -2302,7 +2303,13 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
         .map_err(std::io::Error::other)?;
     upload::say_sweep(&swept);
     let watch = fotela_core::watch::run::WatchHandle::start(writer.clone()).map_err(std::io::Error::other)?;
-    let mover = fotela_core::mover::MoverHandle::start(&writer).map_err(std::io::Error::other)?;
+    let app_later = Arc::<std::sync::OnceLock<std::sync::Weak<App>>>::default();
+    let asked = app_later.clone();
+    let is_used_up = move |lib: &LibraryId, of: &ContentHash| {
+        let app = asked.get().and_then(std::sync::Weak::upgrade);
+        app.is_some_and(|app| crate::wanted::is_used_up(&app, lib, of))
+    };
+    let mover = fotela_core::mover::MoverHandle::start(&writer, Box::new(is_used_up)).map_err(std::io::Error::other)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_io()
         .enable_time()
@@ -2355,6 +2362,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             viewer,
             writer,
             watch,
+            wanted: Default::default(),
             mover,
             decoders: Semaphore::new(cores.min(8)),
             reach: reach.clone(),
@@ -2388,6 +2396,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             links: RwLock::new(Arc::new(links)),
             family: RwLock::new(Arc::new(family)),
         });
+        let _ = app_later.set(Arc::downgrade(&app));
         upload::sweep_every(app.writer.clone(), sweep_every_ms);
         invitations::tidy_every(app.clone(), sweep_every_ms);
         crate::resources::sample_every(app.clone());
@@ -2766,6 +2775,7 @@ pub(crate) mod tests {
                 viewer,
                 writer,
                 watch,
+                wanted: Default::default(),
                 mover: None,
                 decoders: Semaphore::new(2),
                 reach: reach.clone(),
