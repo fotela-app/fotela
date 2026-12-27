@@ -422,7 +422,9 @@ impl Client {
 
     /// Begins a file that is sent in parts, and gives the id they are sent under.
     pub fn start_parts(&self, name: &str) -> Result<String> {
-        let answer = self.ask("POST", Some(name), &[("uploads", "")], &[], Sent::Nothing)?;
+        // An empty text and not `Nothing`: a POST without a length is sent in chunks, which a storage may
+        // refuse, and which leaves bytes on the connection for one that does not read them.
+        let answer = self.ask("POST", Some(name), &[("uploads", "")], &[], Sent::Text(""))?;
         let xml = whole(fine(answer)?)?;
         xml::text(&xml, "UploadId").ok_or_else(|| Fault::Strange("a file in parts gets no id".into()))
     }
