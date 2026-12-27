@@ -151,12 +151,14 @@ impl LibraryFaces {
         match &looked {
             Ok(Looked::Stored(_) | Looked::Gone) => {}
             Ok(Looked::Unreadable(_)) => self.pass_over(&c),
+            Err(e) if e.is_storage_away() => self.put_last(c),
             Ok(Looked::Helper(_) | Looked::Nothing) | Err(_) => self.give_back(c),
         }
         looked
     }
 
     fn look_at(&mut self, viewer: &Viewer, reader: &IndexReader, engine: &FaceEngine, c: &FaceCandidate) -> Result<Looked> {
+        let before = viewer.failed_reads();
         let original = match self.open(viewer, reader, c)? {
             Opened::Original(original) => original,
             Opened::Unreadable(why) => return Ok(Looked::Unreadable(why)),
@@ -167,7 +169,10 @@ impl LibraryFaces {
         };
         match look(original.reader, &original.mime, original.stored, engine, self.model) {
             Ok(faces) => self.store(viewer, reader, c, faces),
-            Err(NotLooked::Picture(e)) => Ok(Looked::Unreadable(e.to_string())),
+            Err(NotLooked::Picture(e)) => {
+                viewer.storage_answered_since(before)?;
+                Ok(Looked::Unreadable(e.to_string()))
+            }
             Err(NotLooked::Helper(why)) => Ok(Looked::Helper(why)),
         }
     }
@@ -234,6 +239,14 @@ impl LibraryFaces {
         self.found.insert(c.content_hash.clone(), entry);
         self.let_go(c);
         Ok(Looked::Stored(count))
+    }
+
+    /// The original of a photo that is out cannot be had now. It is tried again after the others,
+    /// so that one the storage never gives does not hold them up.
+    fn put_last(&mut self, c: FaceCandidate) {
+        if self.no_longer_out(&c) {
+            self.todo.push_back(c);
+        }
     }
 
     /// Nothing came of a photo that is out: it is the next one again.

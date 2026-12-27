@@ -483,6 +483,13 @@ fn one_photo(app: &App, one: &One, reader: &mut IndexReader, worker: &mut Worker
         sent.things.iter().for_each(|thing| board.pass_over(sent, thing));
         board.back(sent, None);
     };
+    // The storage of the originals is away: the photo keeps its place.
+    let storage_is_away = || {
+        lock(&desk.board).returned(sent);
+        std::thread::sleep(desk.pace.idle.min(Duration::from_secs(10)));
+        true
+    };
+    let before = app.viewer.failed_reads();
     let mut original = match app.viewer.open_photo(reader, chosen) {
         Ok(Opened::Original(original)) => original,
         Ok(Opened::Gone) => {
@@ -493,6 +500,7 @@ fn one_photo(app: &App, one: &One, reader: &mut IndexReader, worker: &mut Worker
             pass_over();
             return true;
         }
+        Err(e) if e.is_storage_away() => return storage_is_away(),
         Err(e) => {
             eprintln!("workers: an original cannot be opened: {e}");
             pass_over();
@@ -576,6 +584,9 @@ fn one_photo(app: &App, one: &One, reader: &mut IndexReader, worker: &mut Worker
             if !code.is_of_the_photo() {
                 desk.went_wrong(one, &ended.to_string());
             }
+        }
+        Ended::Original(_) if app.viewer.failed_reads() != before => {
+            storage_is_away();
         }
         // Not the worker's fault: the file was changed or cannot be read.
         Ended::Original(why) => {

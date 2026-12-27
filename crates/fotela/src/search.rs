@@ -1059,6 +1059,7 @@ impl Worker {
     /// Asks for no vectors while search is off, as which model they would be for is not known, or
     /// while they cannot be kept. What a worker makes meanwhile waits until it is known.
     fn let_go(&self, app: &App) {
+        crate::wanted::vectors(app, Vec::new());
         if app.search.describes() == Describes::Workers {
             for doc in app.libraries.now().iter() {
                 app.workers.wants(&doc.library_id, Desk::Search, Instant::now(), None);
@@ -1403,6 +1404,9 @@ impl Worker {
             .into_iter()
             .flatten()
             .collect();
+        let made = describes != Describes::Nobody && desk.settings().speed != Speed::Paused;
+        let spaces = sides.iter().filter(|_| made).map(|side| side.space());
+        crate::wanted::vectors(app, spaces.collect::<Result<_, _>>()?);
         let libraries = app.libraries.now();
         self.libraries
             .retain(|(lib, _), _| libraries.iter().any(|d| &d.library_id == lib));
@@ -1499,6 +1503,11 @@ impl Worker {
                     Ok(embedded) => {
                         library.errors = 0;
                         embedded
+                    }
+                    Err(e) if e.is_storage_away() => {
+                        eprintln!("search: {e}; trying again later");
+                        let pause = app.mover.as_ref().map_or(REFRESH, |mover| mover.pause());
+                        return Ok(Some(pause));
                     }
                     Err(e) => {
                         // The photo is passed over; after a few in a row, the library's vectors
@@ -2147,6 +2156,13 @@ fn admin_state(app: &App) -> serde_json::Value {
     }
     if let Some(switch) = switching(app, Some(every)) {
         body["switch"] = switch;
+    }
+    // What another model has to fetch from the storage of the originals. Without it only that is not said.
+    let libraries = app.libraries.now();
+    let to_fetch = libraries.iter().filter_map(|l| app.viewer.bytes_to_fetch(&l.library_id).ok());
+    let to_fetch: u64 = to_fetch.sum();
+    if to_fetch > 0 {
+        body["fetch_bytes"] = to_fetch.into();
     }
     let packs = desk.packs.read().unwrap_or_else(|p| p.into_inner()).clone();
     let in_use = in_use(app);

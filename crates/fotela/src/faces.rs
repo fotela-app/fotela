@@ -383,6 +383,9 @@ impl Worker {
                 }
                 _ => None,
             };
+            if version.is_some() || !settings.enabled || !app.workers.are_set_up() || app.workers.any_was_reached() {
+                crate::wanted::faces(app, lib, version.as_deref());
+            }
             let (Some(model), Some(version)) = (model, version) else {
                 self.libraries.remove(lib);
                 desk.publish(lib, None);
@@ -619,13 +622,16 @@ struct Now {
     people: Vec<Person>,
     recorded: FaceDecisions,
     published: Option<Arc<Published>>,
+    /// What another model has to fetch from the storage of the originals.
+    to_fetch: u64,
 }
 
 impl Now {
     async fn read(app: &Arc<App>, slug: &str, lib: &LibraryId) -> Result<Now, Failure> {
-        let slug = slug.to_owned();
-        let (settings, people, recorded) = blocking(app, move |v| {
-            Ok((v.face_settings(&slug)?, v.people(&slug)?, v.face_decisions(&slug)?))
+        let (slug, library) = (slug.to_owned(), lib.clone());
+        let (settings, people, recorded, to_fetch) = blocking(app, move |v| {
+            let to_fetch = v.bytes_to_fetch(&library)?;
+            Ok((v.face_settings(&slug)?, v.people(&slug)?, v.face_decisions(&slug)?, to_fetch))
         })
         .await?;
         // What the worker published under another model is not this one's.
@@ -639,6 +645,7 @@ impl Now {
             people,
             recorded,
             published,
+            to_fetch,
         })
     }
 
@@ -686,6 +693,9 @@ fn state(app: &App, now: &Now) -> serde_json::Value {
         "progress": { "done": done, "total": total, "running": running },
         "counts": now.questions().counts(),
     });
+    if now.to_fetch > 0 {
+        state["fetch_bytes"] = now.to_fetch.into();
+    }
     let version = now.published.as_ref().map(|p| Thing::Faces(p.version.clone()));
     if running
         && let Some(waiting) = app

@@ -198,7 +198,8 @@ pub(super) fn hash_original(stores: &Stores, lib: &LibraryId, loc: &Locator, sto
         if stop.load(Ordering::SeqCst) {
             return Ok(None);
         }
-        match content.read(&mut buf).map_err(io_err(Path::new(loc.as_str())))? {
+        let read = content.read(&mut buf);
+        match read.map_err(|e| StoreError::away(&e).unwrap_or_else(|| io_err(Path::new(loc.as_str()))(e)))? {
             0 => return Ok(Some(ContentHash::from_bytes(hasher.finalize().as_bytes()))),
             n => hasher.update(&buf[..n]),
         };

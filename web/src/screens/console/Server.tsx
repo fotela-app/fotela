@@ -4,7 +4,7 @@
 import type { ReactNode } from "react";
 import { useServerState } from "../../api/queries";
 import type { Resources, ServerState } from "../../api/shapes";
-import { formatBytes, formatMemory, formatPercent, t } from "../../i18n";
+import { formatBytes, formatInstant, formatMemory, formatPercent, t } from "../../i18n";
 import { useAdministrator } from "../../shell/SettingsFrame";
 import {
   AlertIcon,
@@ -208,10 +208,55 @@ function Kept({ state }: { state: ServerState }) {
             <Said className="break-all">{state.data_dir}</Said>
           </Row>
         )}
+        {state.originals === undefined ? null : <FarStorage originals={state.originals} />}
         <Row icon={<LockIcon />} label={t("server.lock")} hint={lockText(state.lock)} />
         <Row icon={<TrashIcon />} label={t("server.emptyTrash")} hint={state.empty_trash ? t("server.emptyTrashOn") : t("server.emptyTrashOff")} />
       </Rows>
     </Group>
+  );
+}
+
+const FAR_TROUBLES = ["no_answer", "key", "no_bucket", "full", "clock", "strange", "takes_nothing", "deletes_nothing", "not_read", "often", "ended"] as const;
+
+/** What the storage has yet to take, and what is wrong with it. Late, or in trouble, it asks for attention. */
+function FarStorage({ originals }: { originals: NonNullable<ServerState["originals"]> }) {
+  const { waiting, waiting_bytes, oldest, late, trouble, trouble_since: since, away, damaged } = originals;
+  const known = FAR_TROUBLES.find((one) => one === trouble);
+  return (
+    <Row
+      icon={late || trouble !== undefined || damaged > 0 ? <AlertIcon /> : <DriveIcon />}
+      label={t("server.farStorage")}
+      hint={
+        <>
+          {trouble !== undefined ? (
+            <span className="block text-ink">
+              {t(known === undefined ? "server.far.other" : `server.far.${known}`)}
+              {away ? <> {t("server.farUnopened")}</> : null}
+              {since === undefined ? null : <span data-format> {t("server.farSince", { date: formatInstant(since) })}</span>}
+              {trouble === "ended" ? null : <> {t("server.farGoesOn")}</>}
+            </span>
+          ) : null}
+          {damaged > 0 ? (
+            <span data-format className="block text-ink">
+              {t("server.farDamaged", { count: damaged })}
+            </span>
+          ) : null}
+          {waiting === 0 || oldest === undefined ? (
+            t(trouble === undefined ? "server.farAll" : "server.farNoneWaits")
+          ) : (
+            <span data-format>{t("server.farWaiting", { count: waiting, size: formatBytes(waiting_bytes), date: formatInstant(oldest) })}</span>
+          )}
+        </>
+      }
+    >
+      {away ? (
+        <Pill tone="bad">{t("server.farAway")}</Pill>
+      ) : trouble !== undefined || damaged > 0 ? (
+        <Pill tone="attention">{t("server.farFails")}</Pill>
+      ) : late ? (
+        <Pill tone="attention">{t("server.farBehind")}</Pill>
+      ) : null}
+    </Row>
   );
 }
 

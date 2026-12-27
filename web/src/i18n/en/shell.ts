@@ -14,6 +14,10 @@ export const shell = {
   unreachableMore: "You can look at photos that are already loaded.",
   // While whoever runs the server lets nothing be changed; downloads and backups go on.
   lookOnly: "This library can be looked at and downloaded. Nothing can be changed for now.",
+  // While the storage that has the originals does not answer: for everybody, and more for an administrator.
+  storageAway: "Some videos and full-size photos can’t be opened or downloaded right now, because the storage they are in is not available. Smaller versions of photos still show.",
+  storageAwayWhy: "See what is wrong",
+  storageFails: "The storage of the originals has a problem",
   skip: "Skip to the content", views: "Views", notices: "Licences of the software in this page",
   noLibrary: "There is no library yet.", setUpLibrary: "Set up a library", noLibraryAsk: "An administrator can give you one.",
   errorTitle: "This page could not be shown.",

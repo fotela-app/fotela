@@ -7,8 +7,8 @@
 //! sidecars, the journal, the index counts, a plain library's originals by
 //! size, the orphans: what must be read in one go to be consistent);
 //! [`VerifyRun::read`] looks at the originals that need it apart from the
-//! instance (an external library's folder, and every original that is
-//! hashed: originals never change once written); [`VerifyRun::finish`], on
+//! instance (an external library's folder, those in a storage, and every
+//! original that is hashed: originals never change once written); [`VerifyRun::finish`], on
 //! the writer again, reports what reading found only for an original its
 //! sidecar still lists, so that one purged meanwhile is not a finding, and
 //! compares the index with a rebuild. `fotela verify` runs the same steps in
@@ -21,7 +21,7 @@ use crate::{Error, Instance, Result};
 use fotela_index::{self as index, Index};
 use fotela_protocol::journal::JOURNAL_VERSION;
 use fotela_protocol::{ContentHash, LibraryDoc, LibraryId, Locator, Record, SegmentHeader, SidecarFile, SidecarKey};
-use fotela_store::{BlobStore, DocScope, Durability, Stores};
+use fotela_store::{BlobStore, DocScope, StoreError, Stores};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 
@@ -95,6 +95,18 @@ impl Sink<'_> {
     fn warning(&mut self, kind: &'static str, subject: impl ToString, detail: impl Into<String>) {
         self.report.warnings.push(issue(&self.library, kind, subject, detail));
     }
+    /// An original no sidecar lists. `left`: what purges could not remove.
+    fn orphan(&mut self, locator: &Locator, left: &HashSet<Locator>) {
+        self.error(
+            "orphan-original",
+            locator,
+            if left.contains(locator) {
+                "what is left of a purge: the file could not be removed; the next emptying of the trash tries again"
+            } else {
+                "no sidecar lists this file; re-run the import that was interrupted, or `fotela repair --adopt-orphans`"
+            },
+        );
+    }
 }
 
 fn issue(library: &str, kind: &'static str, subject: impl ToString, detail: impl Into<String>) -> Issue {
@@ -110,11 +122,24 @@ fn issue(library: &str, kind: &'static str, subject: impl ToString, detail: impl
 struct ToRead {
     slug: String,
     id: LibraryId,
-    /// An external library's folder is looked at here, whether it can be
-    /// reached first, and each file's size; a plain library's were looked at
-    /// on the writer.
-    external: bool,
+    place: Place,
     blobs: Vec<ToLook>,
+}
+
+/// Where the originals of a library are, and so what [`VerifyRun::read`] has
+/// left to do besides hashing.
+enum Place {
+    /// In the data directory: their sizes and orphans were looked at on the writer.
+    Here,
+    /// In an external library's folder: whether it can be reached first, and
+    /// then each file's size.
+    Folder,
+    /// In a storage: their sizes and orphans, from one listing.
+    Storage {
+        referenced: HashSet<Locator>,
+        /// Filled when it is this library's turn.
+        listed: HashMap<Locator, Option<u64>>,
+    },
 }
 
 struct ToLook {
@@ -155,6 +180,8 @@ pub struct VerifyRun {
     done: u64,
     total: u64,
     suspects: Vec<Suspect>,
+    /// Originals in a storage that no sidecar listed when the steps ran, by library.
+    unlisted: Vec<(LibraryId, String, Vec<Locator>)>,
     /// Its own stores, for reading apart from the instance.
     stores: Stores,
     report: VerifyReport,
@@ -201,7 +228,8 @@ impl Instance {
             done: 0,
             total: 0,
             suspects: Vec::new(),
-            stores: self.store.beside(&self.root, &self.cache_dir, Durability::Skip)?,
+            unlisted: Vec::new(),
+            stores: self.stores_beside()?,
             report,
         })
     }
@@ -223,10 +251,11 @@ impl Instance {
         let mut hashes: HashMap<ContentHash, String> = HashMap::new();
         let mut assets = 0u64;
         let external = !self.blobs().capabilities(id).writable;
+        let stored = self.stores().has_storage(id);
         let mut to_read = ToRead {
             slug: lib.slug.to_string(),
             id: id.clone(),
-            external,
+            place: if external { Place::Folder } else { Place::Here },
             blobs: Vec::new(),
         };
         for key in self.meta().list_sidecars(id)? {
@@ -282,8 +311,8 @@ impl Instance {
                     size: blob.size,
                     hash: options.full || prefix % 100 == today.rem_euclid(100),
                 };
-                // An external library's folder is looked at off the writer.
-                if !external {
+                // An external library's folder and a storage are looked at off the writer.
+                if !external && !stored {
                     match self.blobs().stat(id, &blob.locator) {
                         Ok(Some(stat)) if stat.len == blob.size => {}
                         Ok(Some(stat)) => {
@@ -304,27 +333,24 @@ impl Instance {
                         }
                     }
                 }
-                if external || look.hash {
+                if external || stored || look.hash {
                     to_read.blobs.push(look);
                 }
             }
         }
         // An external library has no orphans: a file no sidecar lists is not indexed yet.
-        if !external {
+        if stored {
+            to_read.place = Place::Storage {
+                referenced,
+                listed: HashMap::new(),
+            };
+        } else if !external {
             let mut leftovers: Option<HashSet<Locator>> = None;
             for locator in self.blobs().list(id)? {
                 let locator = locator?;
                 if !referenced.contains(&locator) {
                     let left = leftovers.get_or_insert_with(|| crate::trash::leftover_locators(self, id));
-                    sink.error(
-                        "orphan-original",
-                        &locator,
-                        if left.contains(&locator) {
-                            "what is left of a purge: the file could not be removed; the next emptying of the trash tries again"
-                        } else {
-                            "no sidecar lists this file; re-run the import that was interrupted, or `fotela repair --adopt-orphans`"
-                        },
-                    );
+                    sink.orphan(&locator, left);
                 }
             }
         }
@@ -592,16 +618,13 @@ impl VerifyRun {
         let (mut blobs, mut bytes) = (0, 0u64);
         while blobs < PART_BLOBS && bytes < PART_BYTES {
             let (l, b) = self.at;
-            let Some(lib) = self.reading.get(l) else {
+            let Some(lib) = self.reading.get_mut(l) else {
                 return false;
             };
-            if b == 0 && lib.external && !self.stores.external(&lib.id).is_some_and(|s| s.online()) {
-                self.report.warnings.push(issue(
-                    &lib.slug,
-                    "library-offline",
-                    &lib.slug,
-                    "its folder cannot be reached; the files were not checked",
-                ));
+            if b == 0
+                && let Err(offline) = arrive(&self.stores, lib, &mut self.unlisted)
+            {
+                self.report.warnings.push(offline);
                 self.done += lib.blobs.len() as u64;
                 self.at = (l + 1, 0);
                 continue;
@@ -613,18 +636,25 @@ impl VerifyRun {
             self.at = (l, b + 1);
             self.done += 1;
             blobs += 1;
-            let found = if lib.external {
-                look_at_size(&self.stores, lib, look)
-            } else {
-                None
+            let mut found = match &lib.place {
+                Place::Here => Ok(None),
+                Place::Folder => Ok(look_at_size(&self.stores, lib, look)),
+                Place::Storage { listed, .. } => look_at_listed(&self.stores, lib, look, listed),
             };
-            let found = found.or_else(|| {
-                look.hash.then(|| {
-                    self.report.blobs_hashed += 1;
-                    bytes += look.size;
-                    look_at_content(&self.stores, lib, look)
-                })?
-            });
+            if let (Ok(None), true) = (&found, look.hash) {
+                self.report.blobs_hashed += 1;
+                bytes += look.size;
+                found = look_at_content(&self.stores, lib, look);
+            }
+            let found = match found {
+                Ok(found) => found,
+                Err(away) => {
+                    self.report.warnings.push(storage_away(lib, &away));
+                    self.done += (lib.blobs.len() - b - 1) as u64;
+                    self.at = (l + 1, 0);
+                    continue;
+                }
+            };
             if let Some(issue) = found {
                 self.suspects.push(Suspect {
                     lib: lib.id.clone(),
@@ -653,6 +683,23 @@ impl VerifyRun {
                 self.report.errors.push(suspect.issue);
             }
         }
+        for (lib, slug, locators) in std::mem::take(&mut self.unlisted) {
+            let left = crate::trash::leftover_locators(inst, &lib);
+            let mut sink = Sink {
+                report: &mut self.report,
+                library: slug,
+            };
+            for locator in locators {
+                // Not one that was imported since.
+                let known = match &inst.index {
+                    Some(ix) => index::locator_known(ix.conn(), &lib, &locator)?,
+                    None => false,
+                };
+                if !known {
+                    sink.orphan(&locator, &left);
+                }
+            }
+        }
         if self.options.full && !self.only && !self.pending {
             inst.verify_index_equivalence(&mut self.report)?;
         }
@@ -673,6 +720,75 @@ fn still_listed(inst: &Instance, suspect: &Suspect) -> Result<bool> {
         Ok(_) => false,
         Err(_) => true,
     })
+}
+
+/// Before the first original of `lib` is looked at: whether they can be reached at all, and the
+/// listing of those in a storage. `Err` holds the warning that they were not checked.
+fn arrive(
+    stores: &Stores,
+    lib: &mut ToRead,
+    unlisted: &mut Vec<(LibraryId, String, Vec<Locator>)>,
+) -> std::result::Result<(), Issue> {
+    match &mut lib.place {
+        Place::Here => Ok(()),
+        Place::Folder if stores.external(&lib.id).is_some_and(|s| s.online()) => Ok(()),
+        Place::Folder => Err(issue(
+            &lib.slug,
+            "library-offline",
+            &lib.slug,
+            "its folder cannot be reached; the files were not checked",
+        )),
+        Place::Storage { referenced, listed } => match stores.lengths(&lib.id) {
+            Err(e) => Err(storage_away(lib, &e)),
+            Ok(found) => {
+                let mut left: Vec<Locator> = found.keys().filter(|loc| !referenced.contains(*loc)).cloned().collect();
+                if !left.is_empty() {
+                    left.sort();
+                    unlisted.push((lib.id.clone(), lib.slug.clone(), left));
+                }
+                *listed = found;
+                Ok(())
+            }
+        },
+    }
+}
+
+fn storage_away(lib: &ToRead, why: &StoreError) -> Issue {
+    issue(
+        &lib.slug,
+        "storage-unreachable",
+        &lib.slug,
+        format!("{why}; not every original was checked"),
+    )
+}
+
+/// An original in a storage against its sidecar's size. `Err` when the storage cannot be asked.
+fn look_at_listed(
+    stores: &Stores,
+    lib: &ToRead,
+    look: &ToLook,
+    listed: &HashMap<Locator, Option<u64>>,
+) -> std::result::Result<Option<Issue>, StoreError> {
+    let len = match listed.get(&look.locator) {
+        Some(len) => *len,
+        // A listing may be late: whether it is missing says the storage when it is asked for this one.
+        None => match stores.stat(&lib.id, &look.locator) {
+            Ok(Some(stat)) => Some(stat.len),
+            Ok(None) => {
+                let detail = format!("listed by sidecar {}", look.key);
+                return Ok(Some(issue(&lib.slug, "missing-blob", &look.locator, detail)));
+            }
+            Err(e @ StoreError::Unreachable(_)) => return Err(e),
+            Err(e) => return Ok(Some(issue(&lib.slug, "bad-locator", &look.locator, e.to_string()))),
+        },
+    };
+    if len == Some(look.size) {
+        return Ok(None);
+    }
+    stores.doubt(&lib.id, &look.locator)?;
+    let there = len.map_or("a length no encrypted file has".to_owned(), |len| format!("{len} bytes"));
+    let detail = format!("{there} in the storage, {} in the sidecar", look.size);
+    Ok(Some(issue(&lib.slug, "size-mismatch", &look.locator, detail)))
 }
 
 /// An external library's file against its sidecar's size.
@@ -698,32 +814,32 @@ fn look_at_size(stores: &Stores, lib: &ToRead, look: &ToLook) -> Option<Issue> {
     Some(issue(&lib.slug, kind, &look.locator, detail))
 }
 
-/// An original's content against its recorded hash.
-fn look_at_content(stores: &Stores, lib: &ToRead, look: &ToLook) -> Option<Issue> {
+/// An original's content against its recorded hash. `Err` when its storage cannot be asked.
+fn look_at_content(stores: &Stores, lib: &ToRead, look: &ToLook) -> std::result::Result<Option<Issue>, StoreError> {
     let mut hasher = blake3::Hasher::new();
-    let read = stores
-        .open(&lib.id, &look.locator)
-        .map_err(|e| e.to_string())
-        .and_then(|mut r| {
-            let mut buf = vec![0u8; 1 << 16];
-            loop {
-                match r.read(&mut buf) {
-                    Ok(0) => return Ok(()),
-                    Ok(n) => {
-                        hasher.update(&buf[..n]);
-                    }
-                    Err(e) => return Err(e.to_string()),
+    let read = stores.open(&lib.id, &look.locator).and_then(|mut r| {
+        let mut buf = vec![0u8; 1 << 16];
+        loop {
+            match r.read(&mut buf) {
+                Ok(0) => return Ok(()),
+                Ok(n) => {
+                    hasher.update(&buf[..n]);
                 }
+                Err(e) => return Err(StoreError::away(&e).unwrap_or_else(|| StoreError::Other(e.to_string()))),
             }
-        });
+        }
+    });
+    let external = matches!(lib.place, Place::Folder);
     let (kind, detail) = match read {
-        Err(e) => ("unreadable-blob", e),
-        Ok(()) if hasher.finalize().to_hex().as_str() == look.content_hash.as_str() => return None,
-        Ok(()) if lib.external => (
+        Err(e @ StoreError::Unreachable(_)) => return Err(e),
+        Err(e) => ("unreadable-blob", e.to_string()),
+        Ok(()) if hasher.finalize().to_hex().as_str() == look.content_hash.as_str() => return Ok(None),
+        Ok(()) if external => (
             "external-changed",
             "the file no longer has the content that was indexed; run `fotela scan --full`".to_owned(),
         ),
         Ok(()) => ("hash-mismatch", "the content no longer matches its recorded hash".to_owned()),
     };
-    Some(issue(&lib.slug, kind, &look.locator, detail))
+    stores.doubt(&lib.id, &look.locator)?;
+    Ok(Some(issue(&lib.slug, kind, &look.locator, detail)))
 }

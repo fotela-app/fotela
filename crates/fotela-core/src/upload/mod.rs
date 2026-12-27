@@ -27,8 +27,9 @@ use fotela_protocol::{
     AssetId, BlobEntry, ContentHash, EXTRACTOR_VERSION, LibraryDoc, LibraryId, Locator, Op, Sidecar, SidecarFile, Source,
     Timestamp,
 };
-use fotela_store::UploadArea;
+pub use fotela_store::Promised;
 pub use fotela_store::{GuestMark, UploadEntry, UploadId, UploadState, UploadWrite};
+use fotela_store::{Known, UploadArea};
 use std::collections::HashSet;
 
 /// The sources kind of an uploaded asset's sidecar.
@@ -121,6 +122,11 @@ impl Viewer {
     ) -> Result<std::result::Result<(), GuestRefusal>> {
         let ix = self.index.lock().unwrap();
         room(ix.conn(), &desk.area, tuning, lib, link_id, length, now_ms)
+    }
+
+    /// Room for a file of `bytes` among the originals that wait for their storage.
+    pub fn promise(&self, lib: &LibraryId, bytes: u64) -> Result<Promised> {
+        self.stores().promise(lib, bytes)?.ok_or(Error::StorageBehind)
     }
 }
 
@@ -486,12 +492,13 @@ impl Instance {
         // Each half's kind, facts and size.
         let mut read: Vec<(Locator, UploadState, fotela_media::Kind, fotela_protocol::Exif, u64)> = Vec::new();
         for (loc, half) in halves {
-            let size = match self.blobs().stat(lib, &loc) {
-                Ok(Some(stat)) => stat.len,
-                Ok(None) => return Ok(Some(UploadOutcome::Failed(format!("{loc} is gone")))),
+            // Here, as nothing moves that no sidecar names.
+            let size = match self.stores().known(lib, &loc) {
+                Ok(Known::Here(len)) => len,
+                Ok(_) => return Ok(Some(UploadOutcome::Failed(format!("{loc} is gone")))),
                 Err(e) => return Ok(Some(UploadOutcome::Failed(format!("{loc} cannot be read: {e}")))),
             };
-            let mut reader = match self.blobs().open(lib, &loc) {
+            let mut reader = match self.stores().open_here(lib, &loc) {
                 Ok(r) => r,
                 Err(e) => return Ok(Some(UploadOutcome::Failed(format!("{loc} cannot be opened: {e}")))),
             };

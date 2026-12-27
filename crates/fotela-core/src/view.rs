@@ -929,16 +929,22 @@ impl Viewer {
     /// A provisional thumbnail (see [`Thumb::provisional`]) is returned but
     /// not cached, so a better one is made once a better decoder is there.
     pub fn thumbnail(&self, asset_id: &str, size: ThumbSize) -> Result<Option<Thumb>> {
-        self.thumbnail_of(asset_id, size, false)
+        self.thumbnail_of(asset_id, size, false, true)
+    }
+
+    /// The same, or with `trashed` the same as [`Viewer::trashed_thumbnail`], if it was made
+    /// before. Nothing is decoded and no original is read.
+    pub fn kept_thumbnail(&self, asset_id: &str, size: ThumbSize, trashed: bool) -> Result<Option<Thumb>> {
+        self.thumbnail_of(asset_id, size, trashed, false)
     }
 
     /// The thumbnail of an asset that is in the trash, as [`Viewer::thumbnail`] makes
     /// one of an asset that is not. `None` when the asset is not in the trash.
     pub fn trashed_thumbnail(&self, asset_id: &str, size: ThumbSize) -> Result<Option<Thumb>> {
-        self.thumbnail_of(asset_id, size, true)
+        self.thumbnail_of(asset_id, size, true, true)
     }
 
-    fn thumbnail_of(&self, asset_id: &str, size: ThumbSize, trashed: bool) -> Result<Option<Thumb>> {
+    fn thumbnail_of(&self, asset_id: &str, size: ThumbSize, trashed: bool, make: bool) -> Result<Option<Thumb>> {
         let (blob, lost) = {
             let index = self.index.lock().unwrap();
             let found = if trashed {
@@ -965,9 +971,10 @@ impl Viewer {
                 provisional: false,
             }));
         }
-        if lost || self.no_longer_that_file(&blob)? {
+        if !make || lost || self.no_longer_that_file(&blob)? {
             return Ok(None);
         }
+        let before = self.failed_reads();
         let original = match self.open_in_place(&blob.library_id, &blob.locator) {
             Ok(original) => original,
             Err(e) if self.folder_is_gone(&blob.library_id, &e) => return Ok(None),
@@ -998,7 +1005,10 @@ impl Viewer {
                     provisional: made.provisional,
                 }))
             }
-            Err(ThumbError::Unsupported(_) | ThumbError::Decode(_) | ThumbError::Decoder(_)) => Ok(None),
+            Err(ThumbError::Unsupported(_) | ThumbError::Decode(_) | ThumbError::Decoder(_)) => {
+                self.storage_answered_since(before)?;
+                Ok(None)
+            }
         }
     }
 
@@ -1017,6 +1027,7 @@ impl Viewer {
         if !fotela_media::can_copy(&blob.mime) || lost || self.no_longer_that_file(&blob)? {
             return Ok(None);
         }
+        let before = self.failed_reads();
         let original = match self.open_in_place(&blob.library_id, &blob.locator) {
             Ok(original) => original,
             Err(e) if self.folder_is_gone(&blob.library_id, &e) => return Ok(None),
@@ -1029,7 +1040,10 @@ impl Viewer {
         };
         match fotela_media::thumbnail(original, &blob.mime, stored, u32::MAX) {
             Ok(made) => Ok(Some((made.jpeg, copy_name(blob.original_name.as_deref(), &blob.asset_id)))),
-            Err(ThumbError::Unsupported(_) | ThumbError::Decode(_) | ThumbError::Decoder(_)) => Ok(None),
+            Err(ThumbError::Unsupported(_) | ThumbError::Decode(_) | ThumbError::Decoder(_)) => {
+                self.storage_answered_since(before)?;
+                Ok(None)
+            }
         }
     }
 }

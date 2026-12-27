@@ -165,6 +165,7 @@ impl LibraryVectors {
         match &embedded {
             Ok(Embedded::Stored | Embedded::Gone) => {}
             Ok(Embedded::Unreadable(_)) => self.pass_over(&c),
+            Err(e) if e.is_storage_away() => self.put_last(c),
             Ok(Embedded::Helper(_) | Embedded::Nothing) | Err(_) => self.give_back(c),
         }
         embedded
@@ -183,6 +184,7 @@ impl LibraryVectors {
                 message: format!("the helper runs {}, not {}", engine.identity(), self.table.space().identity()),
             }));
         }
+        let before = viewer.failed_reads();
         let original = match self.open_original(viewer, reader, c)? {
             Opened::Original(original) => original,
             Opened::Unreadable(why) => return Ok(Embedded::Unreadable(why)),
@@ -193,7 +195,10 @@ impl LibraryVectors {
         };
         let picture = match fotela_media::upright(original.reader, &original.mime, original.stored, PHOTO_EDGE) {
             Ok(picture) => picture,
-            Err(e) => return Ok(Embedded::Unreadable(e.to_string())),
+            Err(e) => {
+                viewer.storage_answered_since(before)?;
+                return Ok(Embedded::Unreadable(e.to_string()));
+            }
         };
         match engine.photo(&picture) {
             Ok(vector) => self.store(reader, c, &vector),
@@ -259,6 +264,14 @@ impl LibraryVectors {
             self.done += 1;
         }
         Ok(Embedded::Stored)
+    }
+
+    /// The original of a photo that is out cannot be had now. It is tried again after the others,
+    /// so that one the storage never gives does not hold them up.
+    fn put_last(&mut self, c: SearchCandidate) {
+        if self.no_longer_out(&c) {
+            self.todo.push_back(c);
+        }
     }
 
     /// Nothing came of a photo that is out: it is the next one again.

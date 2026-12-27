@@ -282,6 +282,17 @@ describe("uploading", () => {
     expect(heading()).toBe("1 added to Family");
   });
 
+  it("says why it waits when the server's storage is behind, and goes on by itself", async () => {
+    await add(library, "a.jpg");
+    await open()[0]!.answer(503, { "Retry-After": "30", "Fotela-Code": "storage_behind" });
+    expect(heading()).toBe(t("upload.waitingForStorage"));
+    expect(screen.getByText(t("upload.storageBehind"))).toBeTruthy();
+    await wait(30_000);
+    await open()[0]!.added("A");
+    expect(heading()).toBe("1 added to Family");
+    expect(screen.queryByText(t("upload.storageBehind"))).toBeNull();
+  });
+
   it("sends nothing more to a server with no room", async () => {
     await add(library, "1.jpg", "2.jpg", "3.jpg", "4.jpg");
     await named("1.jpg").answer(507);

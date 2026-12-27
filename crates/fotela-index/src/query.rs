@@ -1493,6 +1493,14 @@ pub struct FaceCandidate {
     pub captured: Option<i64>,
 }
 
+/// The bytes of all photos of the library that background work looks at.
+pub fn photo_bytes(conn: &Connection, lib: &LibraryId) -> Result<u64> {
+    let sum: i64 = conn
+        .prepare_cached(concat!("SELECT COALESCE(SUM(b.size), 0) ", photos!()))?
+        .query_row(params![lib.as_str(), role::PRIMARY], |r| r.get(0))?;
+    Ok(sum as u64)
+}
+
 /// The library's photos faces are looked for on, the newest first.
 pub fn face_candidates(conn: &Connection, lib: &LibraryId) -> Result<Vec<FaceCandidate>> {
     let mut stmt = conn.prepare_cached(concat!(

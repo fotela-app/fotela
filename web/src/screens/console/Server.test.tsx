@@ -42,6 +42,34 @@ describe("the server section", () => {
     expect(section.getByRole("meter", { name: "Memory in use" }).getAttribute("aria-valuetext")).toBe("10 GB used of 16 GB");
   });
 
+  it("says what waits for the storage of the originals, and nothing of one where there is none", async () => {
+    const { world, client } = openAt(PATH, { "GET /api/admin/server": { body: serverState() } });
+    await screen.findByRole("heading", { name: "What fotela keeps" });
+    expect(screen.queryByText("Storage of the originals")).toBeNull();
+    const show = async (originals: unknown) => {
+      world.routes["GET /api/admin/server"] = { body: serverState({ originals }) };
+      await act(async () => {
+        await client.refetchQueries({ queryKey: ["admin", "server"] });
+      });
+    };
+    await show({ waiting: 0, waiting_bytes: 0, late: false, to_delete: 0, away: false, damaged: 0 });
+    expect(await screen.findByText("Every original is there.")).toBeTruthy();
+    expect(screen.queryByText("Behind")).toBeNull();
+    await show({ waiting: 3, waiting_bytes: 12_000_000, oldest: "2026-12-26T10:00:00Z", late: true, to_delete: 0, away: false, damaged: 0 });
+    expect(await screen.findByText(/^3 originals \(12 MB\) are still to be moved there/)).toBeTruthy();
+    expect(screen.getByText("Behind")).toBeTruthy();
+    const none = { waiting: 0, waiting_bytes: 0, late: false, to_delete: 0, away: false, damaged: 0 };
+    await show({ ...none, away: true, trouble: "key", trouble_since: "2026-12-26T10:00:00Z" });
+    expect(await screen.findByText("Not available")).toBeTruthy();
+    expect(screen.getByText(/It refuses the key\..*cannot be opened or downloaded\./)).toBeTruthy();
+    expect(screen.queryByText("Every original is there.")).toBeNull();
+    expect(document.querySelector('[aria-description="The storage of the originals has a problem"]')?.getAttribute("href")).toContain("/settings/server");
+    await show({ ...none, trouble: "a word of a later server" });
+    expect(await screen.findByText(/^Something is wrong with it\./)).toBeTruthy();
+    await show({ ...none, damaged: 2 });
+    expect(await screen.findByText(/^2 originals are damaged both here and there/)).toBeTruthy();
+  });
+
   it("shows what fotela keeps, and a size not measured yet as being measured", async () => {
     const { world, client } = openAt(PATH, { "GET /api/admin/server": { body: serverState() } });
     const storage = () => within(screen.getByRole("heading", { name: "What fotela keeps" }).closest("section")!);

@@ -1,16 +1,18 @@
 //! Opening a data directory, and the recovery that happens on the way.
 
-use crate::config::{CONFIG, DEFAULT_CONFIG};
+use crate::config::{CONFIG, DEFAULT_CONFIG, originals_settings_at};
 use crate::dirlock::{DirLock, LockMode};
+use crate::env::OriginalsChoice;
 use crate::lease::PreviousIndex;
 use crate::rebuild::{self, PurgeFiles};
 use crate::{Env, Error, Result, io_err};
 use fotela_index::{self as index, Index, IndexFile};
 use fotela_protocol::{FORMAT_VERSION, InstanceDoc, InstanceId, LibraryDoc, LibraryId, Locator, Mode, Slug};
 use fotela_store::lock_state::{cache_epoch_path, data_epoch_path, lease_epoch_path, read_epoch, record_epoch};
+use fotela_store::s3::{Access, Client, Patience};
 use fotela_store::{
-    BlobStore, DocScope, Durability, Fence, FsFamily, FsKind, Keys, MetaStore, Passphrase, RealOps, RecoveryCode, SealedStore,
-    Stores, Typed, fs_kind,
+    BlobStore, DocScope, Durability, Fence, FsFamily, FsKind, Keys, Known, MetaStore, Passphrase, RealOps, RecoveryCode,
+    SealedStore, Storage, StoreError, Stores, Typed, Waits, fs_kind,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -306,10 +308,45 @@ fn open_store(root: &Path, cache_dir: &Path, env: &Env, fence: Fence, keys: Opti
     } else {
         Durability::Skip
     };
+    let storage = open_storage(root, keys.is_some(), env)?;
     Ok(match keys {
         None => Stores::open_fenced(root, cache_dir, durability, fence)?,
-        Some(keys) => Stores::sealed(SealedStore::open(root, cache_dir, durability, fence, keys)?)?,
+        Some(keys) => Stores::sealed(SealedStore::open(root, cache_dir, durability, fence, keys)?.with_storage(storage)?)?,
     })
+}
+
+/// The storage `[originals]` names. Nothing is asked of it here.
+fn open_storage(root: &Path, encrypted: bool, env: &Env) -> Result<Option<Arc<Storage>>> {
+    let Some(settings) = originals_settings_at(root)? else {
+        return Ok(None);
+    };
+    let refused = |why: String| Error::Environment(format!("[originals] in {CONFIG}: {why}"));
+    if !encrypted {
+        return Err(refused(
+            "only an encrypted data directory keeps its originals in a storage".into(),
+        ));
+    }
+    if env.storage.originals == OriginalsChoice::Refused {
+        return Err(refused(
+            "this version of fotela cannot keep originals in a storage yet".into(),
+        ));
+    }
+    let (key_id, secret) = Access::read_key(&settings.key_file).map_err(refused)?;
+    let access = Access {
+        endpoint: settings.endpoint,
+        region: settings.region,
+        bucket: settings.bucket,
+        folder: settings.folder,
+        key_id,
+        secret,
+    };
+    let client = Client::new(access, Patience::default()).map_err(refused)?;
+    let storage = match env.storage.originals {
+        OriginalsChoice::AtOnce => Storage::moving_at_once(client),
+        _ => Storage::new(client),
+    };
+    let limit = settings.waiting_gb.map(|gb| gb.saturating_mul(1_000_000_000));
+    Ok(Some(storage.limited(env.tuning.originals_waiting_bytes.or(limit))))
 }
 
 /// The index in `cache_dir`, encrypted when the data directory is.
@@ -722,12 +759,37 @@ impl Instance {
         }
     }
 
-    /// Whether an original is there with content of `size` bytes.
+    /// Its own stores, for reading originals apart from the writer.
+    pub fn stores_beside(&self) -> Result<Stores> {
+        Ok(self.store.beside(&self.root, &self.cache_dir, Durability::Skip)?)
+    }
+
+    /// What the storage of the originals has yet to take and to delete, once it was asked which it
+    /// has; none where they stay in the data directory. Second, why it could not be asked: then an
+    /// original counts as waiting although it may be there. Waits for the network.
+    pub fn originals_waiting(&self) -> Result<Option<(Waits, Option<String>)>> {
+        if !self.stores().is_storing() {
+            return Ok(None);
+        }
+        let asked = match self.stores().find_sent() {
+            Ok(()) => None,
+            Err(StoreError::Unreachable(why)) => Some(why),
+            Err(e) => return Err(e.into()),
+        };
+        Ok(Some((self.stores().waits()?, asked)))
+    }
+
+    /// Whether an original is there with content of `size` bytes, as far as can be said at once:
+    /// one in a storage is, unless somebody found that it is not.
     pub(crate) fn has_length(&self, lib: &LibraryId, locator: &Locator, size: u64) -> Result<bool> {
-        match self.blobs().stat(lib, locator) {
+        match self.stores().known(lib, locator) {
             // Of a length no encrypted file has.
             Err(e) if e.is_damage() => Ok(false),
-            stat => Ok(stat?.is_some_and(|stat| stat.len == size)),
+            known => Ok(match known? {
+                Known::Here(len) => len == size,
+                Known::There => true,
+                Known::Lost => false,
+            }),
         }
     }
 

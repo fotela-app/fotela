@@ -9,6 +9,8 @@
 
 use super::settle::{Pending, list_folder, look};
 use super::{DUPLICATE, FAILED, FolderStatus, IMPORTED, WatchFolder};
+use crate::watch::apply::BatchReport;
+use crate::watch::remove::ReadBack;
 use crate::{Error, Instance, Result, Writer};
 use fotela_index::WatchSeen;
 use fotela_protocol::Timestamp;
@@ -200,6 +202,46 @@ fn unchanged<T: Send + 'static>(
     })
 }
 
+/// Reads back what `report` left unproven, beside the writer, and then has those files removed.
+/// What the storage does not answer for stays unproven, and once it was silent (`away`) it is not
+/// asked again in this pass. `None` as for [`unchanged`].
+fn prove(
+    writer: &Writer,
+    read: u64,
+    cfg: &super::WatchFolder,
+    mut report: BatchReport,
+    stop: &AtomicBool,
+    away: &mut bool,
+) -> Result<Option<BatchReport>> {
+    let unproven = std::mem::take(&mut report.unproven);
+    if unproven.is_empty() {
+        return Ok(Some(report));
+    }
+    let stores = writer.run(|inst| inst.stores_beside().map_err(refused))?;
+    let mut proven = Vec::with_capacity(unproven.len());
+    for file in unproven {
+        if !*away && !stop.load(Ordering::Relaxed) {
+            match file.read_back(&stores, &cfg.library_id) {
+                ReadBack::Away => *away = true,
+                read => {
+                    proven.push((file, read));
+                    continue;
+                }
+            }
+        }
+        report.unproven.push(file);
+    }
+    if proven.is_empty() {
+        return Ok(Some(report));
+    }
+    let cfg = cfg.clone();
+    let more = unchanged(writer, read, move |inst| inst.watch_proven(&cfg, proven))?;
+    Ok(more.map(|more| {
+        report.add(more);
+        report
+    }))
+}
+
 /// An error of reading `watch.json` while the watcher runs, as a refusal:
 /// inside [`Writer::run`] any other error would stop the writer for good.
 fn refused(e: Error) -> Error {
@@ -281,6 +323,8 @@ fn pass(writer: &Writer, state: &mut State, stop: &AtomicBool, progress: &dyn Fn
         let mut changed = false;
         let mut problem: Option<String> = None;
         let mut deferred = 0u64;
+        // In the library, and staying in the folder until the storage of the originals answers.
+        let (mut away, mut unproven) = (false, 0u64);
 
         if !seen_now.gone.is_empty() {
             let (dir, gone) = (folder.cfg.dir.clone(), seen_now.gone.clone());
@@ -326,10 +370,20 @@ fn pass(writer: &Writer, state: &mut State, stop: &AtomicBool, progress: &dyn Fn
             }
             let folder = &mut state.folders[at];
             let cfg = folder.cfg.clone();
-            match unchanged(writer, read, move |inst| inst.watch_import_as(&cfg, &chunk, restore)) {
+            let (lib, bytes) = (cfg.library_id.clone(), chunk.iter().flatten().map(|e| e.size).sum());
+            // Kept until these wait themselves.
+            let applied = unchanged(writer, read, |inst| inst.stores_beside())
+                .and_then(|stores| {
+                    let Some(stores) = stores else { return Ok(None) };
+                    let _promised = stores.promise(&lib, bytes)?.ok_or(Error::StorageBehind)?;
+                    unchanged(writer, read, move |inst| inst.watch_import_as(&cfg, &chunk, restore))
+                })
+                .and_then(|report| report.map_or(Ok(None), |report| prove(writer, read, &folder.cfg, report, stop, &mut away)));
+            match applied {
                 Ok(Some(report)) => {
                     changed |= !report.recorded.is_empty() || !report.removed.is_empty();
                     deferred += report.deferred.len() as u64;
+                    unproven += report.unproven.len() as u64;
                     for (path, row) in report.recorded {
                         match row.outcome.as_str() {
                             IMPORTED => folder.status.imported += 1,
@@ -365,8 +419,12 @@ fn pass(writer: &Writer, state: &mut State, stop: &AtomicBool, progress: &dyn Fn
             }
         }
         folder.status.reachable = true;
-        folder.status.problem = problem;
-        folder.status.waiting = seen_now.waiting as u64 + deferred;
+        folder.status.problem = problem.or_else(|| {
+            away.then(|| "the storage of the originals does not answer; files that are in the library stay in the folder".into())
+        });
+        // Those that are unproven are not waited for: that may take days.
+        any_waiting |= seen_now.waiting as u64 + deferred > 0;
+        folder.status.waiting = seen_now.waiting as u64 + deferred + unproven;
         folder.status.last_scan = Some(now_timestamp());
         folder.unlisted = listing.unlisted;
         // Everything the folder holds has been dealt with once.
@@ -379,7 +437,6 @@ fn pass(writer: &Writer, state: &mut State, stop: &AtomicBool, progress: &dyn Fn
             }
             folder.baseline = true;
         }
-        any_waiting |= folder.status.waiting > 0;
     }
     Ok(any_waiting)
 }

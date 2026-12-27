@@ -23,8 +23,12 @@ const UPLOADS: &str = "/api/v1/libraries/family/uploads";
 /// What the operator writes; it is in force after a start or [`reload`].
 fn configure(cli: &Cli, look_only: impl std::fmt::Display) {
     let socket = cli.dir.path().join("op.sock");
-    let text = format!("[operator]\nsocket = {socket:?}\nlook_only = {look_only}\n");
-    std::fs::write(cli.data().join("config.toml"), text).unwrap();
+    let config = cli.data().join("config.toml");
+    let text = std::fs::read_to_string(&config).unwrap_or_default();
+    // Where the originals are stays.
+    let kept = text.find("[originals]").map_or("", |at| &text[at..]);
+    let text = format!("[operator]\nsocket = {socket:?}\nlook_only = {look_only}\n{kept}");
+    std::fs::write(config, text).unwrap();
 }
 
 /// Set look only and have the running server read it.

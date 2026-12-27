@@ -41,7 +41,7 @@ use axum::{Extension, Json, RequestExt, Router};
 use fotela_core::upload::UploadId;
 use fotela_core::{Error, Fixable, FixedSettings, Instance, Shown, ThumbSize, Viewer, Writer, time_zone};
 use fotela_protocol::family::FamilyDoc;
-use fotela_protocol::{AccountsDoc, LibraryDoc, LibraryId, LinksDoc, Op};
+use fotela_protocol::{AccountsDoc, ContentHash, LibraryDoc, LibraryId, LinksDoc, Op};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
@@ -143,6 +143,9 @@ pub(crate) struct App {
     /// Imports from the watched folders; it runs with none as well, lives as
     /// long as the server, and reads `watch.json` again on `reload`.
     pub(crate) watch: fotela_core::watch::run::WatchHandle,
+    pub(crate) wanted: crate::wanted::Wanted,
+    /// Where the originals go to a storage.
+    pub(crate) mover: Option<fotela_core::mover::MoverHandle>,
     /// Decoding a photo takes a core and tens of megabytes; a grid asks for
     /// dozens at once.
     pub(crate) decoders: Semaphore,
@@ -444,6 +447,10 @@ pub(crate) mod code {
     /// 503 for a change while whoever runs the server has it look only: nothing about what was
     /// asked, which can be asked again later.
     pub(crate) const LOOK_ONLY: &str = "look_only";
+    /// The storage of the originals does not answer.
+    pub(crate) const STORAGE_AWAY: &str = "storage_away";
+    /// Too many originals wait for it.
+    pub(crate) const STORAGE_BEHIND: &str = "storage_behind";
     /// 403 to a guest whose collect link is switched off.
     pub(crate) const LINK_OFF: &str = "link_off";
     /// 403 to a guest whose collect link has ended.
@@ -550,7 +557,21 @@ impl From<Error> for Failure {
     fn from(e: Error) -> Self {
         match e {
             Error::LookOnly => look_only(),
+            Error::StorageBehind => Failure(
+                StatusCode::SERVICE_UNAVAILABLE,
+                Message::coded(code::STORAGE_BEHIND, e.to_string()),
+            ),
             Error::Rejected(message) => Failure(StatusCode::BAD_REQUEST, message.into()),
+            e if e.is_storage_away() => {
+                eprintln!("error: {e}");
+                Failure(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Message::coded(
+                        code::STORAGE_AWAY,
+                        "the storage of the originals cannot be reached; try again later",
+                    ),
+                )
+            }
             other => {
                 eprintln!("error: {other}");
                 Failure(
@@ -673,7 +694,12 @@ async fn thumbnail(
     let missing = || Failure(StatusCode::NOT_FOUND, "no thumbnail".into());
     let size = ThumbSize::from_edge(edge).ok_or_else(missing)?;
     let trashed = q.trash.as_deref() == Some("1");
-    let thumb = {
+    // Whoever waits for a decoder may wait for the storage of the originals. What is there does not.
+    let id = asset_id.clone();
+    let kept = blocking(&app, move |v| v.kept_thumbnail(&id, size, trashed)).await?;
+    let thumb = if kept.is_some() {
+        kept
+    } else {
         let _permit = app.decoders.acquire().await.map_err(|_| missing())?;
         blocking(&app, move |v| {
             if trashed {
@@ -2299,6 +2325,13 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
         .map_err(std::io::Error::other)?;
     upload::say_sweep(&swept);
     let watch = fotela_core::watch::run::WatchHandle::start(writer.clone()).map_err(std::io::Error::other)?;
+    let app_later = Arc::<std::sync::OnceLock<std::sync::Weak<App>>>::default();
+    let asked = app_later.clone();
+    let is_used_up = move |lib: &LibraryId, of: &ContentHash| {
+        let app = asked.get().and_then(std::sync::Weak::upgrade);
+        app.is_some_and(|app| crate::wanted::is_used_up(&app, lib, of))
+    };
+    let mover = fotela_core::mover::MoverHandle::start(&writer, Box::new(is_used_up)).map_err(std::io::Error::other)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_io()
         .enable_time()
@@ -2351,6 +2384,8 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             viewer,
             writer,
             watch,
+            wanted: Default::default(),
+            mover,
             decoders: Semaphore::new(cores.min(8)),
             reach: reach.clone(),
             listeners: Listeners::new(Duration::from_millis(listen_keep_ms)),
@@ -2383,6 +2418,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             links: RwLock::new(Arc::new(links)),
             family: RwLock::new(Arc::new(family)),
         });
+        let _ = app_later.set(Arc::downgrade(&app));
         upload::sweep_every(app.writer.clone(), sweep_every_ms);
         invitations::tidy_every(app.clone(), sweep_every_ms);
         crate::resources::sample_every(app.clone());
@@ -2761,6 +2797,8 @@ pub(crate) mod tests {
                 viewer,
                 writer,
                 watch,
+                wanted: Default::default(),
+                mover: None,
                 decoders: Semaphore::new(2),
                 reach: reach.clone(),
                 listeners: Listeners::new(Duration::from_secs(120)),

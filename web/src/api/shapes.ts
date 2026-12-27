@@ -99,6 +99,8 @@ export const session = object({
   setup: bool,
   no_login: bool,
   "look_only?": bool,
+  /** The storage of the originals does not answer: what is only there cannot be opened. */
+  "storage_away?": bool,
   "sign_in?": object({ name: str }),
   "account?": account,
   "confirmed_s?": num,
@@ -224,6 +226,8 @@ export const facesState = object({
   progress: object({ done: num, total: num, running: bool }),
   "waiting?": photosWaiting,
   counts: faceCounts,
+  // What another model has to fetch from the storage of the originals.
+  "fetch_bytes?": num,
 });
 export type FacesState = Infer<typeof facesState>;
 
@@ -554,6 +558,7 @@ export const serverState = object({
   folder_dialog: bool,
   /** What whoever runs the server has fixed, by name: a change to it is refused with the code `fixed`. */
   fixed: list(str),
+  "originals?": object({ waiting: num, waiting_bytes: num, "oldest?": str, late: bool, to_delete: num, "trouble?": str, away: bool, "trouble_since?": str, damaged: num }),
 });
 export type ServerState = Infer<typeof serverState>;
 
@@ -802,6 +807,8 @@ export const searchModel = object({
   "switch?": searchSwitch,
   "download?": object({ model: str, done: num, total: num }),
   "download_failed?": object({ model: str, reason: str }),
+  // What another model has to fetch from the storage of the originals.
+  "fetch_bytes?": num,
   packs: list(searchPack),
   speeds: list(str),
   // Photo workers look at the photos: of the speeds, only whether it is paused matters.

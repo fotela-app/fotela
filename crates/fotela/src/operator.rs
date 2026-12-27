@@ -16,6 +16,7 @@
 //! in is never written to the log, and neither is a token.
 
 use crate::console::Kind;
+use crate::console::{StorageState, storage_state};
 use crate::resources::originals_bytes;
 use crate::serve::{App, blocking};
 use fotela_core::links::NoFirstLink;
@@ -92,6 +93,9 @@ struct State {
     fixed: Vec<&'static str>,
     /// The originals in the data directory, those in the trash too; an external library's are not.
     photo_bytes: u64,
+    /// What waits for the storage, where the originals go to one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    originals: Option<StorageState>,
     backup: BackupState,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_failure: Option<Failed>,
@@ -330,6 +334,7 @@ async fn state(app: &Arc<App>) -> Result<State, Refused> {
         },
         fixed: app.fixed.names(),
         photo_bytes: originals_bytes(app, &libraries),
+        originals: storage_state(app).await.map_err(|_| Refused::Failed)?,
         backup: app.backup.for_operator(),
         last_failure: app.jobs.last_failure().map(|(job, time)| Failed { job, time }),
     })

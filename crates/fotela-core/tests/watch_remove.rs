@@ -5,7 +5,7 @@ use crate::common;
 
 use common::*;
 use fotela_core::watch::Entry;
-use fotela_core::watch::remove::{Removal, remove_sources};
+use fotela_core::watch::remove::{Removal, read_back, remove_one, remove_sources};
 use fotela_core::{FileOutcome, Instance};
 use fotela_protocol::{ContentHash, LibraryId};
 use std::path::{Path, PathBuf};
@@ -47,7 +47,19 @@ impl Phone {
         (entry(&self.dir, rel), files[0].content_hash.clone().unwrap())
     }
     fn remove(&self, files: &[(Entry, ContentHash)]) -> Vec<Removal> {
-        remove_sources(&self.inst, &self.lib, &self.dir, files).unwrap()
+        let removals = remove_sources(&self.inst, &self.lib, &self.dir, files).unwrap();
+        let each = removals.into_iter().zip(files);
+        each.map(|(removal, file)| match removal {
+            Removal::NotReadBack => self.read_back_and_remove(file),
+            removal => removal,
+        })
+        .collect()
+    }
+    /// What the watcher does with a file whose original is in a storage.
+    fn read_back_and_remove(&self, (entry, hash): &(Entry, ContentHash)) -> Removal {
+        let at = self.sandbox.locator_of(hash);
+        let read = read_back(&self.inst.stores_beside().unwrap(), &self.lib, &at, hash);
+        remove_one(&self.inst, &self.lib, &self.dir, entry, hash, Some((&at, read))).unwrap()
     }
     fn stored(&self) -> PathBuf {
         let mut originals = self.sandbox.original_files();

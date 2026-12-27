@@ -425,20 +425,23 @@ impl UploadArea {
     /// `(free, total)` bytes of the filesystem of the library's originals, free
     /// as for an unprivileged writer; `None` where that is not known (not Unix).
     pub fn space(&self, lib: &LibraryId) -> Result<Option<(u64, u64)>> {
-        let root = &self.area(lib)?.originals;
-        #[cfg(unix)]
-        {
-            let st = rustix::fs::statvfs(root).map_err(|e| io_err(root)(e.into()))?;
-            Ok(Some((
-                st.f_bavail.saturating_mul(st.f_frsize),
-                st.f_blocks.saturating_mul(st.f_frsize),
-            )))
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = root;
-            Ok(None)
-        }
+        space_at(&self.area(lib)?.originals)
+    }
+}
+/// `(free, total)` bytes of the filesystem `root` is on, see [`UploadArea::space`].
+pub(crate) fn space_at(root: &std::path::Path) -> Result<Option<(u64, u64)>> {
+    #[cfg(unix)]
+    {
+        let st = rustix::fs::statvfs(root).map_err(|e| io_err(root)(e.into()))?;
+        Ok(Some((
+            st.f_bavail.saturating_mul(st.f_frsize),
+            st.f_blocks.saturating_mul(st.f_frsize),
+        )))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = root;
+        Ok(None)
     }
 }
 

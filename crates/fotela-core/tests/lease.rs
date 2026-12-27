@@ -57,7 +57,7 @@ impl Nfs {
             lock: LockChoice::Auto,
             cache_root: Some(self.cache(cache)),
             fstype_data: Some("nfs".into()),
-            ..StorageOptions::default()
+            ..env(0).storage
         };
         e.tuning.lease_ttl_ms = TTL_MS;
         e.warn = Box::new(|_| {});

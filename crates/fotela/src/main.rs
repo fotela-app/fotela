@@ -48,12 +48,15 @@ mod sign_in;
 mod signals;
 mod throttle;
 mod upload;
+mod wanted;
 mod watched;
 mod workers;
 
 use clap::{Args, Parser, Subcommand};
 use fotela_core::watch::config::Named;
-use fotela_core::{Env, Error, ExternalFolder, FsChecks, Instance, LockChoice, MergePair, Resolved, ScanOptions, VerifyOptions};
+use fotela_core::{
+    Env, Error, ExternalFolder, FsChecks, Instance, LockChoice, MergePair, OriginalsChoice, Resolved, ScanOptions, VerifyOptions,
+};
 use fotela_protocol::Op;
 use serde::Serialize;
 use std::path::PathBuf;
@@ -617,6 +620,8 @@ fn env() -> Result<Env, Failure> {
                 "upload_pair_wait_ms" => t.upload_pair_wait_ms = number,
                 "upload_abandon_ms" => t.upload_abandon_ms = number,
                 "upload_sweep_every_ms" => t.upload_sweep_every_ms = number,
+                "originals_pause_ms" => t.originals_pause_ms = number,
+                "originals_waiting_bytes" => t.originals_waiting_bytes = Some(number),
                 "upload_recent_ms" => t.upload_recent_ms = number,
                 "trash_empty_first_ms" => t.trash_empty_first_ms = number,
                 "trash_empty_every_ms" => t.trash_empty_every_ms = number,
@@ -672,6 +677,11 @@ fn env() -> Result<Env, Failure> {
         let path = std::path::absolute(&value).map_err(|e| Failure::Usage(format!("FOTELA_MEMORY_DIR: {e}")))?;
         env.storage.memory_dir = Some(path);
     }
+    env.storage.originals = match set("FOTELA_DEBUG_ORIGINALS").as_deref() {
+        Some("on") => OriginalsChoice::Moved,
+        Some("at_once") => OriginalsChoice::AtOnce,
+        _ => OriginalsChoice::Refused,
+    };
     if let Some(value) = set("FOTELA_FS_CHECKS") {
         env.storage.fs_checks = match value.as_str() {
             "warn" => FsChecks::Warn,
@@ -1783,7 +1793,14 @@ fn run(cli: Cli) -> Result<bool, Failure> {
             let answer = operator_cli::ask(&settings.socket, question).map_err(Failure::Usage)?;
             print(json, &answer, || say(&answer));
         }
-        Command::Originals { command } => return originals_cli::run(command, json),
+        Command::Originals { command } => {
+            return match command {
+                originals_cli::OriginalsCommand::Check(args) => originals_cli::check(args, json),
+                originals_cli::OriginalsCommand::Status => {
+                    originals_cli::status(&Instance::open_read_only(&data()?, env()?)?, json)
+                }
+            };
+        }
         Command::Debug {
             command: DebugCommand::Routes,
         } => {

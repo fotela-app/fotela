@@ -315,6 +315,21 @@ describe("the states", () => {
     expect(screen.getByText(/timeline family/)).toBeTruthy();
   });
 
+  it("says that videos and full-size photos cannot be opened while their storage is away, and what is wrong to an administrator", async () => {
+    const line = /can’t be opened or downloaded right now/;
+    const now = world();
+    const { client } = open("/photos/family", now);
+    await screen.findByText(/timeline family/);
+    expect(screen.queryByText(line)).toBeNull();
+    const asks = async (account: unknown) => {
+      now.session = { setup: false, no_login: false, storage_away: true, account };
+      await act(async () => client.refetchQueries({ queryKey: ["session"] }));
+      return within(await screen.findByText(line)).queryByRole("link", { name: "See what is wrong" });
+    };
+    expect(await asks(member)).toBeNull();
+    expect((await asks({ ...member, role: "administrator" }))?.getAttribute("href")).toContain("/settings/server");
+  });
+
   it("shows the unreachable bar when the server cannot be reached, and reads again from its button", async () => {
     const { client } = open("/photos/family", world());
     await screen.findByText(/timeline family/);

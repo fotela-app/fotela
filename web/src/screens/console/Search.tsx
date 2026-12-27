@@ -423,6 +423,11 @@ function AskDialog({
                 : t("search.downloadAsk", { model: asking.pack.name, size: formatBytes(asking.pack.size), current })
               : t("search.deleteAsk", { model: asking.pack.name })}
         </p>
+        {asking.what === "delete" || model.fetch_bytes === undefined ? null : (
+          <p className="m-0" data-format>
+            {t("server.farFetch", { size: formatBytes(model.fetch_bytes) })}
+          </p>
+        )}
         {asking.what !== "delete" && model.helper.slow_cpu === true ? <SlowCpu model={model} /> : null}
         <div className="flex flex-wrap justify-end gap-2">
           <Button onClick={onClose}>{t("common.cancel")}</Button>

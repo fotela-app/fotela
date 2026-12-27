@@ -54,6 +54,7 @@ pub const ALL: &[&str] = &[
     "join.account_written",
     "join.family_written",
     "guest.imported",
+    "mover.sent",
 ];
 
 /// The point, which time it is reached, and the pause instead of an exit.

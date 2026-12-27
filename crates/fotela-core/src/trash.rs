@@ -200,7 +200,8 @@ fn retry_one(inst: &Instance, lib: &LibraryId, leftover: &Leftover, remove: bool
     if index::find_blob(conn, lib, &leftover.content_hash)?.is_some() || index::blob_at(conn, lib, &leftover.locator)?.is_some() {
         return Ok(Retried::Skipped);
     }
-    let mut file = match inst.blobs().open(lib, &leftover.locator) {
+    // Of one in a storage only the file here can be left behind: deleting it there is noted.
+    let mut file = match inst.stores().open_here(lib, &leftover.locator) {
         Ok(f) => f,
         Err(StoreError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => return Ok(Retried::Skipped),
         Err(StoreError::Io { source, .. }) => return Ok(Retried::Stays(source.to_string())),

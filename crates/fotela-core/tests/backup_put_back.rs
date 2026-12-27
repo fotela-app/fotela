@@ -66,7 +66,7 @@ impl World {
         Env {
             storage: StorageOptions {
                 backup_tool: self.tool_dir.clone(),
-                ..StorageOptions::default()
+                ..env(0).storage
             },
             ..env(n)
         }

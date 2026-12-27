@@ -8,5 +8,6 @@ mod plain;
 mod probe;
 mod restic;
 mod sealed;
+mod sealed_storage;
 mod stores;
 mod vectors;

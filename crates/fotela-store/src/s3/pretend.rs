@@ -25,10 +25,16 @@ pub struct Trouble {
     pub lost_parts: u32,
     /// So many requests are answered with this status, and nothing is done.
     pub refuse: Option<(u32, u16)>,
+    /// Requests with this method, or all with "", are answered with this status and code.
+    pub deny: Option<(&'static str, u16, &'static str)>,
     /// Every connection is closed at once.
     pub away: bool,
+    /// It answers so many more requests and is away then.
+    pub leaves_after: Option<u32>,
     /// Requests are read and never answered.
     pub silent: bool,
+    /// A write is done, and answered only after this long.
+    pub slow_answers: Option<Duration>,
     /// It has room for so many bytes. A body that does not fit breaks the connection part way.
     pub room: Option<u64>,
     /// A file is sent only up to this many bytes, and then the connection is closed.
@@ -60,6 +66,7 @@ struct State {
     trouble: Trouble,
     /// `PUT name`, one for each request that was understood.
     asked: Vec<String>,
+    connections: usize,
 }
 
 pub struct Pretend {
@@ -135,6 +142,11 @@ impl Pretend {
     /// How many files were begun in parts and neither finished nor given up.
     pub fn unfinished(&self) -> usize {
         self.state().uploads.len()
+    }
+
+    /// How many connections were made to it.
+    pub fn connections(&self) -> usize {
+        self.state().connections
     }
 
     /// What was asked since the last call: the method, the name and the query.
@@ -276,13 +288,23 @@ fn wait(stop: &AtomicBool) {
 fn serve(stream: TcpStream, state: &Mutex<State>, stop: &AtomicBool) -> io::Result<()> {
     let mut from = BufReader::new(stream.try_clone()?);
     let mut to = stream;
-    if state.lock().unwrap().trouble.away {
-        return Ok(());
+    {
+        let mut state = state.lock().unwrap();
+        state.connections += 1;
+        if state.trouble.away {
+            return Ok(());
+        }
     }
     while let Some(asked) = read_head(&mut from)? {
         let trouble = state.lock().unwrap().trouble.clone();
         if trouble.away {
             return Ok(());
+        }
+        if let Some(left) = &mut state.lock().unwrap().trouble.leaves_after {
+            if *left == 0 {
+                return Ok(());
+            }
+            *left -= 1;
         }
         if trouble.silent {
             wait(stop);
@@ -342,6 +364,12 @@ fn serve(stream: TcpStream, state: &Mutex<State>, stop: &AtomicBool) -> io::Resu
                 return Ok(());
             }
         }
+        if let Some(slow) = trouble
+            .slow_answers
+            .filter(|_| asked.method != "GET" && asked.method != "HEAD")
+        {
+            std::thread::sleep(slow);
+        }
         let bodyless = asked.method == "HEAD" || answer.status == 204;
         let mut head = format!("HTTP/1.1 {} As told\r\n", answer.status);
         for (name, value) in &answer.headers {
@@ -399,6 +427,11 @@ fn before(asked: &Asked, state: &mut State) -> Option<Answer> {
         *times -= 1;
         return Some(refusal(*status, "AsTold"));
     }
+    if let Some((method, status, code)) = state.trouble.deny
+        && asked.method.starts_with(method)
+    {
+        return Some(refusal(status, code));
+    }
     let last_step = asked.method == "POST" && asked.parameter("uploadId").is_some();
     let replaces = match last_step {
         true => state.trouble.replaces_parts,
@@ -428,16 +461,18 @@ fn act(asked: &Asked, body: Vec<u8>, state: &mut State) -> Answer {
             {
                 *byte ^= 1;
             }
-            let from = asked
-                .header("range")
-                .and_then(|r| r.strip_prefix("bytes=")?.strip_suffix('-')?.parse().ok());
-            match from {
-                Some(from) if from >= file.len() => refusal(416, "InvalidRange"),
-                Some(from) => Answer {
-                    status: 206,
-                    headers: vec![("content-range", format!("bytes {from}-{}/{}", file.len() - 1, file.len()))],
-                    body: file.split_off(from),
-                },
+            let range = asked.header("range").and_then(|r| r.strip_prefix("bytes=")?.split_once('-'));
+            let range = range.and_then(|(from, to)| Some((from.parse::<usize>().ok()?, to.parse::<usize>().ok())));
+            match range {
+                Some((from, _)) if from >= file.len() => refusal(416, "InvalidRange"),
+                Some((from, to)) => {
+                    let to = to.map_or(file.len(), |to| file.len().min(to + 1));
+                    Answer {
+                        status: 206,
+                        headers: vec![("content-range", format!("bytes {from}-{}/{}", to - 1, file.len()))],
+                        body: file[from..to].to_vec(),
+                    }
+                }
                 None => Answer {
                     status: 200,
                     headers: vec![("content-length", file.len().to_string())],

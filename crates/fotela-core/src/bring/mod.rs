@@ -25,7 +25,7 @@ use crate::{Error, GroupItem, Instance, Result};
 use files::{Ended, Pass, Place};
 use fotela_protocol::LibraryId;
 use fotela_sources::{Found, Given, Item, Source, Stop};
-use fotela_store::UploadArea;
+use fotela_store::{Stores, UploadArea};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Photos whose values are recorded in one go.
@@ -35,17 +35,25 @@ const PHOTOS_AT_ONCE: usize = 200;
 pub trait Hands {
     /// Run `f` on the instance. An error other than [`Error::Rejected`] stops a server's writer.
     fn run<T: Send + 'static>(&self, f: impl FnOnce(&Instance) -> Result<T> + Send + 'static) -> Result<T>;
+    /// Whether originals are moved to their storage meanwhile, so that waiting for it helps.
+    fn are_moved(&self) -> bool;
 }
 
 impl Hands for Instance {
     fn run<T: Send + 'static>(&self, f: impl FnOnce(&Instance) -> Result<T> + Send + 'static) -> Result<T> {
         f(self)
     }
+    fn are_moved(&self) -> bool {
+        false
+    }
 }
 
 impl Hands for Writer {
     fn run<T: Send + 'static>(&self, f: impl FnOnce(&Instance) -> Result<T> + Send + 'static) -> Result<T> {
         Writer::run(self, f)
+    }
+    fn are_moved(&self) -> bool {
+        true
     }
 }
 
@@ -71,6 +79,7 @@ pub struct Progress {
 struct Setup {
     lib: LibraryId,
     area: UploadArea,
+    stores: Stores,
     batch_files: usize,
     batch_bytes: u64,
     room: u64,
@@ -132,7 +141,7 @@ pub fn bring(
             break;
         }
         let batch = &coming[done..done + batch_len(&coming[done..], &setup)];
-        let (places, ended) = pass.batch(batch)?;
+        let (places, ended) = pass.batch(batch, &mut || go_on(progress(Step::Files, done, coming.len())))?;
         done += batch.len();
         for (photo, places) in batch.iter().zip(places) {
             for place in places {
@@ -191,6 +200,7 @@ fn setup(inst: &Instance, slug: &str, apply: bool) -> Result<Setup> {
     Ok(Setup {
         lib: lib.library_id.clone(),
         area: inst.stores().upload_area(),
+        stores: inst.stores_beside()?,
         batch_files: tuning.batch_files,
         batch_bytes: tuning.batch_bytes,
         room: tuning.bring_room,

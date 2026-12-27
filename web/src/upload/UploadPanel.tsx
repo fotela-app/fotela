@@ -53,6 +53,7 @@ function Reason({ failure }: { failure: Failure }) {
 
 function titleOf(run: Uploads, names: string): string {
   if (run.paused) return t("upload.waitingForLogin");
+  if (run.behind) return t("upload.waitingForStorage");
   if (run.running) {
     return run.finished < run.total ? t("upload.uploading", { at: run.finished + 1, total: run.total }) : t("upload.finishing");
   }
@@ -90,6 +91,7 @@ export function UploadPanel() {
             {title}
           </h2>
           {large && run.running ? <p className="m-0 text-sm break-words text-muted">{t("upload.to", { name: names })}</p> : null}
+          {run.behind && !run.paused ? <p className="m-0 text-sm break-words">{t("upload.storageBehind")}</p> : null}
           {!run.running && run.already > 0 ? (
             <p data-format className="m-0 text-sm text-muted">
               {t(run.added > 0 ? "upload.alreadyMore" : "upload.already", { count: run.already })}
@@ -183,7 +185,7 @@ export function UploadPanel() {
         </div>
       ) : null}
       {/* Said once when it begins and once when it ends, not for every file. */}
-      <output className="sr-only">{run.running && !run.paused ? t("upload.to", { name: names }) : title}</output>
+      <output className="sr-only">{run.running && !run.paused && !run.behind ? t("upload.to", { name: names }) : title}</output>
     </section>
   );
 }

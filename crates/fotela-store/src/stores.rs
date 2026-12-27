@@ -2,18 +2,20 @@
 //! from the user's folder, everything else from the plain store.
 
 use crate::backup::places::Places;
+use crate::s3::{Cause, Ill};
 use crate::upload::Area;
 use crate::vectors::Tables;
 use crate::{
     BlobRead, BlobStat, BlobStore, Capabilities, Committed, DerivedStore, DocScope, Durability, ExternalStore, Fence,
-    JournalEntry, JournalInfo, Keys, MetaStore, NameHint, PlainStore, Result, SealedStore, SearchFolder, SegmentText,
-    SessionsFile, Staged, StoreError, UploadArea, UploadId,
+    JournalEntry, JournalInfo, Keys, Known, MetaStore, Moved, NameHint, PlainStore, Promised, Result, SealedStore, SearchFolder,
+    SegmentText, SessionsFile, Staged, StoreError, UploadArea, UploadId, Waiting, Waits,
 };
 use crate::{FsChecks, ProbeOps, probe_dir};
 use fotela_protocol::{AssetId, ContentHash, LibraryDoc, LibraryId, Locator, SidecarKey};
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use zeroize::Zeroizing;
 
 /// A store of the data directory's own files, plain or encrypted. The whole directory is one or
@@ -103,7 +105,9 @@ impl Stores {
             Mode::Plain(_) => Self::open_in(root, cache_dir, durability),
             Mode::Sealed(store) => {
                 let keys = store.keys().clone();
-                SealedStore::open(root, cache_dir, durability, Fence::new(), keys).and_then(Self::sealed)
+                SealedStore::open(root, cache_dir, durability, Fence::new(), keys)
+                    .and_then(|new| new.with_storage(store.storage()))
+                    .and_then(Self::sealed)
             }
         }
     }
@@ -224,7 +228,9 @@ impl Stores {
         };
         match &self.mode {
             Mode::Plain(_) => Self::open_fenced(root, root, durability, fence),
-            Mode::Sealed(store) => SealedStore::open(root, root, durability, fence, store.keys().clone()).and_then(Self::sealed),
+            Mode::Sealed(store) => SealedStore::open(root, root, durability, fence, store.keys().clone())
+                .and_then(|new| new.with_storage(store.storage()))
+                .and_then(Self::sealed),
         }
     }
 
@@ -290,6 +296,184 @@ impl Stores {
     ) -> Result<Option<Locator>> {
         self.refuse_external(lib)?;
         self.own().find_original(lib, hash, purged, near)
+    }
+
+    /// The encrypted store of a data directory whose originals go to a storage.
+    fn stored(&self) -> Option<&SealedStore> {
+        match &self.mode {
+            Mode::Sealed(store) if store.storage().is_some() => Some(store),
+            _ => None,
+        }
+    }
+
+    /// Whether there is a storage for originals.
+    pub fn is_storing(&self) -> bool {
+        self.stored().is_some()
+    }
+
+    /// Whether the originals of `lib` go to a storage. Those of an external library never do.
+    pub fn has_storage(&self, lib: &LibraryId) -> bool {
+        self.stored().is_some() && !self.external.contains_key(lib)
+    }
+
+    fn storing(&self, lib: &LibraryId) -> Result<&SealedStore> {
+        self.refuse_external(lib)?;
+        self.stored()
+            .ok_or(StoreError::Unsupported("moving originals: there is no storage"))
+    }
+
+    /// See [`SealedStore::move_original`].
+    pub fn move_original(&self, lib: &LibraryId, loc: &Locator) -> Result<Moved> {
+        self.storing(lib)?.move_original(lib, loc)
+    }
+
+    /// See [`SealedStore::leaving`].
+    pub fn leaving(&self, lib: &LibraryId) -> Result<Vec<Locator>> {
+        self.storing(lib)?.leaving(lib)
+    }
+
+    /// See [`SealedStore::let_go`].
+    pub fn let_go(&self, lib: &LibraryId, loc: &Locator) -> Result<()> {
+        self.storing(lib)?.let_go(lib, loc)
+    }
+
+    /// For the mover: a store of its own that may write as long as this one may; none where there
+    /// is no storage.
+    pub fn moving(&self) -> Result<Option<Self>> {
+        self.stored().map(|_| self.again()).transpose()
+    }
+
+    /// See [`Storage::stir`].
+    pub fn stir_mover(&self) {
+        if let Some(storage) = self.stored().and_then(SealedStore::storage) {
+            storage.stir();
+        }
+    }
+
+    /// See [`Storage::wait`].
+    pub fn wait_for_mover(&self, most: Duration) {
+        if let Some(storage) = self.stored().and_then(SealedStore::storage) {
+            storage.wait(most);
+        }
+    }
+
+    /// See [`SealedStore::send_anew`].
+    pub fn send_anew(&self, lib: &LibraryId, loc: &Locator) -> Result<()> {
+        self.storing(lib)?.send_anew(lib, loc)
+    }
+
+    /// See [`SealedStore::waiting`].
+    pub fn waiting(&self, lib: &LibraryId) -> Result<Vec<Waiting>> {
+        self.storing(lib)?.waiting(lib)
+    }
+
+    /// Room for `bytes` more in `lib` among the originals that wait for the storage; none while too
+    /// many wait. Where originals stay in the data directory there is always room.
+    pub fn promise(&self, lib: &LibraryId, bytes: u64) -> Result<Option<Promised>> {
+        match self.stored() {
+            Some(store) if self.has_storage(lib) => store.promise(bytes),
+            _ => Ok(Some(Promised::default())),
+        }
+    }
+
+    /// See [`SealedStore::waits`].
+    pub fn waits(&self) -> Result<Waits> {
+        self.stored().map_or(Ok(Waits::default()), SealedStore::waits)
+    }
+
+    /// What is wrong with the storage, as far as its answers tell.
+    pub fn storage_ill(&self) -> Option<Ill> {
+        self.stored()?.storage()?.client.health().now()
+    }
+
+    /// Why the storage did not store the newest file that it did not.
+    pub fn storage_stores_nothing_by(&self) -> Option<Cause> {
+        self.stored()?.storage()?.client.health().stores_nothing_by()
+    }
+
+    /// See [`Storage::greet`].
+    pub fn greet_storage(&self) {
+        if let Some(storage) = self.stored().and_then(SealedStore::storage) {
+            storage.greet();
+        }
+    }
+
+    /// See [`Storage::greeted_in`].
+    pub fn storage_greeted_in(&self, pause: Duration) -> Duration {
+        let storage = self.stored().and_then(SealedStore::storage);
+        storage.map_or(pause, |storage| storage.greeted_in(pause))
+    }
+
+    /// See [`Storage::failed_reads`]; 0 without a storage.
+    pub fn failed_reads(&self) -> u64 {
+        let storage = self.stored().and_then(SealedStore::storage);
+        storage.map_or(0, |storage| storage.failed_reads())
+    }
+
+    /// See [`SealedStore::find_sent`].
+    pub fn find_sent(&self) -> Result<()> {
+        self.stored().map_or(Ok(()), SealedStore::find_sent)
+    }
+
+    /// The same as [`open_library`](Self::open_library) for a library that is not external.
+    pub fn open_own_library(&self, doc: &LibraryDoc) {
+        self.own().open_library(doc);
+    }
+
+    /// See [`SealedStore::send_original`].
+    pub fn send_original(&self, lib: &LibraryId, loc: &Locator) -> Result<Moved> {
+        self.storing(lib)?.send_original(lib, loc)
+    }
+
+    /// See [`SealedStore::drop_sent`].
+    pub fn drop_sent(&self, lib: &LibraryId, loc: &Locator) -> Result<bool> {
+        self.storing(lib)?.drop_sent(lib, loc)
+    }
+
+    /// See [`Storage::is_tight`].
+    pub fn is_tight(&self) -> Result<bool> {
+        self.stored().map_or(Ok(false), SealedStore::is_tight)
+    }
+
+    /// See [`SealedStore::give_up_parts`].
+    pub fn give_up_parts(&self, libraries: &[LibraryId]) -> Result<()> {
+        libraries.iter().try_for_each(|lib| self.storing(lib)?.give_up_parts(lib))
+    }
+
+    /// See [`SealedStore::lengths`].
+    pub fn lengths(&self, lib: &LibraryId) -> Result<HashMap<Locator, Option<u64>>> {
+        self.storing(lib)?.lengths(lib)
+    }
+
+    /// What can be said of an original without waiting for the network.
+    pub fn known(&self, lib: &LibraryId, loc: &Locator) -> Result<Known> {
+        match self.has_storage(lib) {
+            true => self.storing(lib)?.known(lib, loc),
+            false => Ok(self.stat(lib, loc)?.map_or(Known::Lost, |stat| Known::Here(stat.len))),
+        }
+    }
+
+    /// Opens an original without waiting for the network: one in a storage counts as missing.
+    pub fn open_here(&self, lib: &LibraryId, loc: &Locator) -> Result<Box<dyn BlobRead>> {
+        match self.has_storage(lib) {
+            true => self.storing(lib)?.open_here(lib, loc),
+            false => self.open(lib, loc),
+        }
+    }
+
+    /// Whether [`Storage::moving_at_once`] does the mover's work.
+    pub fn moves_at_once(&self) -> bool {
+        let storage = self.stored().and_then(SealedStore::storage);
+        storage.is_some_and(|storage| storage.moves_at_once())
+    }
+
+    /// Remembers that an original was found missing, or with other bytes than it should have. On a
+    /// disk that is seen again at once, and nothing is remembered.
+    pub fn doubt(&self, lib: &LibraryId, loc: &Locator) -> Result<()> {
+        match self.has_storage(lib) {
+            true => self.storing(lib)?.doubt(lib, loc),
+            false => Ok(()),
+        }
     }
 
     fn refuse_external(&self, lib: &LibraryId) -> Result<()> {

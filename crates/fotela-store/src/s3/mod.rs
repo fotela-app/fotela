@@ -6,6 +6,8 @@
 //! lost answer means is for the caller to find out ([`Client::len`]).
 
 mod check;
+mod file;
+mod health;
 #[cfg(any(test, feature = "conformance"))]
 pub mod pretend;
 mod sign;
@@ -13,6 +15,7 @@ mod sign;
 mod tests;
 mod xml;
 
+use std::cell::Cell;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -24,6 +27,9 @@ use ureq::{Agent, Body, SendBody};
 use zeroize::Zeroizing;
 
 pub use check::{Finding, Grade, SENDS, check};
+pub(crate) use file::{RemoteFile, fault_in};
+pub use health::{Cause, Ill};
+use health::{Health, Use};
 
 /// The SHA-256 of nothing.
 const EMPTY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
@@ -37,6 +43,16 @@ const PART_TRIES: u32 = 3;
 const ASK_FIRST: u64 = 1 << 20;
 /// More of an answer that is no file is not read. A page of a listing has 1,000 names.
 const MAX_ANSWER: u64 = 8 << 20;
+
+thread_local! {
+    static NEVER_HERE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// From now on this thread may not wait for a storage: a request fails, and in a debug build it
+/// panics. For the thread that everybody's changes go through.
+pub fn forbid_on_this_thread() {
+    NEVER_HERE.set(true);
+}
 
 /// Where the files go and the key that opens it.
 #[derive(Clone)]
@@ -52,6 +68,14 @@ pub struct Access {
 }
 
 impl Access {
+    /// The key in the file at `path`: its id on the first line and its secret on the second.
+    pub fn read_key(path: &std::path::Path) -> std::result::Result<(String, Zeroizing<String>), String> {
+        let shown = path.display();
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{shown}: {e}"))?;
+        Self::parse_key(&Zeroizing::new(text))
+            .ok_or_else(|| format!("{shown}: it has to have two lines, the key's id and its secret"))
+    }
+
     /// The key's id and its secret from the two lines of a key file.
     pub fn parse_key(text: &str) -> Option<(String, Zeroizing<String>)> {
         let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
@@ -110,6 +134,8 @@ pub struct Patience {
     /// For the answer once everything was sent: a storage may put the parts of a large file together
     /// first.
     pub answer: Duration,
+    /// For the answer to a piece of a file that is asked for: somebody waits for it.
+    pub piece: Duration,
     /// Before a part is sent again.
     pub pause: Duration,
 }
@@ -120,11 +146,14 @@ impl Default for Patience {
             connect: Duration::from_secs(30),
             stall: Duration::from_secs(60),
             answer: Duration::from_secs(300),
+            piece: Duration::from_secs(30),
             pause: Duration::from_secs(2),
         }
     }
 }
 
+/// A clone uses the same connections.
+#[derive(Clone)]
 pub struct Client {
     agent: Agent,
     access: Access,
@@ -134,6 +163,8 @@ pub struct Client {
     host: String,
     part: u64,
     pause: Duration,
+    piece: Duration,
+    health: Arc<Health>,
 }
 
 impl std::fmt::Debug for Client {
@@ -281,7 +312,31 @@ impl Client {
             host,
             part: PART,
             pause: patience.pause,
+            piece: patience.piece,
+            health: Arc::default(),
         })
+    }
+
+    pub(crate) fn health(&self) -> &Health {
+        &self.health
+    }
+
+    fn noted<T>(&self, of: Use, outcome: Result<T>) -> Result<T> {
+        self.health.note(of, &outcome);
+        outcome
+    }
+
+    /// Asks for a file that is not there, to see whether the storage answers.
+    pub(crate) fn greet(&self) -> Result<()> {
+        match self.open_piece("greeting", 0, Some(1)) {
+            Ok(_) | Err(Fault::Missing) => Ok(()),
+            Err(fault) => Err(fault),
+        }
+    }
+
+    /// The longest that a piece of a file is waited for.
+    pub(crate) fn piece(&self) -> Duration {
+        self.piece
     }
 
     /// The path of a file, and with no name that of the bucket.
@@ -302,6 +357,10 @@ impl Client {
         more: &[(&'static str, String)],
         mut body: Sent,
     ) -> Result<Response<Body>> {
+        if NEVER_HERE.get() {
+            debug_assert!(false, "{method} {name:?} on a thread that may not wait for a storage");
+            return Err(Fault::Unreachable("it is not asked here".into()));
+        }
         let path = sign::encode(&self.path(name)?, true);
         let query = sign::query(query);
         let text_digest;
@@ -356,7 +415,15 @@ impl Client {
         let strange = |e: ureq::http::Error| Fault::Strange(e.to_string());
         let mut watched = None;
         let answer = match &mut body {
-            Sent::Nothing => self.agent.run(request.body(SendBody::none()).map_err(strange)?),
+            Sent::Nothing => {
+                let request = request.body(SendBody::none()).map_err(strange)?;
+                if method == "GET" && name.is_some() {
+                    let sooner = self.agent.configure_request(request);
+                    self.agent.run(sooner.timeout_recv_response(Some(self.piece)).build())
+                } else {
+                    self.agent.run(request)
+                }
+            }
             Sent::Text(text) => {
                 let mut bytes = text.as_bytes();
                 self.agent
@@ -388,7 +455,11 @@ impl Client {
 
     fn put_whole(&self, name: &str, from: &mut dyn Read, len: u64, sha256: &str) -> Result<Put> {
         let body = Sent::Bytes { from, len, sha256 };
-        made(self.ask("PUT", Some(name), &[], &[("if-none-match", "*".into())], body)?)
+        self.noted(
+            Use::Store,
+            self.ask("PUT", Some(name), &[], &[("if-none-match", "*".into())], body)
+                .and_then(made),
+        )
     }
 
     fn put_parts(&self, name: &str, file: &mut (impl Read + Seek), len: u64) -> Result<Put> {
@@ -424,15 +495,19 @@ impl Client {
     pub fn start_parts(&self, name: &str) -> Result<String> {
         // An empty text and not `Nothing`: a POST without a length is sent in chunks, which a storage may
         // refuse, and which leaves bytes on the connection for one that does not read them.
-        let answer = self.ask("POST", Some(name), &[("uploads", "")], &[], Sent::Text(""))?;
-        let xml = whole(fine(answer)?)?;
+        let answer = self.ask("POST", Some(name), &[("uploads", "")], &[], Sent::Text(""));
+        let xml = self.noted(Use::Store, answer.and_then(fine).and_then(whole))?;
         xml::text(&xml, "UploadId").ok_or_else(|| Fault::Strange("a file in parts gets no id".into()))
     }
 
     /// Sends part `number`, from 1, and gives its tag. Sent again it takes the place of the first.
     pub fn put_part(&self, name: &str, upload: &str, number: u32, from: &mut dyn Read, len: u64, sha256: &str) -> Result<String> {
         let query = [("partNumber", &*number.to_string()), ("uploadId", upload)];
-        let answer = fine(self.ask("PUT", Some(name), &query, &[], Sent::Bytes { from, len, sha256 })?)?;
+        let answer = self.noted(
+            Use::Store,
+            self.ask("PUT", Some(name), &query, &[], Sent::Bytes { from, len, sha256 })
+                .and_then(fine),
+        )?;
         let tag = answer.headers().get("etag").and_then(|t| t.to_str().ok());
         tag.map(str::to_owned)
             .ok_or_else(|| Fault::Strange("a part gets no tag".into()))
@@ -447,12 +522,20 @@ impl Client {
             .collect();
         let body = format!("<CompleteMultipartUpload>{parts}</CompleteMultipartUpload>");
         let more = [("if-none-match", "*".into())];
-        made(self.ask("POST", Some(name), &[("uploadId", upload)], &more, Sent::Text(&body))?)
+        self.noted(
+            Use::Store,
+            self.ask("POST", Some(name), &[("uploadId", upload)], &more, Sent::Text(&body))
+                .and_then(made),
+        )
     }
 
     /// Removes the parts of a file that will not be finished.
     pub fn give_up_parts(&self, name: &str, upload: &str) -> Result<()> {
-        gone(self.ask("DELETE", Some(name), &[("uploadId", upload)], &[], Sent::Nothing)?)
+        self.noted(
+            Use::Delete,
+            self.ask("DELETE", Some(name), &[("uploadId", upload)], &[], Sent::Nothing)
+                .and_then(gone),
+        )
     }
 
     /// The files whose parts were begun and never finished, with their ids.
@@ -465,7 +548,12 @@ impl Client {
             if !after.0.is_empty() {
                 query.extend([("key-marker", &*after.0), ("upload-id-marker", &*after.1)]);
             }
-            let page = whole(fine(self.ask("GET", None, &query, &[], Sent::Nothing)?)?)?;
+            let page = self.noted(
+                Use::Read,
+                self.ask("GET", None, &query, &[], Sent::Nothing)
+                    .and_then(fine)
+                    .and_then(whole),
+            )?;
             for upload in xml::all(&page, "Upload") {
                 let (Some(key), Some(id)) = (xml::text(upload, "Key"), xml::text(upload, "UploadId")) else {
                     return Err(Fault::Strange("it lists parts without a name".into()));
@@ -488,29 +576,68 @@ impl Client {
 
     /// The file from byte `from` on. Reading ends in an error when the connection breaks.
     pub fn open(&self, name: &str, from: u64) -> Result<Reader> {
-        let range = [("range", format!("bytes={from}-"))];
-        let more = if from == 0 { &[][..] } else { &range };
-        let answer = fine(self.ask("GET", Some(name), &[], more, Sent::Nothing)?)?;
-        let header = |name| answer.headers().get(name).and_then(|v| v.to_str().ok());
-        let left = header("content-length").and_then(|l| l.parse().ok());
-        let left = left.ok_or_else(|| Fault::Strange("a file has no length".into()))?;
-        if from > 0 {
-            let begins = header("content-range").and_then(|r| r.strip_prefix("bytes ")?.split_once('-')?.0.parse().ok());
-            if answer.status() != 206 || begins != Some(from) {
-                return Err(Fault::Strange("it does not give a piece of a file".into()));
+        self.open_piece(name, from, None)
+    }
+
+    /// The same, and no more than `most` bytes of it.
+    pub(crate) fn open_piece(&self, name: &str, from: u64, most: Option<u64>) -> Result<Reader> {
+        let to = most.map(|most| (from + most - 1).to_string()).unwrap_or_default();
+        let range = [("range", format!("bytes={from}-{to}"))];
+        let whole = from == 0 && most.is_none();
+        let more = if whole { &[][..] } else { &range };
+        let answer = match self.noted(
+            Use::Read,
+            self.ask("GET", Some(name), &[], more, Sent::Nothing).and_then(fine),
+        ) {
+            // An empty file has no first byte to give.
+            Err(Fault::Refused { status: 416, .. }) if from == 0 => {
+                return Ok(Reader {
+                    body: Box::new(io::empty()),
+                    left: 0,
+                    len: 0,
+                    health: None,
+                });
             }
-        }
+            other => other?,
+        };
+        let header = |name| answer.headers().get(name).and_then(|v| v.to_str().ok());
+        let left: Option<u64> = header("content-length").and_then(|l| l.parse().ok());
+        let left = left.ok_or_else(|| Fault::Strange("a file has no length".into()))?;
+        let len = if whole {
+            left
+        } else {
+            // `bytes 100-199/5000`
+            let range: Option<(u64, u64)> = header("content-range").and_then(|r| {
+                let (piece, len) = r.strip_prefix("bytes ")?.split_once('/')?;
+                Some((piece.split_once('-')?.0.parse().ok()?, len.parse().ok()?))
+            });
+            match range {
+                Some((begins, len)) if answer.status() == 206 && begins == from => len,
+                _ => return Err(Fault::Strange("it does not give a piece of a file".into())),
+            }
+        };
         Ok(Reader {
             body: Box::new(answer.into_body().into_reader()),
             left,
+            len,
+            health: Some(self.health.clone()),
         })
     }
 
-    /// How long the file is. `None`: it is not there, or its bucket is not, for S3 answers this
-    /// request without a word about which. A listing tells.
+    /// How long the file is. `None`: it is not there.
     pub fn len(&self, name: &str) -> Result<Option<u64>> {
-        let answer = match fine(self.ask("HEAD", Some(name), &[], &[], Sent::Nothing)?) {
-            Err(Fault::Missing) => return Ok(None),
+        let answer = match self.noted(
+            Use::Read,
+            self.ask("HEAD", Some(name), &[], &[], Sent::Nothing).and_then(fine),
+        ) {
+            // S3 does not say here whether the file is missing or the whole bucket. It does when
+            // it is asked for the file.
+            Err(Fault::Missing) => {
+                return match self.open_piece(name, 0, Some(1)) {
+                    Err(Fault::Missing) => Ok(None),
+                    other => other.map(|file| Some(file.len())),
+                };
+            }
             other => other?,
         };
         let length = answer
@@ -522,12 +649,16 @@ impl Client {
 
     /// One that is already gone is no error.
     pub fn delete(&self, name: &str) -> Result<()> {
-        gone(self.ask("DELETE", Some(name), &[], &[], Sent::Nothing)?)
+        self.noted(
+            Use::Delete,
+            self.ask("DELETE", Some(name), &[], &[], Sent::Nothing).and_then(gone),
+        )
     }
 
     /// Every file under the folder `under`, or all, with its length. What was made or removed a
     /// moment ago may be told wrong: some storages list late.
-    pub fn list(&self, under: Option<&str>) -> impl Iterator<Item = Result<(String, u64)>> {
+    pub fn list(&self, under: Option<&str>) -> impl Iterator<Item = Result<(String, u64)>> + use<> {
+        let this = self.clone();
         let folder = format!("{}/", self.access.folder);
         let prefix = under.map_or(folder.clone(), |under| format!("{folder}{under}/"));
         let mut page = Vec::new().into_iter();
@@ -539,7 +670,7 @@ impl Client {
                     return Some(Ok(entry));
                 }
                 let mark = std::mem::replace(&mut next, Err(())).ok()?;
-                match self.list_page(&folder, &prefix, mark.as_deref()) {
+                match this.list_page(&folder, &prefix, mark.as_deref()) {
                     Err(fault) => return Some(Err(fault)),
                     Ok((entries, mark)) => {
                         page = entries.into_iter();
@@ -554,7 +685,12 @@ impl Client {
     fn list_page(&self, folder: &str, prefix: &str, mark: Option<&str>) -> Result<(Vec<(String, u64)>, Option<String>)> {
         let mut query = vec![("list-type", "2"), ("prefix", prefix)];
         query.extend(mark.map(|m| ("continuation-token", m)));
-        let page = whole(fine(self.ask("GET", None, &query, &[], Sent::Nothing)?)?)?;
+        let page = self.noted(
+            Use::Read,
+            self.ask("GET", None, &query, &[], Sent::Nothing)
+                .and_then(fine)
+                .and_then(whole),
+        )?;
         let entry = |text: &str| {
             let name = xml::text(text, "Key")?.strip_prefix(folder)?.to_owned();
             Some((name, xml::text(text, "Size")?.parse().ok()?))
@@ -579,6 +715,9 @@ impl Client {
 pub struct Reader {
     body: Box<dyn Read + Send>,
     left: u64,
+    len: u64,
+    /// Told when it breaks off.
+    health: Option<Arc<Health>>,
 }
 
 impl Reader {
@@ -586,19 +725,32 @@ impl Reader {
     pub fn left(&self) -> u64 {
         self.left
     }
+
+    /// How long the whole file is.
+    pub(crate) fn len(&self) -> u64 {
+        self.len
+    }
 }
 
 impl Read for Reader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let n = self.body.read(buf)?;
-        if n == 0 && self.left > 0 && !buf.is_empty() {
-            return Err(io::Error::new(
+        let read = match self.body.read(buf) {
+            Ok(0) if self.left > 0 && !buf.is_empty() => Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
                 "the storage broke off in the middle of a file",
-            ));
+            )),
+            read => read,
+        };
+        match &read {
+            Ok(n) => self.left = self.left.saturating_sub(*n as u64),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => {
+                if let Some(health) = &self.health {
+                    health.note::<()>(Use::Read, &Err(Fault::Unreachable(e.to_string())));
+                }
+            }
         }
-        self.left = self.left.saturating_sub(n as u64);
-        Ok(n)
+        read
     }
 }
 
@@ -657,7 +809,9 @@ fn meaning(status: u16, xml: &str) -> Fault {
     let (code, message) = (told("Code"), told("Message"));
     match status {
         404 if code != "NoSuchBucket" => Fault::Missing,
-        408 | 409 | 429 | 500 | 502..=599 => Fault::Unreachable(format!("it answers {status}{}", said(&code, &message))),
+        408 | 409 | 429 | 500 | 502..=506 | 508..=599 => {
+            Fault::Unreachable(format!("it answers {status}{}", said(&code, &message)))
+        }
         _ => Fault::Refused { status, code, message },
     }
 }

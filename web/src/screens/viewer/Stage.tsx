@@ -1,7 +1,9 @@
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { isStorageAway } from "../../api/client";
 import type { Item } from "../../api/shapes";
 import { t } from "../../i18n";
-import { LivePhotoIcon } from "../../ui";
+import { Button, LivePhotoIcon } from "../../ui";
 import { typeLabel } from "../timeline/groups";
 import { listen, letGo } from "./video";
 
@@ -31,13 +33,29 @@ export function OriginalLink({
   );
 }
 
+/**
+ * What became of a file that failed: "away" when only the storage of the originals cannot be used, which the session then
+ * says on every page; "asking" until that is known. Another address is another try.
+ */
+function useFailure(url: string) {
+  const client = useQueryClient();
+  const [last, setLast] = useState<{ url: string; failure: "asking" | "away" | "broken" } | null>(null);
+  const fail = async () => {
+    setLast({ url, failure: "asking" });
+    const away = await isStorageAway(url);
+    setLast({ url, failure: away ? "away" : "broken" });
+    if (away) void client.refetchQueries({ queryKey: ["session"] });
+  };
+  return { failure: last?.url === url ? last.failure : null, onFail: () => void fail(), again: () => setLast(null) };
+}
+
 /** What stands where a picture cannot be shown. */
-function Blank({ item }: { item: Item }) {
+function Blank({ item, failure = null }: { item: Item; failure?: "asking" | "away" | "broken" | null }) {
   const label = typeLabel(item);
   return (
     <div className="flex max-w-full min-w-0 flex-col items-center gap-2 p-4 text-center break-words">
       <b translate={label === null ? undefined : "no"}>{label ?? t("viewer.video")}</b>
-      <span>{t("viewer.cannotShow")}</span>
+      {failure === "asking" ? null : <span>{t(failure === "away" ? "viewer.photoNotNow" : "viewer.cannotShow")}</span>}
     </div>
   );
 }
@@ -49,8 +67,7 @@ type Frame = { left: number; top: number; width: number; height: number };
  * is drawn over the picture itself (not the stage around it), in a box that follows its size.
  */
 function Picture({ item, overlay }: { item: Item; overlay?: ReactNode }) {
-  // The version that failed: another version is another try.
-  const [failed, setFailed] = useState<string | null>(null);
+  const { failure, onFail } = useFailure(still(item));
   const image = useRef<HTMLImageElement>(null);
   const [frame, setFrame] = useState<Frame | null>(null);
   const over = overlay !== undefined;
@@ -69,8 +86,8 @@ function Picture({ item, overlay }: { item: Item; overlay?: ReactNode }) {
       observer.disconnect();
       img.removeEventListener("load", measure);
     };
-  }, [over, failed]);
-  if (!item.thumb || failed === item.version) return <Blank item={item} />;
+  }, [over, failure]);
+  if (!item.thumb || failure !== null) return <Blank item={item} failure={failure} />;
   return (
     <>
       <img
@@ -79,7 +96,7 @@ function Picture({ item, overlay }: { item: Item; overlay?: ReactNode }) {
         translate={item.name === undefined ? undefined : "no"}
         src={still(item)}
         fetchPriority="high"
-        onError={() => setFailed(item.version)}
+        onError={onFail}
         className="max-h-full max-w-full min-h-0 min-w-0 object-contain shadow-photo"
       />
       {over && frame !== null ? (
@@ -143,8 +160,18 @@ function Clip({ id, name, fallback, src, onFail, ...props }: {
 }
 
 function VideoStage({ item }: { item: Item }) {
-  const [failed, setFailed] = useState(false);
-  if (failed) {
+  const { failure, onFail, again } = useFailure(`/o/${item.id}`);
+  if (failure === "asking") return item.thumb ? <Picture item={item} /> : <Blank item={item} />;
+  if (failure === "away") {
+    return (
+      <div className="flex max-h-full min-w-0 flex-col items-center gap-3 p-4 text-center break-words">
+        {item.thumb ? <Picture item={item} /> : null}
+        <output>{t("viewer.notNow")}</output>
+        <Button onClick={again}>{t("viewer.tryAgain")}</Button>
+      </div>
+    );
+  }
+  if (failure === "broken") {
     return (
       <div className="flex max-h-full min-w-0 flex-col items-center gap-3 p-4 text-center break-words">
         {item.thumb ? <Picture item={item} /> : <Blank item={item} />}
@@ -164,21 +191,21 @@ function VideoStage({ item }: { item: Item }) {
       controls
       preload="metadata"
       {...(item.thumb ? { poster: still(item) } : {})}
-      onFail={() => setFailed(true)}
+      onFail={onFail}
     />
   );
 }
 
 /** A GIF: the original, which moves. Its thumbnail is one still frame, and stands in when the original fails or the person wants less motion. */
 function Gif({ item }: { item: Item }) {
-  const [failed, setFailed] = useState(false);
-  if (failed || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return <Picture item={item} />;
+  const { failure, onFail } = useFailure(`/o/${item.id}`);
+  if (failure !== null || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return <Picture item={item} />;
   return (
     <img
       alt={item.name ?? ""}
       translate={item.name === undefined ? undefined : "no"}
       src={`/o/${item.id}`}
-      onError={() => setFailed(true)}
+      onError={onFail}
       className="max-h-full max-w-full min-h-0 min-w-0 object-contain shadow-photo"
     />
   );
@@ -187,6 +214,7 @@ function Gif({ item }: { item: Item }) {
 function PictureStage({ item, overlay }: { item: Item; overlay?: ReactNode }) {
   // "idle": the picture and the button; "playing": the clip; "gone": the clip failed, no button.
   const [live, setLive] = useState<"idle" | "playing" | "gone">("idle");
+  const { onFail } = useFailure(`/o/${item.id}?role=live_video`);
   const hasLive = item.live_video === true && item.thumb;
   return (
     <>
@@ -199,7 +227,10 @@ function PictureStage({ item, overlay }: { item: Item; overlay?: ReactNode }) {
           controls={false}
           preload="auto"
           play
-          onFail={() => setLive("gone")}
+          onFail={() => {
+            setLive("gone");
+            onFail();
+          }}
           onEnded={() => setLive("idle")}
         />
       ) : item.mime === "image/gif" ? (

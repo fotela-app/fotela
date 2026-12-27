@@ -31,7 +31,7 @@ pub use fotela_seal::{Passphrase, RecoveryCode, SealError, Typed, WeakPassphrase
 pub use fskind::{FsFamily, FsKind, fs_kind};
 pub use plain::{Durability, PlainStore};
 pub use probe::{FsChecks, PROBE_PREFIX, ProbeCheck, ProbeOps, RealOps, probe_dir};
-pub use sealed::{KEYRING, Keys, SealedStore};
+pub use sealed::{KEYRING, Keys, Known, Moved, Promised, SealedStore, Storage, Waiting, Waits};
 pub use search_folder::SearchFolder;
 pub use session_file::SessionsFile;
 pub use stores::Stores;
@@ -39,7 +39,7 @@ pub use upload::{GuestMark, UPLOAD_PREFIX, UploadArea, UploadEntry, UploadId, Up
 pub use vectors::{MAX_DIM, Slot, VectorSpace, VectorStore, VectorTable};
 
 use fotela_protocol::{AssetId, ContentHash, FormatError, LibraryId, LocalDateTime, Locator, SidecarKey};
-use fotela_seal::{ContainerReader, Scope};
+use fotela_seal::Scope;
 use std::fs::File;
 use std::io::{Read, Seek};
 use std::path::PathBuf;
@@ -69,16 +69,28 @@ pub enum StoreError {
     /// The fence is closed: this process must not write the truth any more.
     #[error("{0}")]
     Fenced(&'static str),
+    /// Nothing is known of the original that was asked for: it lies in a storage that does not
+    /// answer, or not as it should. Nothing here is damaged.
+    #[error("the storage of the originals: {0}")]
+    Unreachable(String),
 }
 
 impl StoreError {
+    /// `Unreachable`, when an open original could not be read because its storage did not answer.
+    pub fn away(e: &std::io::Error) -> Option<Self> {
+        s3::fault_in(e).map(|fault| StoreError::Unreachable(fault.to_string()))
+    }
+
     /// A sealed file is there and does not open. In a plaintext library the same damage shows only
     /// when the bytes are parsed, so whoever goes on past a file that does not parse asks this too.
     pub fn is_damage(&self) -> bool {
-        let StoreError::Io { source, .. } = self else { return false };
-        let seal = source.get_ref().and_then(|e| e.downcast_ref::<SealError>());
-        seal.is_some_and(|e| !matches!(e, SealError::Random | SealError::WrongPassphrase))
+        matches!(self, StoreError::Io { source, .. } if is_damage(source))
     }
+}
+
+fn is_damage(e: &std::io::Error) -> bool {
+    let seal = e.get_ref().and_then(|e| e.downcast_ref::<SealError>());
+    seal.is_some_and(|e| !matches!(e, SealError::Random | SealError::WrongPassphrase))
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
@@ -97,8 +109,6 @@ impl BlobRead for File {
         Some(self)
     }
 }
-/// The file of an encrypted original is never lent: its bytes are not the original's.
-impl BlobRead for ContainerReader<File> {}
 
 /// Data written to the staging area, hashed, not yet named.
 /// Dropping it removes the staged file.

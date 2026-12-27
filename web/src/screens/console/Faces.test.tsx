@@ -70,7 +70,7 @@ describe("faces in the libraries section", () => {
   it("says before changing the model that faces are found again and names are kept, and sends the model", async () => {
     const { sent } = openAt(PATH, {
       ...server,
-      "GET /api/v1/libraries/family/faces": { body: facesOn({ models: both }) },
+      "GET /api/v1/libraries/family/faces": { body: facesOn({ models: both, fetch_bytes: 52_000_000_000 }) },
       "POST /api/admin/libraries/family/faces": (body) => ({ body: facesOn({ models: both, ...(body as object) }) }),
     });
     const model = await within(await cardOnceRead("Name family")).findByRole("radiogroup", { name: "Face model of Name family" });
@@ -82,6 +82,7 @@ describe("faces in the libraries section", () => {
     fireEvent.click(within(model).getByRole("radio", { name: "More accurate (EdgeFace)" }));
     const dialog = await screen.findByRole("dialog", { name: "Change the face model", hidden: true });
     expect(within(dialog).getByText("Faces are found again with More accurate (EdgeFace). Names and answers are kept.")).toBeTruthy();
+    expect(within(dialog).getByText("For this, about 52 GB of photos is fetched from the storage of the originals.")).toBeTruthy();
     expect(sent).toEqual([]);
     fireEvent.click(within(dialog).getByRole("button", { name: "Change model", hidden: true }));
     await waitFor(() => expect(sent).toEqual([{ url: "/api/admin/libraries/family/faces", method: "POST", body: { model: "edgeface" } }]));

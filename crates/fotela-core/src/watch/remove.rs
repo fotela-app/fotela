@@ -10,7 +10,8 @@
 use crate::watch::Entry;
 use crate::{Instance, Result, failpoint};
 use fotela_index as index;
-use fotela_protocol::{ContentHash, LibraryId};
+use fotela_protocol::{ContentHash, LibraryId, Locator};
+use fotela_store::{BlobRead, BlobStore, Known, StoreError, Stores};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -27,6 +28,18 @@ pub enum Removal {
     Changed,
     /// It stays, and why.
     Kept(String),
+    /// The library's original is in a storage, and was not read back yet: that is done beside the
+    /// writer ([`read_back`]). It stays until then.
+    NotReadBack,
+}
+
+/// What reading the library's original back gave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadBack {
+    Matches,
+    Differs,
+    /// Its storage does not answer.
+    Away,
 }
 
 /// Remove `files` from the watched folder `dir`, each only if it is safe.
@@ -40,12 +53,20 @@ pub fn remove_sources(inst: &Instance, lib: &LibraryId, dir: &Path, files: &[(En
     }
     let mut out = Vec::with_capacity(files.len());
     for (entry, hash) in files {
-        out.push(remove_one(inst, lib, dir, entry, hash)?);
+        out.push(remove_one(inst, lib, dir, entry, hash, None)?);
     }
     Ok(out)
 }
 
-fn remove_one(inst: &Instance, lib: &LibraryId, dir: &Path, entry: &Entry, hash: &ContentHash) -> Result<Removal> {
+/// The same for one file. `read`: what [`read_back`] said of the original at this place.
+pub fn remove_one(
+    inst: &Instance,
+    lib: &LibraryId,
+    dir: &Path,
+    entry: &Entry,
+    hash: &ContentHash,
+    read: Option<(&Locator, ReadBack)>,
+) -> Result<Removal> {
     // 1. The library has a blob with this content.
     let Some(row) = index::find_blob(inst.index().conn(), lib, hash)? else {
         return Ok(Removal::Kept("the library does not hold this file".into()));
@@ -55,8 +76,17 @@ fn remove_one(inst: &Instance, lib: &LibraryId, dir: &Path, entry: &Entry, hash:
         return Ok(Removal::Kept(IN_TRASH.into()));
     }
     // 2. That blob, read back in full, is this content.
-    if !stored_matches(inst, lib, &row.locator, hash) {
-        return Ok(Removal::Kept("the stored original does not match".into()));
+    let read = match read {
+        Some((at, read)) if at == &row.locator => read,
+        _ => match read_here(inst.stores(), lib, &row.locator, hash) {
+            Some(read) => read,
+            None => return Ok(Removal::NotReadBack),
+        },
+    };
+    match read {
+        ReadBack::Matches => {}
+        ReadBack::Differs => return Ok(Removal::Kept("the stored original does not match".into())),
+        ReadBack::Away => return Ok(Removal::NotReadBack),
     }
     // 3. The file in the folder is still the one that was listed. A
     // symbolic link is never followed and never removed.
@@ -73,7 +103,9 @@ fn remove_one(inst: &Instance, lib: &LibraryId, dir: &Path, entry: &Entry, hash:
     }
     // ... and still has the bytes that were imported: an edit can keep both
     // the size and the time.
-    let same_bytes = std::fs::File::open(&source).is_ok_and(|file| reads_as(file, hash));
+    let same_bytes = std::fs::File::open(&source)
+        .and_then(|file| reads_as(file, hash))
+        .unwrap_or(false);
     if !same_bytes {
         return Ok(Removal::Changed);
     }
@@ -90,28 +122,55 @@ fn remove_one(inst: &Instance, lib: &LibraryId, dir: &Path, entry: &Entry, hash:
     }
 }
 
-/// Whether the blob at `locator` can be read to its end and hashes to `hash`.
-fn stored_matches(inst: &Instance, lib: &LibraryId, locator: &fotela_protocol::Locator, hash: &ContentHash) -> bool {
-    let Ok(reader) = inst.blobs().open(lib, locator) else {
-        return false;
-    };
-    reads_as(reader, hash)
+/// The same without asking a storage; none when only that can say.
+fn read_here(stores: &Stores, lib: &LibraryId, locator: &Locator, hash: &ContentHash) -> Option<ReadBack> {
+    let opened = stores.open_here(lib, locator);
+    // It may have been moved a moment ago.
+    if opened.is_err() && matches!(stores.known(lib, locator), Ok(Known::There)) {
+        return None;
+    }
+    Some(compare(stores, lib, locator, hash, opened))
 }
 
-/// Whether `reader` can be read to its end and what it gives hashes to `hash`.
-fn reads_as(mut reader: impl Read, hash: &ContentHash) -> bool {
+/// Reads the original at `locator` to its end and compares it with `hash`.
+pub fn read_back(stores: &Stores, lib: &LibraryId, locator: &Locator, hash: &ContentHash) -> ReadBack {
+    compare(stores, lib, locator, hash, stores.open(lib, locator))
+}
+
+fn compare(
+    stores: &Stores,
+    lib: &LibraryId,
+    locator: &Locator,
+    hash: &ContentHash,
+    opened: std::result::Result<Box<dyn BlobRead>, StoreError>,
+) -> ReadBack {
+    let read = opened.and_then(|reader| {
+        reads_as(reader, hash).map_err(|e| StoreError::away(&e).unwrap_or_else(|| StoreError::Other(e.to_string())))
+    });
+    match read {
+        Ok(true) => ReadBack::Matches,
+        Err(StoreError::Unreachable(_)) => ReadBack::Away,
+        Ok(false) | Err(_) => {
+            // So that the next copy of it heals it.
+            let _ = stores.doubt(lib, locator);
+            ReadBack::Differs
+        }
+    }
+}
+
+/// Whether what `reader` gives to its end hashes to `hash`.
+fn reads_as(mut reader: impl Read, hash: &ContentHash) -> std::io::Result<bool> {
     let mut hasher = blake3::Hasher::new();
     let mut buf = vec![0u8; 1 << 16];
     loop {
-        match reader.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
+        match reader.read(&mut buf)? {
+            0 => break,
+            n => {
                 hasher.update(&buf[..n]);
             }
-            Err(_) => return false,
         }
     }
-    hasher.finalize().to_hex().as_str() == hash.as_str()
+    Ok(hasher.finalize().to_hex().as_str() == hash.as_str())
 }
 
 /// The path of `relative` under `dir`, only if every component is a plain

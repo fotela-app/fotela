@@ -247,18 +247,19 @@ pub(crate) async fn thumbnail(
 ) -> Result<Response, Failure> {
     let missing = || Failure(StatusCode::NOT_FOUND, "no thumbnail".into());
     let size = ThumbSize::from_edge(edge).ok_or_else(missing)?;
-    let thumb = {
-        let _permit = app.decoders.acquire().await.map_err(|_| missing())?;
-        blocking(&app, move |v| {
-            if may_see(v, &guest, &asset_id)? {
-                v.thumbnail(&asset_id, size)
-            } else {
-                Ok(None)
-            }
-        })
-        .await?
-    }
-    .ok_or_else(missing)?;
+    let id = asset_id.clone();
+    let kept = blocking(&app, move |v| match may_see(v, &guest, &id)? {
+        true => Ok(Some(v.kept_thumbnail(&id, size, false)?)),
+        false => Ok(None),
+    });
+    let thumb = match kept.await?.ok_or_else(missing)? {
+        Some(kept) => kept,
+        None => {
+            let _permit = app.decoders.acquire().await.map_err(|_| missing())?;
+            let made = blocking(&app, move |v| v.thumbnail(&asset_id, size));
+            made.await?.ok_or_else(missing)?
+        }
+    };
     Ok((
         [
             (header::CACHE_CONTROL, HeaderValue::from_static("private, no-store")),

@@ -52,3 +52,30 @@ default-filter = """
 - test(=backup_put_back::a_photo_that_is_in_the_library_again_is_not_put_back_twice)
 - test(=external_verify::an_internal_library_still_reports_missing_blob_and_orphan_original)
 """
+
+# With FOTELA_TEST_ENCRYPTED=1 and FOTELA_TEST_ORIGINALS=1: the same tests, with
+# each original moved to a (pretend) storage as soon as it is written. A debug
+# build panics when the writer thread asks the storage, so a place that forgets
+# where originals can be is found. Without the backup, which does not know the
+# storage yet. The exceptions take a file out of the data directory by hand, or
+# kill the program between an original and its sidecar: only here is it moved by
+# then, as `serve` moves nothing that no sidecar names.
+[profile.stored]
+fail-fast = false
+slow-timeout = { period = "60s", terminate-after = 4 }
+default-filter = """
+( (binary_id(fotela::integration)
+    & test(/^(batch|crash|device_cli|encrypted|external|family|guest_door|lease|listen_setting|locking|look_only|operator|originals|originals_bounds|originals_role|sign_in|trash_routes|watch_bulk|watch_cli|watch_serve)::/))
+| (binary_id(fotela-core::integration)
+    & test(/^(cache|changes|config|detail|encrypted|external|external_purge|external_verify|external_view|faces|follow|index_epoch|lease|made_elsewhere|pair|rescan|scan|search|sharing|stored|watch_apply|watch_config|watch_remove|watch_run|writer)::/)) )
+- test(=crash::a_server_killed_again_while_adopting_a_guests_file_still_leaves_it_waiting_after_the_next_start)
+- test(=crash::a_server_killed_between_a_live_photos_commits_and_its_sidecar_adopts_the_pair_when_it_next_starts)
+- test(=crash::a_server_killed_between_an_uploads_commit_and_its_sidecar_adopts_it_when_it_next_starts)
+- test(=encrypted::the_log_names_no_library_file_person_or_search)
+- test(=external_verify::an_internal_library_still_reports_missing_blob_and_orphan_original)
+- test(=external_view::a_missing_original_of_an_internal_library_is_still_an_error)
+- test(=look_only::a_backup_is_made_while_look_only)
+- test(=made_elsewhere::a_photo_whose_file_is_missing_does_not_stop_the_others_from_being_looked_at)
+- test(=watch_remove::a_file_stays_when_the_stored_original_is_damaged)
+- test(=watch_remove::a_file_stays_when_the_stored_original_is_gone)
+"""

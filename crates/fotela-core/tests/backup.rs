@@ -39,13 +39,13 @@ fn restic() -> Option<(BackupTool, Option<PathBuf>)> {
     }
 }
 
-fn env_with(salt: u128, tool: &Option<PathBuf>) -> Env {
+fn env_with(apart: u128, tool: &Option<PathBuf>) -> Env {
     Env {
         storage: StorageOptions {
             backup_tool: tool.clone(),
-            ..StorageOptions::default()
+            ..env(0).storage
         },
-        ..env(salt)
+        ..env(apart)
     }
 }
 
@@ -152,8 +152,8 @@ fn instance_id(inst: &Instance) -> InstanceId {
     InstanceId::parse(&inst.status().unwrap().instance_id).unwrap()
 }
 
-fn verified(data: &Path, salt: u128) {
-    let inst = Instance::open(data, env(salt)).unwrap();
+fn verified(data: &Path, apart: u128) {
+    let inst = Instance::open(data, env(apart)).unwrap();
     let report = inst.verify(None, VerifyOptions { full: true }).unwrap();
     assert!(report.errors.is_empty(), "{:?}", report.errors);
 }

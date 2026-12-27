@@ -1,6 +1,7 @@
 //! `fotela operator`: asks the running server on its socket (`operator.rs`) and says the answer.
 
 use crate::human_bytes;
+use fotela_core::mover::Trouble;
 use serde_json::Value;
 use std::path::Path;
 
@@ -89,6 +90,28 @@ pub(crate) fn say_state(state: &Value) {
         println!("{LOOK_ONLY}");
     }
     println!("photos take {}", human_bytes(state["photo_bytes"].as_u64().unwrap_or(0)));
+    let originals = &state["originals"];
+    if let Some(waiting) = originals["waiting"].as_u64().filter(|n| *n > 0) {
+        let bytes = human_bytes(originals["waiting_bytes"].as_u64().unwrap_or(0));
+        println!(
+            "{waiting} originals ({bytes}) wait to be moved to the storage, the first since {}",
+            text(&originals["oldest"])
+        );
+    }
+    if let Some(trouble) = originals["trouble"].as_str().and_then(Trouble::named) {
+        let since = originals["trouble_since"].as_str();
+        let since = since.map(|time| format!(", since {time}")).unwrap_or_default();
+        println!("the storage of the originals {}{since}", trouble.said());
+        if originals["away"] == true {
+            println!("photos and videos that are only there cannot be opened or downloaded meanwhile");
+        }
+    }
+    if originals["late"] == true {
+        println!("the storage of the originals does not keep up: until they are there, the server has the only copy");
+    }
+    if let Some(damaged) = originals["damaged"].as_u64().filter(|n| *n > 0) {
+        println!("originals damaged both here and in the storage: {damaged}; a backup may have them whole");
+    }
     let backup = &state["backup"];
     if backup["set_up"] == true {
         match backup["last_good"].as_str() {

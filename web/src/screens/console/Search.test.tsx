@@ -130,8 +130,16 @@ describe("the search section", () => {
     fireEvent.click(within(pack("Other model")).getByRole("button", { name: "Use Other model" }));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText(/Switch to Other model\? Search goes on with EmbeddingGemma 2/)).toBeTruthy();
+    expect(within(dialog).queryByText(/is fetched from the storage/)).toBeNull();
     fireEvent.click(within(dialog).getByRole("button", { name: "Switch" }));
     await waitFor(() => expect(sent).toEqual([{ url: "/api/admin/search/model", method: "POST", body: { model: "b" } }]));
+  });
+
+  it("says before a switch how much it fetches from the storage of the originals", async () => {
+    openAt(PATH, routes(() => model({ fetch_bytes: 1_200_000_000 })));
+    await screen.findByText("Search is ready");
+    fireEvent.click(within(pack("Other model")).getByRole("button", { name: "Use Other model" }));
+    expect(within(await screen.findByRole("dialog")).getByText("For this, about 1.2 GB of photos is fetched from the storage of the originals.")).toBeTruthy();
   });
 
   it("deletes a model not in use only once asked, saying how it is had again", async () => {

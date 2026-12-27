@@ -141,6 +141,11 @@ impl PutBackSource {
         self.stores.stat(lib, locator)
     }
 
+    /// Remembers that an original was found damaged.
+    pub fn doubt(&self, lib: &LibraryId, locator: &Locator) -> Result<()> {
+        self.stores.doubt(lib, locator)
+    }
+
     pub fn has_sidecar(&self, lib: &LibraryId, key: &SidecarKey) -> Result<bool> {
         Ok(self.stores.get_sidecar(lib, key)?.is_some())
     }
