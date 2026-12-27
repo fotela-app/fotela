@@ -205,7 +205,7 @@ const WORD: &str = "zanzibar";
 fn until_said(said: &Captured, what: &str) {
     let began = std::time::Instant::now();
     while !said.has_said(what) {
-        assert!(began.elapsed().as_secs() < 30, "never said: {what}");
+        assert!(began.elapsed().as_secs() < 30, "never said: {what}; only:\n{}", said.errors());
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
 }
