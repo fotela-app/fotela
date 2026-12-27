@@ -45,6 +45,7 @@ pub(crate) fn start_doors(cli: &Cli, args: &[&str], env: &[(&str, &OsStr)]) -> D
     let mut main = Server {
         child: cli.spawn_with(&command, env),
         addr: String::new(),
+        lock: lock_of(cli),
     };
     let mut out = BufReader::new(main.child.stdout.take().unwrap());
     // The announcement is pretty-printed JSON; read up to its last line.
@@ -63,6 +64,7 @@ pub(crate) fn start_doors(cli: &Cli, args: &[&str], env: &[(&str, &OsStr)]) -> D
     let share = Server {
         child: cli.spawn(&["debug", "routes"]),
         addr: format!("127.0.0.1:{}", at.port()),
+        lock: Default::default(),
     };
     Doors { main, share }
 }

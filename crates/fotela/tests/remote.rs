@@ -338,6 +338,7 @@ fn start_kept(cli: &Cli) -> (Server, Kept) {
     let mut server = Server {
         child: cli.spawn_with(&command, NO_ENV),
         addr: String::new(),
+        lock: lock_of(cli),
     };
     let out_buffer = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let err_buffer = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
