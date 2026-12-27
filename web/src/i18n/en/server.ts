@@ -33,6 +33,7 @@ export const server = {
   },
   farStuck: "It fails again and again, so fotela tries less often. The server’s log says why.",
   farBehind: "Behind",
+  farFetch: "For this, about {size} of photos is fetched from the storage of the originals.",
   days: { one: "1 day", other: "{count} days" },
   hours: { one: "1 hour", other: "{count} hours" },
   minutes: { one: "1 minute", other: "{count} minutes" },

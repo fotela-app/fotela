@@ -2152,6 +2152,13 @@ fn admin_state(app: &App) -> serde_json::Value {
     if let Some(switch) = switching(app, Some(every)) {
         body["switch"] = switch;
     }
+    // What another model has to fetch from the storage of the originals. Without it only that is not said.
+    let libraries = app.libraries.now();
+    let to_fetch = libraries.iter().filter_map(|l| app.viewer.bytes_to_fetch(&l.library_id).ok());
+    let to_fetch: u64 = to_fetch.sum();
+    if to_fetch > 0 {
+        body["fetch_bytes"] = to_fetch.into();
+    }
     let packs = desk.packs.read().unwrap_or_else(|p| p.into_inner()).clone();
     let in_use = in_use(app);
     let about = desk.about();

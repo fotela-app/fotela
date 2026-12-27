@@ -103,6 +103,8 @@ fn thumbnails_are_made_before_an_original_leaves_so_that_it_is_not_fetched_back_
         away: true,
         ..Default::default()
     });
+    let faces = server.get("/api/v1/libraries/family/faces").json();
+    assert_eq!(faces["fetch_bytes"], 25_000, "{faces}");
     let item = item_named(&server, "large0.jpg");
     let id = item["id"].as_str().unwrap();
     for size in ["256", "1440"] {

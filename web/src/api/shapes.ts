@@ -224,6 +224,8 @@ export const facesState = object({
   progress: object({ done: num, total: num, running: bool }),
   "waiting?": photosWaiting,
   counts: faceCounts,
+  // What another model has to fetch from the storage of the originals.
+  "fetch_bytes?": num,
 });
 export type FacesState = Infer<typeof facesState>;
 
@@ -803,6 +805,8 @@ export const searchModel = object({
   "switch?": searchSwitch,
   "download?": object({ model: str, done: num, total: num }),
   "download_failed?": object({ model: str, reason: str }),
+  // What another model has to fetch from the storage of the originals.
+  "fetch_bytes?": num,
   packs: list(searchPack),
   speeds: list(str),
   // Photo workers look at the photos: of the speeds, only whether it is paused matters.

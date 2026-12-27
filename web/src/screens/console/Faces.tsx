@@ -2,7 +2,7 @@
 // Nothing else is a setting.
 import { useId, useState } from "react";
 import { useFaces, useSetFaces } from "../../api/queries";
-import { t } from "../../i18n";
+import { formatBytes, t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
 import { Button, Dialog, FaceBoxIcon, ProcessorIcon, progressBar, RefreshIcon, Row, Segmented, Switch } from "../../ui";
 import { PhotosWait } from "./parts";
@@ -95,6 +95,11 @@ export function FacesSetting({ slug, name }: { slug: string; name: string }) {
         <Dialog title={t("faces.modelChangeTitle")} onClose={() => setAsking(null)}>
           <div className="mt-4 flex flex-col gap-4">
             <p className="m-0">{t("faces.modelChangeAsk", { model: modelName(asking) })}</p>
+            {state.fetch_bytes === undefined ? null : (
+              <p className="m-0" data-format>
+                {t("server.farFetch", { size: formatBytes(state.fetch_bytes) })}
+              </p>
+            )}
             <div className="flex flex-wrap justify-end gap-2">
               <Button onClick={() => setAsking(null)}>{t("common.cancel")}</Button>
               <Button
