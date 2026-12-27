@@ -413,3 +413,34 @@ fn a_restore_killed_once_there_is_a_data_directory_left_one_that_takes_new_photo
         assert_eq!(sent.status, 201, "{extra:?}: {}", String::from_utf8_lossy(&sent.body));
     }
 }
+
+#[test]
+fn a_restore_into_an_empty_folder_killed_before_its_first_file_goes_on_there_with_take_over() {
+    let Some(s) = set_up(Cli::on_the_disk()) else { return };
+    s.push();
+    let storage = Pretend::start();
+    let (access, key) = (storage.access("moved"), s.cli.dir.path().join("storage-key"));
+    fs::write(&key, format!("{}\n{}\n", access.key_id, *access.secret)).unwrap();
+    let place = ["--originals", "storage", "--endpoint", &access.endpoint];
+    let more = ["--bucket", &access.bucket, "--folder", "moved"];
+    let extra = [&place[..], &more, &["--key-file", key.to_str().unwrap()]].concat();
+
+    let (target, other) = (s.copy("copy"), s.copy("other"));
+    let killed = restore_tuned(&s, &restoring(&s, &target, &extra), Some("restore.taken_over"));
+    assert_eq!(killed.code, EXIT_FAILPOINT, "{}", killed.stderr);
+    assert!(!target.join("instance.json").exists());
+    assert_eq!(storage.names(), ["moved/owner/1"]);
+
+    let refused = restore_tuned(&s, &restoring(&s, &other, &extra), None);
+    assert_eq!(refused.code, 2, "{}", refused.stderr);
+    assert!(
+        refused.stderr.contains("a restore that stopped early has it"),
+        "{}",
+        refused.stderr
+    );
+    assert!(!other.exists());
+    let again = [&extra[..], &["--take-over"]].concat();
+    restore_tuned(&s, &restoring(&s, &other, &again), None).ok();
+    assert_eq!(originals(&storage).len(), s.cli.originals().len());
+    whole(&s.cli, &other);
+}

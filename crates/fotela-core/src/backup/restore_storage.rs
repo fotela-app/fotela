@@ -279,6 +279,7 @@ pub(super) fn send(work: &Work<'_>, chosen: &Chosen) -> Result<Sent> {
         // Makes it this one's, unless somebody was faster since it was looked at.
         sender.still_ours(true).map_err(failed)?;
         sender.claimed.store(true, Ordering::SeqCst);
+        failpoint::hit("restore.taken_over");
     }
     sender.all(all, chosen, taken_over).map_err(|why| {
         let (target, shown) = (work.target.display(), shown(&chosen.settings));
@@ -304,7 +305,7 @@ const BACK: &str = "`fotela originals take-over` there";
 /// A failure once the folder is this restore's, and no data directory is made.
 fn stopped_half_way(target: &Path, shown: &str, taken_over: bool, why: &Error) -> Error {
     let old = match taken_over {
-        true => format!(", or give the folder back to the server that had it, which has stopped, with {BACK}"),
+        true => format!(", or give the folder back to the server that had it, which has stopped or is about to, with {BACK}"),
         false => String::new(),
     };
     Error::Environment(format!(

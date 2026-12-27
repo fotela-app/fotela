@@ -62,8 +62,14 @@ default-filter = """
 # originals are, take a file out of the data directory by hand, or
 # kill the program between an original and its sidecar: only here is it moved by
 # then, as `serve` moves nothing that no sidecar names.
-# Of the backup's, some also kill a push and make the next one at once, which
-# waits ten minutes where originals are copied.
+# Of the backup's, some also kill a push or a server and make the next backup at
+# once, which waits ten minutes where originals are copied
+# (`..._killed_at_any_of_the_three_points_...`, `..._killed_after_an_external_part_...`,
+# `restic_does_not_outlive_...`); type a password alone, without the passphrase
+# before it (`the_password_is_in_no_output_...`); compare the copy's originals
+# with those in the data directory, which has none (`a_copy_is_made_beside_...`),
+# or look for them in a copy that was not finished (`a_server_killed_during_a_copy_...`);
+# or restore without an answer, which `Cli` gives here (`the_command_restores_a_backup_with_copies_...`).
 [profile.stored]
 fail-fast = false
 slow-timeout = { period = "60s", terminate-after = 4 }

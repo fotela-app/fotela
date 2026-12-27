@@ -107,8 +107,8 @@ pub enum BackupCommand {
 /// names and its key file is here.
 #[derive(clap::Args)]
 pub struct StorageArgs {
-    /// Use the folder in the storage although a server has it, which then stops. That server's
-    /// libraries have to be in the backup.
+    /// Use the folder in the storage although a server has it, which then stops. Where it
+    /// has libraries, at least one of them has to be in the backup.
     #[arg(long)]
     take_over: bool,
     /// Another storage than the backup names: its address, e.g. https://s3.example.
