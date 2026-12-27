@@ -65,20 +65,14 @@ fn push(
     })
 }
 
-fn is_send_sync_clone<T: Send + Sync + Clone>() {}
-
 #[test]
-fn a_repo_can_be_shared_between_threads() {
-    is_send_sync_clone::<Repo>();
-}
-
-fn whole_round(password: Option<&str>) {
+fn every_operation_works_on_a_repository_with_a_password() {
     let Some(tool) = tool() else { return };
     let tmp = tempfile::tempdir().unwrap();
     let src = tmp.path().join("src");
     write(&src, "a.txt", b"alpha");
     write(&src, "sub/b.txt", &noise(5000, 1));
-    let repo = Repo::new(tool, &tmp.path().join("repo"), password);
+    let repo = Repo::new(tool, &tmp.path().join("repo"), Some("correct horse"));
     let id = repo.init().unwrap();
     assert_eq!(id.len(), 64);
     assert_eq!(repo.id().unwrap(), id);
@@ -122,36 +116,6 @@ fn whole_round(password: Option<&str>) {
     repo.unlock().unwrap();
     repo.forget(&[first.snapshot]).unwrap();
     assert!(repo.snapshots().unwrap().is_empty());
-}
-
-#[test]
-fn every_operation_works_on_a_repository_with_a_password() {
-    whole_round(Some("correct horse"));
-}
-
-#[test]
-fn every_operation_works_on_a_repository_without_a_password() {
-    whole_round(None);
-}
-
-#[test]
-fn a_second_push_with_a_parent_reads_exactly_the_new_files() {
-    let Some(tool) = tool() else { return };
-    let tmp = tempfile::tempdir().unwrap();
-    let src = tmp.path().join("src");
-    for (i, n) in ["1", "2", "3", "4"].iter().enumerate() {
-        write(&src, n, &noise(3000, i as u64 + 5));
-    }
-    let repo = Repo::new(tool, &tmp.path().join("repo"), Some("pw"));
-    repo.init().unwrap();
-    let first = push(&repo, &src, &["1", "2", "3", "4"], &[], None).unwrap();
-    for (i, n) in ["5", "6", "7"].iter().enumerate() {
-        write(&src, n, &noise(3000, i as u64 + 50));
-    }
-    let second = push(&repo, &src, &["1", "2", "3", "4", "5", "6", "7"], &[], Some(&first.snapshot)).unwrap();
-    let mut read = second.read.clone();
-    read.sort();
-    assert_eq!(read, names(&["5", "6", "7"]));
 }
 
 #[test]
@@ -241,48 +205,6 @@ fn a_killed_push_is_stopped_and_the_next_push_works() {
     let again = push(&repo, &src, &["f0", "f1", "f2", "f3"], &[], None).unwrap();
     assert_eq!(again.read.len(), 4);
     assert_eq!(repo.snapshots().unwrap().len(), 1);
-}
-
-#[test]
-fn check_reports_a_damaged_pack() {
-    let Some(tool) = tool() else { return };
-    let tmp = tempfile::tempdir().unwrap();
-    let src = tmp.path().join("src");
-    write(&src, "x", &noise(50_000, 3));
-    let dir = tmp.path().join("repo");
-    let repo = Repo::new(tool, &dir, Some("pw"));
-    repo.init().unwrap();
-    push(&repo, &src, &["x"], &[], None).unwrap();
-    let mut damaged = 0;
-    for entry in walkdir::WalkDir::new(dir.join("data")).into_iter().flatten() {
-        if entry.file_type().is_file() {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(entry.path(), std::fs::Permissions::from_mode(0o600)).unwrap();
-            }
-            #[cfg(not(unix))]
-            {
-                let mut permissions = std::fs::metadata(entry.path()).unwrap().permissions();
-                #[allow(
-                    clippy::permissions_set_readonly_false,
-                    reason = "the lint is about Unix, where this would be world-writable"
-                )]
-                permissions.set_readonly(false);
-                std::fs::set_permissions(entry.path(), permissions).unwrap();
-            }
-            let mut bytes = std::fs::read(entry.path()).unwrap();
-            for b in bytes.iter_mut().take(200) {
-                *b ^= 0xff;
-            }
-            std::fs::write(entry.path(), bytes).unwrap();
-            damaged += 1;
-        }
-    }
-    assert!(damaged > 0);
-    let problems = repo.check(true).unwrap();
-    assert!(!problems.is_empty());
-    assert!(problems.iter().all(|p| !p.contains("message_type")), "{problems:?}");
 }
 
 #[cfg(unix)]

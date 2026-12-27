@@ -154,11 +154,12 @@ impl World {
 }
 
 #[test]
-fn the_list_has_each_backup_with_what_it_added_and_the_room_they_take() {
+fn the_list_says_what_each_backup_added_and_one_is_copied_beside_the_running_library_and_its_cache_folder() {
     if !restic() {
         return;
     }
-    let w = World::new(true, &[]);
+    let cache = tempfile::tempdir().unwrap();
+    let w = World::new(true, &[("FOTELA_CACHE", cache.path().as_os_str())]);
     assert_eq!(w.settled()["backups"], json!([]));
     w.backup();
     let found = w.backup();
@@ -174,16 +175,8 @@ fn the_list_has_each_backup_with_what_it_added_and_the_room_they_take() {
         "{found}"
     );
     assert!(found.get("problem").is_none(), "{found}");
-}
 
-#[test]
-fn a_copy_is_made_beside_the_running_library_also_with_a_cache_folder_of_its_own() {
-    if !restic() {
-        return;
-    }
-    let cache = tempfile::tempdir().unwrap();
-    let w = World::new(true, &[("FOTELA_CACHE", cache.path().as_os_str())]);
-    let id = w.backup()["backups"][0]["backup_id"].clone();
+    let id = backups[0]["backup_id"].clone();
     let cached = || std::fs::read_dir(cache.path()).unwrap().count();
     let before = cached();
     let (dir, external) = (w.at("copy"), w.at("their-files"));
@@ -214,28 +207,21 @@ fn a_copy_is_made_beside_the_running_library_also_with_a_cache_folder_of_its_own
     assert_eq!(cached(), before, "the copy keeps its index in itself");
     assert_eq!(list(&dir.join("originals")), list(&w.cli.data().join("originals")));
     // The server goes on with its own library.
-    assert_eq!(w.backup()["backups"].as_array().unwrap().len(), 2);
+    assert_eq!(w.backup()["backups"].as_array().unwrap().len(), 3);
 }
 
 #[test]
-fn a_folder_for_external_files_is_refused_when_the_backup_has_none() {
+fn what_the_last_look_found_is_put_back_once_and_forgotten_when_another_folder_is_set() {
     if !restic() {
         return;
     }
     let w = World::new(false, &[]);
     let id = w.backup()["backups"][0]["backup_id"].clone();
+    // This backup has no files of external libraries, so there is no folder to ask for them.
     let reply = w.copy(&id, &w.at("copy"), Some(&w.at("theirs")), PASSWORD);
     assert_eq!(reply.status, 400, "{}", text(&reply));
     assert!(!w.at("copy").exists());
-}
 
-#[test]
-fn what_a_look_found_is_put_back_once_and_only_as_the_last_look_found_it() {
-    if !restic() {
-        return;
-    }
-    let w = World::new(false, &[]);
-    w.backup();
     assert_eq!(w.get("/api/backup/look"), json!({}));
     let path = w.original();
     let bytes = w.cli.opened(&path);
@@ -259,22 +245,16 @@ fn what_a_look_found_is_put_back_once_and_only_as_the_last_look_found_it() {
     assert_eq!(w.cli.opened(&path), bytes);
     assert_eq!(put(&found["look_id"]).status, 409, "it is done once");
     assert_eq!(w.backup()["backups"][0]["complete"], true);
-}
 
-#[test]
-fn what_is_known_of_one_backup_folder_is_forgotten_when_another_is_set() {
-    if !restic() {
-        return;
-    }
-    let w = World::new(false, &[]);
-    w.backup();
+    // What is known of one folder is forgotten when another is set.
     std::fs::remove_file(w.original()).unwrap();
     w.job("look", "/api/backup/look", json!({ "full": false }));
     let id = w.get("/api/backup/look")["look_id"].clone();
+    assert!(id.is_string(), "{id}");
     w.set_folder("other", false);
     assert_eq!(w.settled()["backups"], json!([]));
     assert_eq!(w.get("/api/backup/look"), json!({}));
-    assert_eq!(w.post("/api/backup/put-back", json!({ "look_id": id })).status, 409);
+    assert_eq!(put(&id).status, 409, "a look at the folder before");
 }
 
 #[test]

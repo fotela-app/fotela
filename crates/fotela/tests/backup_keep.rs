@@ -266,7 +266,7 @@ fn names(answer: &Value, key: &str) -> Vec<String> {
 }
 
 #[test]
-fn list_shows_each_backup_newest_first_with_its_time_completeness_and_parts() {
+fn list_shows_every_backup_and_whose_it_is_and_prune_refuses_a_folder_with_those_of_two_data_directories() {
     let Some(s) = Set::new() else { return };
     let (first, _) = s.push();
     let (second, _) = s.push();
@@ -297,12 +297,7 @@ fn list_shows_each_backup_newest_first_with_its_time_completeness_and_parts() {
         human.stdout
     );
     assert!(human.stdout.find(&second) < human.stdout.find(&first));
-}
 
-#[test]
-fn list_says_which_data_directory_each_backup_is_of_and_counts_unfinished_ones() {
-    let Some(s) = Set::new() else { return };
-    s.push();
     // A backup of another data directory, and a half of one that never got its cut.
     s.add_snapshot(
         &format!("fotela-1,instance={OTHER_INSTANCE},backup={OTHER_BACKUP},part=cut,complete"),
@@ -321,10 +316,23 @@ fn list_says_which_data_directory_each_backup_is_of_and_counts_unfinished_ones()
         .collect();
     assert!(instances.contains(OTHER_INSTANCE) && instances.len() == 2, "{instances:?}");
     assert_eq!(listing["without_cut"], 1);
+
+    // Old enough for a prune to remove it, were the folder one data directory's.
+    s.age(&first, 40);
+    let before = s.snapshot_ids();
+    for args in [vec!["prune"], vec!["prune", "--apply"]] {
+        let run = s.command(&args);
+        assert_eq!(run.code, 2, "{args:?}: {}\n{}", run.stdout, run.stderr);
+        assert!(run.stderr.contains("more than one data directory"), "{}", run.stderr);
+        assert!(run.stderr.contains(s.repo.to_str().unwrap()), "{}", run.stderr);
+    }
+    assert_eq!(s.snapshot_ids(), before, "a refused prune removed something");
+    // `list` still shows both.
+    s.command(&["list"]).ok();
 }
 
 #[test]
-fn prune_without_apply_names_what_would_go_and_changes_nothing_then_apply_removes_exactly_that() {
+fn prune_without_apply_names_what_would_go_and_changes_nothing_then_apply_removes_exactly_that_and_nothing_foreign() {
     let Some(s) = Set::new() else { return };
     let (old, _) = s.push();
     let (middle, _) = s.push();
@@ -333,6 +341,9 @@ fn prune_without_apply_names_what_would_go_and_changes_nothing_then_apply_remove
     s.age(&old, 40);
     s.age(&middle, 35);
     s.age(&recent, 29);
+    s.add_snapshot("holiday", 200);
+    // Marked as ours but with tags that cannot be read.
+    s.add_snapshot("fotela-1,backup=nonsense", 200);
     let before = s.snapshot_ids();
     let folder_before = folder_files(&s.repo);
 
@@ -382,49 +393,33 @@ fn prune_without_apply_names_what_would_go_and_changes_nothing_then_apply_remove
     assert_eq!(applied["applied"], true);
     assert_eq!(names(&applied, "remove"), vec![middle, old]);
     assert_eq!(applied["removed_snapshots"], 4);
+    assert_eq!(applied["foreign"], 2);
     let after = s.snapshot_ids();
     assert_eq!(after, before.difference(&named).cloned().collect::<BTreeSet<_>>());
+    let tags: Vec<Vec<String>> = s.snaps().into_iter().map(|s| s.tags).collect();
+    assert!(tags.iter().any(|t| t == &["holiday"]), "{tags:?}");
+    assert!(tags.iter().any(|t| t.contains(&"backup=nonsense".to_owned())), "{tags:?}");
     let listing = s.command(&["list", "--json"]).ok().json();
     assert_eq!(names(&listing, "backups"), vec![newest, recent]);
     s.command(&["verify", "--full"]).ok();
     // Nothing more to remove.
     let again = s.command(&["prune"]).ok();
     assert!(again.stdout.contains("no backup to remove"), "{}", again.stdout);
+    assert!(
+        again.stdout.contains("2 snapshot(s) that are not fotela's"),
+        "{}",
+        again.stdout
+    );
 }
 
 #[test]
-fn a_vanished_original_is_still_restorable_after_40_days_of_backups_and_a_prune() {
-    let Some(s) = Set::new() else { return };
-    // Complete before the loss: the older one is what prune may remove.
-    let (older, _) = s.push();
-    let (last_complete, complete) = s.push();
-    assert!(complete);
-    let victim = s.originals()[0].clone();
-    let bytes = fs::read(&victim).unwrap();
-    fs::remove_file(&victim).unwrap();
-    let (lost_a, complete_a) = s.push();
-    let (lost_b, complete_b) = s.push();
-    assert!(!complete_a && !complete_b);
-    s.age(&older, 80);
-    s.age(&last_complete, 45);
-    s.age(&lost_a, 40);
-
-    let dry = s.prune(false);
-    assert_eq!(names(&dry, "remove"), vec![older.clone()], "{dry:#}");
-    let applied = s.prune(true);
-    assert_eq!(names(&applied, "remove"), vec![older]);
-    let list = s.command(&["list", "--json"]).ok().json();
-    assert_eq!(names(&list, "backups"), vec![lost_b, lost_a, last_complete.clone()]);
-    assert_eq!(s.restored(&last_complete, &victim), bytes);
-}
-
-#[test]
-fn a_photo_backed_up_during_an_earlier_loss_and_lost_itself_is_still_restorable_after_a_prune() {
+fn an_original_that_vanished_and_a_photo_backed_up_after_that_and_then_lost_are_both_restorable_after_a_prune() {
     let Some(s) = Set::new() else { return };
     let (oldest, _) = s.push();
-    let (last_complete, _) = s.push();
-    // A photo is imported, one original is damaged (an import would bring a damaged one back
-    // whole, so the damage comes last), and the photo is backed up; its original then vanishes.
+    let (last_complete, complete) = s.push();
+    assert!(complete);
+    // A photo is imported, one original is damaged and one vanishes (an import would bring them
+    // back whole, so that comes last), and the photo is backed up; its original then vanishes too.
     let known: BTreeSet<PathBuf> = s.originals().into_iter().collect();
     s.cli.write("later.jpg", &jpeg_with("the photo that is lost second"));
     s.cli.import().ok();
@@ -433,9 +428,12 @@ fn a_photo_backed_up_during_an_earlier_loss_and_lost_itself_is_still_restorable_
         .into_iter()
         .find(|p| !known.contains(p))
         .expect("the new original");
-    let damaged = known.iter().next().unwrap().clone();
-    let good = fs::read(&damaged).unwrap();
-    fs::write(&damaged, &good[..good.len() / 2]).unwrap();
+    let mut others = known.iter();
+    let (damaged, vanished) = (others.next().unwrap(), others.next().unwrap());
+    let good = fs::read(damaged).unwrap();
+    fs::write(damaged, &good[..good.len() / 2]).unwrap();
+    let vanished_bytes = fs::read(vanished).unwrap();
+    fs::remove_file(vanished).unwrap();
     let photo_bytes = fs::read(&photo).unwrap();
     let (with_photo, complete) = s.push();
     assert!(!complete);
@@ -449,6 +447,8 @@ fn a_photo_backed_up_during_an_earlier_loss_and_lost_itself_is_still_restorable_
     s.age(&with_photo, 50);
     s.age(&second_loss, 45);
 
+    let dry = s.prune(false);
+    assert_eq!(names(&dry, "remove"), vec![oldest.clone()], "{dry:#}");
     let applied = s.prune(true);
     // Only what is older than the newest complete backup goes; the backup that holds the photo is
     // more than 30 days older than the newest, and stays.
@@ -468,54 +468,14 @@ fn a_photo_backed_up_during_an_earlier_loss_and_lost_itself_is_still_restorable_
         reasons.contains(&(with_photo.clone(), "after_newest_complete".to_owned())),
         "{reasons:?}"
     );
-    assert!(reasons.contains(&(newest, "newest".to_owned())));
+    assert!(reasons.contains(&(newest.clone(), "newest".to_owned())));
+    let listing = s.command(&["list", "--json"]).ok().json();
+    assert_eq!(
+        names(&listing, "backups"),
+        vec![newest, second_loss, with_photo.clone(), last_complete.clone()]
+    );
+    assert_eq!(s.restored(&last_complete, vanished), vanished_bytes);
     assert_eq!(s.restored(&with_photo, &photo), photo_bytes);
-}
-
-#[test]
-fn prune_leaves_foreign_snapshots_alone_and_counts_them() {
-    let Some(s) = Set::new() else { return };
-    let (old, _) = s.push();
-    let (newest, _) = s.push();
-    s.age(&old, 40);
-    s.add_snapshot("holiday", 200);
-    // Marked as ours but with tags that cannot be read.
-    s.add_snapshot("fotela-1,backup=nonsense", 200);
-    let applied = s.prune(true);
-    assert_eq!(applied["foreign"], 2);
-    assert_eq!(names(&applied, "remove"), vec![old]);
-    let tags: Vec<Vec<String>> = s.snaps().into_iter().map(|s| s.tags).collect();
-    assert!(tags.iter().any(|t| t == &["holiday"]));
-    assert!(tags.iter().any(|t| t.contains(&"backup=nonsense".to_owned())));
-    assert!(s.snaps().iter().any(|n| n.backup().as_deref() == Some(newest.as_str())));
-    let human = s.command(&["prune"]).ok();
-    assert!(
-        human.stdout.contains("2 snapshot(s) that are not fotela's"),
-        "{}",
-        human.stdout
-    );
-}
-
-#[test]
-fn prune_refuses_a_folder_with_backups_of_two_data_directories_and_removes_nothing() {
-    let Some(s) = Set::new() else { return };
-    let (old, _) = s.push();
-    s.push();
-    s.age(&old, 40);
-    s.add_snapshot(
-        &format!("fotela-1,instance={OTHER_INSTANCE},backup={OTHER_BACKUP},part=cut,complete"),
-        1,
-    );
-    let before = s.snapshot_ids();
-    for args in [vec!["prune"], vec!["prune", "--apply"]] {
-        let run = s.command(&args);
-        assert_eq!(run.code, 2, "{}\n{}", run.stdout, run.stderr);
-        assert!(run.stderr.contains("more than one data directory"), "{}", run.stderr);
-        assert!(run.stderr.contains(s.repo.to_str().unwrap()), "{}", run.stderr);
-    }
-    assert_eq!(s.snapshot_ids(), before);
-    // `list` still shows both.
-    s.command(&["list"]).ok();
 }
 
 #[test]
@@ -578,7 +538,12 @@ fn verify_is_clean_exit_0_and_with_full_finds_one_flipped_byte_exit_1() {
     let answer = run.json();
     no_nulls(&answer);
     assert_eq!(answer["ok"], false);
-    assert!(!answer["problems"].as_array().unwrap().is_empty());
+    let problems = answer["problems"].as_array().unwrap();
+    assert!(!problems.is_empty());
+    assert!(
+        problems.iter().all(|p| !p.to_string().contains("message_type")),
+        "restic's own JSON is shown: {problems:?}"
+    );
     let human = s.command(&["verify", "--full"]);
     assert_eq!(human.code, 1);
     assert!(human.stdout.contains("PROBLEM"), "{}", human.stdout);

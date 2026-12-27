@@ -458,37 +458,18 @@ fn backup_set_on_the_command_line_keeps_the_recorded_password_when_only_external
     assert!(document.contains(BACKUP_PASSWORD));
 }
 
-/// `n` more assets of about a megabyte that does not compress.
-fn add_big(cli: &Cli, n: u32) {
-    use fotela_media::testkit::{JpegSpec, jpeg};
-    let mut x = 88172645463325252u64;
-    for i in 0..n {
-        let noise: Vec<u8> = (0..1_000_000)
-            .map(|_| {
-                x ^= x << 13;
-                x ^= x >> 7;
-                x ^= x << 17;
-                (x >> 32) as u8
-            })
-            .collect();
-        let mut bytes = jpeg(&JpegSpec {
-            date_time_original: Some("2021:01:02 03:04:05"),
-            payload: format!("big {i}").as_bytes(),
-            ..Default::default()
-        });
-        bytes.extend_from_slice(&noise);
-        cli.write(&format!("big/{i}.jpg"), &bytes);
-    }
-    cli.import().ok();
-}
-
 #[test]
 fn while_a_backup_runs_a_second_start_and_a_new_folder_are_409_and_nothing_changes() {
     let Some(_) = restic() else { return };
     let cli = Cli::new();
     cli.import().ok();
-    add_big(&cli, 60);
-    let (server, admin) = with_admin(&cli);
+    // The backup waits on its own thread once the files are in the folder: long enough for the requests below.
+    let env = [
+        ("FOTELA_DEBUG_TUNING", OsStr::new(TUNED)),
+        ("FOTELA_FAILPOINT", OsStr::new("backup.files_pushed:pause=3000")),
+    ];
+    let (server, _) = Server::start_plain_args(&cli, &[], &env);
+    let admin = server.setup("anna", "Anna", PASSWORD);
     let repo = empty_folder(&cli, "repo");
     let other = empty_folder(&cli, "other");
     assert_eq!(folder(&server, &admin, &repo, false, PASSWORD, None).status, 200);

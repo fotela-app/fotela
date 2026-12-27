@@ -106,6 +106,8 @@ fn set_with_and_without_the_option_turns_it_on_and_off_and_the_push_says_what_is
     let set = cli.set_backup(&repo, false).ok();
     assert!(set.stdout.contains("not in the backup"), "{}", set.stdout);
     assert_eq!(cli.run(&["backup", "status", "--json"]).ok().json()["external"], false);
+    let push = cli.run(&["backup", "push", "--json"]).ok().json();
+    assert_eq!(push["not_covered"], serde_json::json!(["trips"]));
     assert_eq!(folder_snapshot(&photos), before);
 }
 
