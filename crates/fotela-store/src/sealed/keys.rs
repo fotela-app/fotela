@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
 use fotela_protocol::LibraryId;
-use fotela_seal::{Keyring, MasterKey, Passphrase, RecoveryCode, Scope, SealError, Typed};
+use fotela_seal::{Cost, Keyring, MasterKey, Passphrase, RecoveryCode, Scope, SealError, Typed};
 
 use zeroize::Zeroizing;
 
@@ -38,12 +38,12 @@ impl std::fmt::Debug for Keys {
 
 impl Keys {
     /// Writes a new keyring into the data directory `root`. One that is there is never replaced.
-    pub fn create(root: &Path, passphrase: &Passphrase, recovery: &RecoveryCode) -> Result<Self> {
+    pub fn create(root: &Path, passphrase: &Passphrase, recovery: &RecoveryCode, cost: Cost) -> Result<Self> {
         let path = root.join(KEYRING);
         if path.symlink_metadata().is_ok() {
             return Err(StoreError::Other(format!("{} is there already", path.display())));
         }
-        let (ring, master) = Keyring::create(passphrase, recovery).map_err(seal_err(&path))?;
+        let (ring, master) = Keyring::create(passphrase, recovery, cost).map_err(seal_err(&path))?;
         atomic_write_private(&path, &ring.to_bytes(), true)?;
         Self::opened(path, ring, master)
     }

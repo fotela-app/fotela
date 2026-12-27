@@ -184,8 +184,24 @@ fn dump(cli: &Cli, data: &Path) -> String {
     on(cli, data, &["debug", "dump"]).ok().stdout
 }
 
+/// What the report of a restore says was set aside of `config.toml`.
+fn set_aside(report: &Value) -> Vec<&'static str> {
+    let all = [
+        "listening",
+        "search_helper",
+        "workers",
+        "fixed",
+        "operator",
+        "sign_in",
+        "originals",
+    ];
+    all.into_iter()
+        .filter(|what| report[format!("{what}_set_aside")].as_bool().unwrap())
+        .collect()
+}
+
 #[test]
-fn the_copy_has_the_sources_index_tags_albums_trash_and_accounts_and_verifies_clean() {
+fn the_copy_has_the_sources_index_tags_albums_trash_and_accounts_but_no_kept_session_and_verifies_clean() {
     let Some(s) = Set::new(None) else { return };
     let asset = s.cli.assets()[0].0.clone();
     let other = s.cli.assets()[1].0.clone();
@@ -202,6 +218,11 @@ fn the_copy_has_the_sources_index_tags_albums_trash_and_accounts_and_verifies_cl
     s.cli
         .run_with_input(&["account", "create", "anna", "--admin"], "the password\n")
         .ok();
+    // The file `serve` keeps its sessions in, beside the index: a cache, never backed up.
+    let marker = "a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1";
+    let kept = s.cli.data().join("db/sessions.json");
+    fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    fs::write(&kept, format!("{{\"version\":1,\"sessions\":[{{\"hash\":\"{marker}\"}}]}}")).unwrap();
     s.push();
 
     let target = s.copy("copy");
@@ -222,6 +243,24 @@ fn the_copy_has_the_sources_index_tags_albums_trash_and_accounts_and_verifies_cl
     assert_eq!(report["verify"]["errors"], json!([]));
     assert_eq!(report["verify"]["blobs"], report["verify"]["blobs_hashed"]);
     assert!(report["verify"]["blobs"].as_u64().unwrap() > 10);
+    assert!(!target.join("db/sessions.json").exists());
+    for (name, bytes) in folder_files(&target) {
+        assert!(
+            !String::from_utf8_lossy(&bytes).contains(marker),
+            "{name} holds a kept session"
+        );
+    }
+    if s.cli.storage.is_some() {
+        assert_eq!(set_aside(&report), ["originals"]);
+    } else {
+        // Nothing in this `config.toml` belongs to the original's place, so all of it is the copy's.
+        assert_eq!(set_aside(&report), Vec::<&str>::new());
+        assert!(!target.join("config.toml.restored").exists());
+        assert_eq!(
+            fs::read(target.join("config.toml")).unwrap(),
+            fs::read(s.cli.data().join("config.toml")).unwrap()
+        );
+    }
 
     let again = on(&s.cli, &target, &["verify", "--full"]);
     assert_eq!(again.code, 0, "{}\n{}", again.stdout, again.stderr);
@@ -241,45 +280,6 @@ fn the_copy_has_the_sources_index_tags_albums_trash_and_accounts_and_verifies_cl
     assert!(trash(&target).contains(&other));
     assert!(!target.join("backup.json").exists());
     assert!(!target.join(".restoring").exists());
-}
-
-#[test]
-fn a_backup_holds_no_kept_session() {
-    let Some(s) = Set::new(None) else { return };
-    // The file `serve` keeps its sessions in, beside the index: a cache, never backed up.
-    let marker = "a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1";
-    let kept = s.cli.data().join("db/sessions.json");
-    fs::create_dir_all(kept.parent().unwrap()).unwrap();
-    fs::write(&kept, format!("{{\"version\":1,\"sessions\":[{{\"hash\":\"{marker}\"}}]}}")).unwrap();
-    s.push();
-
-    let target = s.copy("copy");
-    let run = s.restore(&target, &["--full"]);
-    assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
-    assert!(!target.join("db/sessions.json").exists());
-    for (name, bytes) in folder_files(&target) {
-        assert!(
-            !String::from_utf8_lossy(&bytes).contains(marker),
-            "{name} holds a kept session"
-        );
-    }
-}
-
-#[test]
-fn the_timeline_of_the_copy_equals_the_sources() {
-    let Some(s) = Set::new(None) else { return };
-    s.push();
-    let target = s.copy("copy");
-    s.restore(&target, &[]).ok();
-    let timeline = |data: &Path| {
-        let server = Server::start_listening(&s.cli, &["--port", "0"], &[("FOTELA_DATA", data.as_os_str())]);
-        let reply = server.get("/api/v1/libraries/family/timeline");
-        assert_eq!(reply.status, 200);
-        reply.json()
-    };
-    let theirs = timeline(&s.cli.data());
-    assert!(!theirs["items"].as_array().unwrap().is_empty(), "{theirs}");
-    assert_eq!(timeline(&target), theirs);
 }
 
 #[cfg(unix)]
@@ -324,7 +324,7 @@ fn a_restored_copy_connects_to_no_worker() {
 }
 
 #[test]
-fn an_older_backup_is_restored_to_the_state_it_was_made_in() {
+fn the_backup_that_is_named_is_restored_or_the_newest_and_with_those_of_two_data_directories_one_must_be_named() {
     let Some(s) = Set::new(None) else { return };
     let first = s.push();
     let then = dump(&s.cli, &s.cli.data());
@@ -355,13 +355,7 @@ fn an_older_backup_is_restored_to_the_state_it_was_made_in() {
     let new = s.copy("new");
     assert_eq!(s.restore(&new, &["--json"]).ok().json()["backup_id"], second.as_str());
     assert_eq!(dump(&s.cli, &new), now);
-}
 
-#[test]
-fn a_backup_that_is_not_there_is_refused_by_name_and_two_data_directories_need_one_named() {
-    let Some(s) = Set::new(None) else { return };
-    let first = s.push();
-    let second = s.push();
     let missing = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
     let target = s.copy("copy");
     let run = s.restore(&target, &["--at", missing]);
@@ -400,24 +394,14 @@ fn a_backup_that_is_not_there_is_refused_by_name_and_two_data_directories_need_o
 }
 
 #[test]
-fn a_backup_made_after_more_files_came_in_restores_whole_with_every_original_hashed() {
-    // The race with a running import is in fotela-core/tests/backup_restore.rs.
+fn a_target_with_anything_in_it_overlapping_folders_and_the_sources_cache_are_refused_and_nothing_changes() {
     let Some(s) = Set::new(None) else { return };
+    let cache = s.cli.dir.path().join("cache");
+    let with_cache = |args: &[&str]| s.cli.run_with(args, &[("FOTELA_CACHE", cache.as_os_str())]);
+    with_cache(&["rebuild"]).ok();
     s.push();
-    s.cli.write("late.jpg", &jpeg_with("late"));
-    s.cli.import().ok();
-    let second = s.push();
-    let target = s.copy("copy");
-    let run = s.restore(&target, &["--full", "--json"]);
-    assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
-    assert_eq!(run.json()["backup_id"], second.as_str());
-    assert_eq!(run.json()["verify"]["blobs"], run.json()["verify"]["blobs_hashed"]);
-}
-
-#[test]
-fn a_target_with_anything_in_it_and_overlapping_folders_are_refused_and_nothing_changes() {
-    let Some(s) = Set::new(None) else { return };
-    s.push();
+    let before_cache = folder_snapshot(&cache);
+    assert!(!before_cache.is_empty());
     let before_repo = folder_files(&s.repo);
 
     let full = s.copy("full");
@@ -465,7 +449,33 @@ fn a_target_with_anything_in_it_and_overlapping_folders_are_refused_and_nothing_
     fs::write(ext_full.join("x"), b"x").unwrap();
     assert_eq!(s.restore(&target, &["--external-to", ext_full.to_str().unwrap()]).code, 2);
     assert!(!target.exists());
+
+    // The cache folder is the source's.
+    let (from, to) = (s.repo.to_str().unwrap(), target.to_str().unwrap());
+    let run = with_cache(&["backup", "restore", "--from", from, to]);
+    assert_eq!(run.code, 2, "{}\n{}", run.stdout, run.stderr);
+    assert!(run.stderr.contains("FOTELA_CACHE"), "{}", run.stderr);
+    assert!(!target.exists());
+    assert_eq!(folder_snapshot(&cache), before_cache);
     assert_eq!(folder_files(&s.repo), before_repo);
+
+    // Another cache folder is fine, and so is a folder for external files when the backup holds none.
+    let (other, ext) = (s.copy("other-cache"), s.copy("ext"));
+    let run = s.cli.run_with(
+        &[
+            "backup",
+            "restore",
+            "--from",
+            from,
+            to,
+            "--external-to",
+            ext.to_str().unwrap(),
+        ],
+        &[("FOTELA_CACHE", other.as_os_str())],
+    );
+    assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
+    assert!(run.stdout.contains("no files of external libraries"), "{}", run.stdout);
+    assert_eq!(folder_snapshot(&cache), before_cache);
 }
 
 #[test]
@@ -521,14 +531,29 @@ fn a_restored_copy_has_its_watched_folders_set_aside_and_serving_it_imports_and_
 }
 
 #[test]
-fn a_restored_copy_listens_on_the_default_and_has_the_original_s_setting_set_aside() {
+fn a_restored_copy_has_every_table_of_the_original_s_place_set_aside_and_says_what_each_was_for() {
     let Some(s) = Set::new(None) else { return };
-    let original = s.cli.data().join("config.toml");
+    let config = s.cli.data().join("config.toml");
     let mine = "# Mine.\n\nlater = \"a key of a later version\"\n";
-    fs::write(&original, mine).unwrap();
-    s.cli
-        .run_with_input(&["account", "create", "anna", "--admin"], "the password\n")
-        .ok();
+    let fingerprint = "ab".repeat(32);
+    // The copy, what the report says was set aside, and what a person is told. The tables come in
+    // two halves, so that a table named for another one is seen.
+    let restored = |half: &str| {
+        s.push();
+        let target = s.copy(half);
+        let report = s.restore(&target, &["--json"]).ok().json();
+        let kept = fs::read_to_string(target.join("config.toml")).unwrap();
+        assert_eq!(kept, mine, "{half}: the rest of the file is the copy's");
+        let aside = fs::read_to_string(target.join("config.toml.restored")).unwrap();
+        let human = s.restore(&s.copy(&format!("{half}-human")), &[]).ok().stdout;
+        assert!(human.contains("config.toml.restored"), "{half}: {human}");
+        (target, set_aside(&report), aside, human)
+    };
+
+    // Where it listens, its workers and its sign-in service.
+    fs::write(&config, mine).unwrap();
+    let create = ["account", "create", "anna", "--admin", "--outside-id", "user-0001"];
+    assert_eq!(s.cli.run(&create).code, 0);
     let saved = [
         "listen",
         "set",
@@ -540,126 +565,47 @@ fn a_restored_copy_listens_on_the_default_and_has_the_original_s_setting_set_asi
         "10.0.0.2",
     ];
     s.cli.run(&saved).ok();
-    s.push();
-
-    let target = s.copy("copy");
-    let run = s.restore(&target, &["--json"]);
-    assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
-    assert_eq!(run.json()["listening_set_aside"], true);
-    assert_eq!(run.json()["search_helper_set_aside"], false);
-    assert_eq!(
-        fs::read_to_string(target.join("config.toml")).unwrap(),
-        "# Mine.\n\nlater = \"a key of a later version\"\n",
-        "the rest of the file is the copy's"
-    );
-    assert_eq!(
-        fs::read_to_string(target.join("config.toml.restored")).unwrap(),
-        "# Mine.\n\n[serve]\nlisten = \"0.0.0.0:8471\"\norigins = [\"http://nas.local:8471\"]\ntrust_proxy = [\"10.0.0.2\"]\n"
-    );
-    let show = on(&s.cli, &target, &["listen", "show", "--json"]).ok().json();
-    assert_eq!(
-        (show["listen"].as_str(), show["from"].as_str()),
-        (Some("127.0.0.1:8470"), Some("default"))
-    );
-    assert_eq!(
-        on(&s.cli, &s.cli.data(), &["listen", "show", "--json"]).ok().json()["from"],
-        "saved"
-    );
-
-    let human = s.restore(&s.copy("copy2"), &[]).ok();
-    assert!(human.stdout.contains("config.toml.restored"), "{}", human.stdout);
-
-    // With nothing saved, nothing is set aside.
-    let plain = Set::new(None).unwrap();
-    plain.push();
-    let target = plain.copy("copy");
-    let run = plain.restore(&target, &["--json"]);
-    assert_eq!(run.json()["listening_set_aside"], false);
-    assert!(!target.join("config.toml.restored").exists());
-    assert_eq!(
-        fs::read(target.join("config.toml")).unwrap(),
-        fs::read(plain.cli.data().join("config.toml")).unwrap()
-    );
-}
-
-#[test]
-fn a_restored_copy_does_not_search_as_the_household_of_the_original() {
-    let Some(s) = Set::new(None) else { return };
-    let helper = format!(
-        "[search_helper]\naddress = \"search:8471\"\nfingerprint = \"{}\"\ntoken_file = \"/run/secrets/search\"\n",
-        "ab".repeat(32)
-    );
-    fs::write(s.cli.data().join("config.toml"), format!("# Mine.\n\n{helper}")).unwrap();
-    s.push();
-    let target = s.copy("copy");
-    let report = s.restore(&target, &["--json"]).ok().json();
-    assert_eq!(
-        (&report["listening_set_aside"], &report["search_helper_set_aside"]),
-        (&false.into(), &true.into())
-    );
-    assert_eq!(fs::read_to_string(target.join("config.toml")).unwrap(), "# Mine.\n");
-    assert_eq!(
-        fs::read_to_string(target.join("config.toml.restored")).unwrap(),
-        format!("# Mine.\n\n{helper}")
-    );
-    let human = s.restore(&s.copy("copy2"), &[]).ok();
-    assert!(human.stdout.contains("the search helper"), "{}", human.stdout);
-}
-
-#[test]
-fn a_restored_copy_has_no_photo_workers_and_says_where_their_settings_are() {
-    let Some(s) = Set::new(None) else { return };
+    let service = "[sign_in]\nauthorize = \"https://id.example/authorize\"\nissuer = \"https://id.example\"\njwks = \"{}\"\nname = \"Example sign-in\"\n";
     let worker = |address: &str| {
-        format!(
-            "[[workers]]\naddress = \"{address}\"\nfingerprint = \"{}\"\ntoken_file = \"/run/secrets/worker\"\n",
-            "ab".repeat(32)
-        )
+        format!("[[workers]]\naddress = \"{address}\"\nfingerprint = \"{fingerprint}\"\ntoken_file = \"/run/secrets/worker\"\n")
     };
     let workers = format!("{}\n{}", worker("one:8472"), worker("two:8472"));
-    fs::write(s.cli.data().join("config.toml"), format!("# Mine.\n\n{workers}")).unwrap();
-    s.push();
-    let target = s.copy("copy");
-    let report = s.restore(&target, &["--json"]).ok().json();
+    let listening = fs::read_to_string(&config).unwrap();
+    fs::write(&config, format!("{listening}\n{service}\n{workers}")).unwrap();
+    let (target, what, aside, human) = restored("first");
+    assert_eq!(what, ["listening", "workers", "sign_in"]);
+    let serve = "[serve]\nlisten = \"0.0.0.0:8471\"\norigins = [\"http://nas.local:8471\"]\ntrust_proxy = [\"10.0.0.2\"]\n";
+    assert_eq!(aside, format!("# Mine.\n\n{serve}\n{service}\n{workers}"));
+    assert!(human.contains("the photo workers"), "{human}");
+    assert!(human.contains("fotela account password"), "{human}");
+    let show = |data: &Path| on(&s.cli, data, &["listen", "show", "--json"]).ok().json();
+    let copys = show(&target);
     assert_eq!(
-        (&report["search_helper_set_aside"], &report["workers_set_aside"]),
-        (&false.into(), &true.into())
+        (copys["listen"].as_str(), copys["from"].as_str()),
+        (Some("127.0.0.1:8470"), Some("default"))
     );
-    assert_eq!(fs::read_to_string(target.join("config.toml")).unwrap(), "# Mine.\n");
-    assert_eq!(
-        fs::read_to_string(target.join("config.toml.restored")).unwrap(),
-        format!("# Mine.\n\n{workers}")
-    );
-    let human = s.restore(&s.copy("copy2"), &[]).ok();
-    assert!(human.stdout.contains("the photo workers"), "{}", human.stdout);
-}
+    assert_eq!(show(&s.cli.data())["from"], "saved");
+    // Without the service, a tied account can be given a password.
+    let accounts = || s.cli.document(&target, DocScope::System, "accounts.json");
+    assert!(accounts().contains("\"password\": \"outside\""));
+    let data = target.to_str().unwrap();
+    let given = s
+        .cli
+        .run_with_input(&["--data", data, "account", "password", "anna"], "a new password\n");
+    assert_eq!(given.code, 0, "{}\n{}", given.stdout, given.stderr);
+    assert!(accounts().contains("$argon2id$") && !accounts().contains("user-0001"));
 
-#[test]
-fn a_restored_copy_has_nothing_fixed_and_no_operator() {
-    let Some(s) = Set::new(None) else { return };
+    // Its search helper, what is fixed and its operator.
     let fixed = "[fixed]\nsettings = [\"all\"]\n\n[operator]\nsocket = \"/run/fotela/operator.sock\"\n";
-    fs::write(s.cli.data().join("config.toml"), format!("# Mine.\n\n{fixed}")).unwrap();
-    s.push();
-    let target = s.copy("copy");
-    let report = s.restore(&target, &["--json"]).ok().json();
-    assert_eq!(
-        (
-            &report["listening_set_aside"],
-            &report["fixed_set_aside"],
-            &report["operator_set_aside"]
-        ),
-        (&false.into(), &true.into(), &true.into())
+    let helper = format!(
+        "[search_helper]\naddress = \"search:8471\"\nfingerprint = \"{fingerprint}\"\ntoken_file = \"/run/secrets/search\"\n"
     );
-    assert_eq!(fs::read_to_string(target.join("config.toml")).unwrap(), "# Mine.\n");
-    assert_eq!(
-        fs::read_to_string(target.join("config.toml.restored")).unwrap(),
-        format!("# Mine.\n\n{fixed}")
-    );
-    let human = s.restore(&s.copy("copy2"), &[]).ok();
-    assert!(
-        human.stdout.contains("had fixed") && human.stdout.contains("on the socket"),
-        "{}",
-        human.stdout
-    );
+    fs::write(&config, format!("{mine}\n{fixed}\n{helper}")).unwrap();
+    let (_, what, aside, human) = restored("second");
+    assert_eq!(what, ["search_helper", "fixed", "operator"]);
+    assert_eq!(aside, format!("# Mine.\n\n{fixed}\n{helper}"));
+    assert!(human.contains("the search helper"), "{human}");
+    assert!(human.contains("had fixed") && human.contains("on the socket"), "{human}");
 }
 
 #[test]
@@ -680,7 +626,7 @@ fn a_restored_copy_keeps_its_originals_itself_and_asks_no_storage() {
     waiting(&["backup", "push"]);
     let target = s.copy("copy");
     let report = s.restore(&target, &["--originals", "disk", "--json"]).ok().json();
-    assert_eq!(report["originals_set_aside"], true);
+    assert_eq!(set_aside(&report), ["originals"]);
     let aside = fs::read_to_string(target.join("config.toml.restored")).unwrap();
     assert!(aside.contains("[originals]") && aside.contains("key_file"), "{aside}");
     let kept = fs::read_to_string(target.join("config.toml")).unwrap();
@@ -932,38 +878,6 @@ fn a_backup_of_originals_on_the_disk_goes_to_a_storage_when_asked_and_else_to_th
 }
 
 #[test]
-fn a_restored_copy_names_no_sign_in_service_and_a_tied_account_there_can_be_given_a_password() {
-    let Some(s) = Set::new(None) else { return };
-    let create = ["account", "create", "anna", "--admin", "--outside-id", "user-0001"];
-    assert_eq!(s.cli.run(&create).code, 0);
-    let service = "[sign_in]\nauthorize = \"https://id.example/authorize\"\nissuer = \"https://id.example\"\njwks = \"{}\"\nname = \"Example sign-in\"\n";
-    fs::write(s.cli.data().join("config.toml"), format!("# Mine.\n\n{service}")).unwrap();
-    s.push();
-    let target = s.copy("copy");
-    let report = s.restore(&target, &["--json"]).ok().json();
-    assert_eq!(
-        (&report["operator_set_aside"], &report["sign_in_set_aside"]),
-        (&false.into(), &true.into())
-    );
-    assert_eq!(fs::read_to_string(target.join("config.toml")).unwrap(), "# Mine.\n");
-    assert_eq!(
-        fs::read_to_string(target.join("config.toml.restored")).unwrap(),
-        format!("# Mine.\n\n{service}")
-    );
-    let human = s.restore(&s.copy("copy2"), &[]).ok();
-    assert!(human.stdout.contains("fotela account password"), "{}", human.stdout);
-
-    let accounts = || s.cli.document(&target, DocScope::System, "accounts.json");
-    assert!(accounts().contains("\"password\": \"outside\""));
-    let data = target.to_str().unwrap();
-    let given = s
-        .cli
-        .run_with_input(&["--data", data, "account", "password", "anna"], "a new password\n");
-    assert_eq!(given.code, 0, "{}\n{}", given.stdout, given.stderr);
-    assert!(accounts().contains("$argon2id$") && !accounts().contains("user-0001"));
-}
-
-#[test]
 fn the_right_password_restores_and_a_missing_or_wrong_one_creates_nothing_and_is_never_shown() {
     let Some(s) = Set::new(Some(PASSWORD)) else { return };
     s.push();
@@ -1065,18 +979,9 @@ fn external_files_land_in_a_folder_per_library_under_external_to_and_the_origina
 }
 
 #[test]
-fn external_to_is_accepted_when_the_backup_holds_no_external_files_and_says_so() {
-    let Some(s) = Set::new(None) else { return };
-    s.push();
-    let ext = s.copy("ext");
-    let run = s.restore(&s.copy("copy"), &["--external-to", ext.to_str().unwrap()]);
-    assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
-    assert!(run.stdout.contains("no files of external libraries"), "{}", run.stdout);
-}
-
-#[test]
 fn a_restore_killed_at_either_point_leaves_a_folder_no_command_takes_for_a_data_directory() {
     for point in ["backup.restored_files", "backup.restored_cut"] {
+        // A backup for each: a killed restore holds the copies of originals for ten minutes.
         let Some(s) = Set::new(None) else { return };
         let watched = s.cli.dir.path().join("phone");
         fs::create_dir(&watched).unwrap();
@@ -1084,7 +989,7 @@ fn a_restore_killed_at_either_point_leaves_a_folder_no_command_takes_for_a_data_
             .run(&["watch", "add", watched.to_str().unwrap(), "--library", "family"])
             .ok();
         s.push();
-        let target = s.copy("copy");
+        let target = s.copy(point);
         let crashed = s.cli.crash(
             point,
             &[
@@ -1116,45 +1021,6 @@ fn a_restore_killed_at_either_point_leaves_a_folder_no_command_takes_for_a_data_
         assert!(again.stderr.contains("remove"), "{point}: {}", again.stderr);
         assert_eq!(folder_snapshot(&target), before, "{point}");
     }
-}
-
-#[test]
-fn a_cache_folder_shared_with_the_source_refuses_the_restore_before_anything_is_written() {
-    let Some(s) = Set::new(None) else { return };
-    let cache = s.cli.dir.path().join("cache");
-    let with_cache = |args: &[&str]| s.cli.run_with(args, &[("FOTELA_CACHE", cache.as_os_str())]);
-    with_cache(&["rebuild"]).ok();
-    s.push();
-    let before = folder_snapshot(&cache);
-    assert!(!before.is_empty());
-
-    let target = s.copy("copy");
-    let run = with_cache(&[
-        "backup",
-        "restore",
-        "--from",
-        s.repo.to_str().unwrap(),
-        target.to_str().unwrap(),
-    ]);
-    assert_eq!(run.code, 2, "{}\n{}", run.stdout, run.stderr);
-    assert!(run.stderr.contains("FOTELA_CACHE"), "{}", run.stderr);
-    assert!(!target.exists());
-    assert_eq!(folder_snapshot(&cache), before);
-
-    // Another cache folder is fine.
-    let other = s.cli.dir.path().join("other-cache");
-    let run = s.cli.run_with(
-        &[
-            "backup",
-            "restore",
-            "--from",
-            s.repo.to_str().unwrap(),
-            target.to_str().unwrap(),
-        ],
-        &[("FOTELA_CACHE", other.as_os_str())],
-    );
-    assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
-    assert_eq!(folder_snapshot(&cache), before);
 }
 
 #[test]

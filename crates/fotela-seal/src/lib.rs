@@ -11,7 +11,7 @@ mod vectors;
 
 pub use container::{ContainerReader, ContainerWriter, plain_len, sealed_len};
 pub use header::{HEADER_LEN, Kind, is_container};
-pub use keyring::{Keyring, Passphrase, RecoveryCode, Typed, WeakPassphrase};
+pub use keyring::{Cost, Keyring, Passphrase, RecoveryCode, Typed, WeakPassphrase};
 pub use keys::{LibraryKey, MasterKey, Scope, SystemKey};
 pub use records::{Next, RECORD_HEAD, RECORD_OVERHEAD, Records};
 

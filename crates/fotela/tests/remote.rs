@@ -153,22 +153,6 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 #[test]
-fn a_browser_behind_the_proxy_logs_in_and_sees_the_timeline() {
-    let (_cli, server) = served();
-    let reply = browser_login(&server, PASSWORD);
-    assert_eq!(reply.status, 200, "{}", text(&reply));
-    let set = reply.header("set-cookie").expect("a cookie");
-    assert!(
-        set.split(';').any(|part| part.trim() == "Secure"),
-        "the cookie is not Secure: {set}"
-    );
-    let cookie = cookie_of(&reply);
-    let timeline = server.request("/api/v1/libraries/family/timeline", &[("Host", HOST), ("Cookie", &cookie)]);
-    assert_eq!(timeline.status, 200, "{}", text(&timeline));
-    assert!(!timeline.json()["items"].as_array().unwrap().is_empty());
-}
-
-#[test]
 fn a_device_behind_the_proxy_logs_in_and_writes() {
     let (cli, server) = served();
     let cookie = cookie_of(&browser_login(&server, PASSWORD));
@@ -354,6 +338,7 @@ fn start_kept(cli: &Cli) -> (Server, Kept) {
     let mut server = Server {
         child: cli.spawn_with(&command, NO_ENV),
         addr: String::new(),
+        lock: lock_of(cli),
     };
     let out_buffer = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let err_buffer = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));

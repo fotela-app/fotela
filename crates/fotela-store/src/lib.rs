@@ -27,7 +27,7 @@ pub mod conformance;
 
 pub use external::{ExternalEntry, ExternalStore};
 pub use fence::{Fence, LEASE_LOST, STOPPING_TEXT};
-pub use fotela_seal::{Passphrase, RecoveryCode, SealError, Typed, WeakPassphrase};
+pub use fotela_seal::{Cost, Passphrase, RecoveryCode, SealError, Typed, WeakPassphrase};
 pub use fskind::{FsFamily, FsKind, fs_kind};
 pub use plain::{Durability, PlainStore};
 pub use probe::{FsChecks, PROBE_PREFIX, ProbeCheck, ProbeOps, RealOps, probe_dir};

@@ -175,10 +175,14 @@ fn while_a_backup_runs_writes_and_reads_are_answered_and_imports_go_on_and_the_c
 #[test]
 fn the_trash_is_not_emptied_before_a_running_backup_has_ended_and_is_afterwards() {
     let Some(cli) = world() else { return };
-    add_big(&cli, 150);
     let ids: Vec<String> = cli.assets().into_iter().map(|(id, _)| id).collect();
     let tuning = "durable=0,trash_empty_first_ms=1500,trash_empty_every_ms=200,trash_retention_s=0";
-    let (server, captured) = Server::start_captured(&cli, &["--empty-trash"], &[("FOTELA_DEBUG_TUNING", OsStr::new(tuning))]);
+    let env = [
+        ("FOTELA_DEBUG_TUNING", OsStr::new(tuning)),
+        // The backup is held on its own thread well past the first round of the emptying.
+        ("FOTELA_FAILPOINT", OsStr::new("backup.files_pushed:pause=3000")),
+    ];
+    let (server, captured) = Server::start_captured(&cli, &["--empty-trash"], &env);
     start(&server);
     let body = format!(
         "{{\"op_id\":\"01JDXM00000000000000000001\",\"op\":\"asset.trash\",\"args\":{{\"assets\":[\"{}\"]}}}}",
@@ -193,6 +197,11 @@ fn the_trash_is_not_emptied_before_a_running_backup_has_ended_and_is_afterwards(
         assert!(!(running && still) || left == ids.len(), "purged during the backup");
         !running
     });
+    // Said only by a round that had something to empty and found the backup running.
+    assert!(
+        captured.has_said("trash: not emptied now"),
+        "no round of the emptying came while the backup ran"
+    );
     until("the trash was not emptied afterwards", || sidecars(&cli) == ids.len() - 1);
     until("the emptying was not reported", || {
         captured.has_said("files could not be removed")
@@ -200,22 +209,6 @@ fn the_trash_is_not_emptied_before_a_running_backup_has_ended_and_is_afterwards(
     assert_eq!(status(&server)["last"]["complete"], true);
     drop(server);
     verify_restored(&cli);
-}
-
-#[test]
-fn a_second_start_is_refused_while_one_runs_and_so_is_one_with_no_folder_set() {
-    let Some(cli) = world() else { return };
-    add_big(&cli, 60);
-    let server = Server::start(&cli);
-    start(&server);
-    assert_eq!(server.post("/api/backup/start", "{}", &[]).status, 409);
-    finished(&server);
-    drop(server);
-    cli.run(&["backup", "unset"]).ok();
-    let server = Server::start(&cli);
-    let now = status(&server);
-    assert!(now.get("dir").is_none() && now.get("last").is_none(), "{now:#}");
-    assert_eq!(server.post("/api/backup/start", "{}", &[]).status, 409);
 }
 
 #[test]

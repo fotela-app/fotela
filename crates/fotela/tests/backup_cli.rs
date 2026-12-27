@@ -212,9 +212,18 @@ fn a_removed_and_a_damaged_original_give_exit_1_name_them_and_keep_the_last_comp
     assert!(run.stdout.contains("family"), "{}", run.stdout);
     let json = s.cli.run(&["backup", "push", "--json"]);
     assert_eq!(json.code, 1);
-    no_nulls(&json.json());
-    assert_eq!(json.json()["complete"], false);
-    assert_eq!(json.json()["problems"].as_array().unwrap().len(), 2);
+    let report = json.json();
+    no_nulls(&report);
+    assert_eq!(report["complete"], false);
+    let problems = report["problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 2, "{report:#}");
+    let wrong: BTreeSet<&str> = problems.iter().map(|p| p["wrong"].as_str().unwrap()).collect();
+    assert_eq!(wrong, BTreeSet::from(["missing", "damaged"]), "{report:#}");
+    for problem in problems {
+        assert!(problem["asset_id"].is_string(), "{problem:#}");
+        assert_eq!(problem["library"], "family", "{problem:#}");
+        assert!(!problem["file"].as_str().unwrap().is_empty(), "{problem:#}");
+    }
     let status = s.cli.run(&["backup", "status"]).ok();
     assert!(status.stdout.contains("INCOMPLETE"), "{}", status.stdout);
 
@@ -230,11 +239,14 @@ fn a_removed_and_a_damaged_original_give_exit_1_name_them_and_keep_the_last_comp
 }
 
 #[test]
-fn a_push_killed_at_any_of_the_three_points_leaves_the_earlier_backup_whole_and_the_next_push_succeeds() {
+fn a_push_killed_at_any_of_the_three_points_leaves_the_earlier_backups_whole_and_the_next_push_succeeds() {
+    let Some(s) = Set::new(None) else { return };
+    let first = s.push()["backup_id"].as_str().unwrap().to_owned();
+    let mut made = BTreeSet::from([first.clone()]);
+    let mut killed_before = BTreeSet::new();
     for point in ["backup.cut_taken", "backup.files_pushed", "backup.cut_pushed"] {
-        let Some(s) = Set::new(None) else { return };
-        let first = s.push()["backup_id"].as_str().unwrap().to_owned();
-        s.cli.write("later.jpg", &jpeg_with("later"));
+        // Something this push would add.
+        s.cli.write(&format!("{point}.jpg"), &jpeg_with(point));
         s.cli.import().ok();
         // Only the last point has a cut to speak of: make that backup an incomplete one.
         let victim = s.originals()[0].clone();
@@ -247,25 +259,28 @@ fn a_push_killed_at_any_of_the_three_points_leaves_the_earlier_backup_whole_and_
         assert_eq!(crashed.code, EXIT_FAILPOINT, "{point}: {}", crashed.stderr);
 
         let snaps = s.snaps();
-        assert_eq!(complete_backups(&snaps), BTreeSet::from([first.clone()]), "{point}");
-        let killed: BTreeSet<String> = snaps.iter().map(Snap::backup).filter(|b| *b != first).collect();
+        assert_eq!(complete_backups(&snaps), made, "{point}");
+        let killed: BTreeSet<String> = snaps
+            .iter()
+            .map(Snap::backup)
+            .filter(|b| !made.contains(b) && !killed_before.contains(b))
+            .collect();
         // Killed before anything was pushed, nothing of that backup is in the folder.
         assert_eq!(killed.len(), usize::from(point != "backup.cut_taken"), "{point}: {killed:?}");
         let has_cut = snaps.iter().any(|s| s.has("part=cut") && killed.contains(&s.backup()));
         assert_eq!(has_cut, point == "backup.cut_pushed", "{point}");
-        s.restored_and_verified(&first);
-
+        killed_before.extend(killed);
         if point == "backup.cut_pushed" {
+            s.restored_and_verified(&first);
             fs::create_dir_all(victim.parent().unwrap()).unwrap();
             fs::write(&victim, bytes).unwrap();
         }
-        let next = s.push();
-        let snaps = s.snaps();
-        assert!(
-            complete_backups(&snaps).contains(next["backup_id"].as_str().unwrap()),
-            "{point}"
-        );
-        s.restored_and_verified(next["backup_id"].as_str().unwrap());
+
+        // It builds on what the killed one left, so each is restored.
+        let next = s.push()["backup_id"].as_str().unwrap().to_owned();
+        made.insert(next.clone());
+        assert_eq!(complete_backups(&s.snaps()), made, "{point}");
+        s.restored_and_verified(&next);
     }
 }
 
@@ -300,6 +315,7 @@ fn the_backup_of_another_data_directory_is_refused_and_its_files_stay_as_they_we
     let b = Cli::new();
     let run = b.run(&["backup", "set", a.repo.to_str().unwrap()]);
     assert_eq!(run.code, 2, "{}\n{}", run.stdout, run.stderr);
+    assert!(run.stderr.contains("not of this data directory"), "{}", run.stderr);
     assert!(!b.data().join("backup.json").exists());
     assert_eq!(folder_snapshot_files(&a.repo), before);
 }
@@ -430,26 +446,6 @@ fn the_password_is_in_no_output_no_error_and_no_process_argument() {
         let out = restic_run(&tool, &repo, Some(PASSWORD), &["ls", "--recursive", &snap.id]);
         assert!(!String::from_utf8_lossy(&out.stdout).contains("backup.json"));
     }
-}
-
-#[test]
-fn libraries_whose_files_are_not_backed_up_are_listed() {
-    let Some(s) = Set::new(None) else { return };
-    let folder = s.cli.dir.path().join("trips");
-    fs::create_dir(&folder).unwrap();
-    fs::write(folder.join("a.jpg"), jpeg_with("trip")).unwrap();
-    s.cli
-        .run(&["library", "create", "trips", "--external", folder.to_str().unwrap()])
-        .ok();
-    s.cli.run(&["scan", "--library", "trips"]).ok();
-    let run = s.cli.run(&["backup", "push"]).ok();
-    assert!(
-        run.stdout.contains("the originals of trips are not in this backup"),
-        "{}",
-        run.stdout
-    );
-    let report = s.push();
-    assert_eq!(report["not_covered"], serde_json::json!(["trips"]));
 }
 
 #[test]

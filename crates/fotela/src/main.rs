@@ -630,6 +630,7 @@ fn env() -> Result<Env, Failure> {
                 "trash_retention_s" => t.trash_retention_s = number,
                 "password_memory_kib" => t.password_memory_kib = number as u32,
                 "password_passes" => t.password_passes = number as u32,
+                "keyring_costs_nothing" => t.keyring_costs_nothing = number != 0,
                 "login_delay_after" => t.login_delay_after = number as u32,
                 "login_delay_max_ms" => t.login_delay_max_ms = number,
                 "login_lock_after" => t.login_lock_after = number as u32,

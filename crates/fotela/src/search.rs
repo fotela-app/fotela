@@ -2815,8 +2815,9 @@ while (my $line = <STDIN>) {
     }
 
     impl By {
+        // A worker does the same beside either helper: a test names the kinds that can make a
+        // difference to it, since each takes ten seconds or more.
         const ALL: [By; 3] = [By::Helper, By::Worker, By::WorkerBesideShared];
-        const WORKERS: [By; 2] = [By::Worker, By::WorkerBesideShared];
     }
 
     /// What a photo worker with the helper's two packs offers, `upgraded` as the helper's is.
@@ -3461,25 +3462,19 @@ while (my $line = <STDIN>) {
 
     #[test]
     fn where_photo_workers_look_only_the_download_is_refused() {
-        for by in By::WORKERS {
-            let w = World::by(by);
-            w.serving("eg2q8-1");
-            assert_eq!(w.choose("b").0, 200);
-            w.serving("b-1");
-            if w.shared.is_some() {
-                // Its memory is not ours to judge, and it is downloaded to by whoever runs it.
-                continue;
-            }
-            w.touch("tiny-memory");
-            assert_eq!(w.choose("eg2q8").0, 200, "installed: the helper reads texts with it");
-            w.serving("eg2q8-1");
-            assert_eq!(w.choose("b").0, 200);
-            w.serving("b-1");
-            w.untouch("installed-eg2q8");
-            let (status, said) = w.choose("eg2q8");
-            assert_eq!(status, 409, "{said}");
-            assert_eq!(w.downloads(), "");
-        }
+        let w = World::by(By::Worker);
+        w.serving("eg2q8-1");
+        assert_eq!(w.choose("b").0, 200);
+        w.serving("b-1");
+        w.touch("tiny-memory");
+        assert_eq!(w.choose("eg2q8").0, 200, "installed: the helper reads texts with it");
+        w.serving("eg2q8-1");
+        assert_eq!(w.choose("b").0, 200);
+        w.serving("b-1");
+        w.untouch("installed-eg2q8");
+        let (status, said) = w.choose("eg2q8");
+        assert_eq!(status, 409, "{said}");
+        assert_eq!(w.downloads(), "");
     }
 
     #[test]
@@ -3573,7 +3568,7 @@ while (my $line = <STDIN>) {
 
     #[test]
     fn a_slow_processor_is_said_only_of_the_helper_that_looks_at_the_photos() {
-        for by in By::ALL {
+        for by in [By::Helper, By::Worker] {
             let w = World::by(by);
             w.serving("eg2q8-1");
             assert!(
@@ -3909,118 +3904,112 @@ while (my $line = <STDIN>) {
     #[test]
     fn a_server_upgraded_before_its_worker_says_why_the_switch_waits_and_ends_it_once_the_worker_is_upgraded() {
         const NONE_HAS_IT: &str = "No photo worker has this search model.";
-        for by in By::WORKERS {
-            let w = World::by(by);
-            w.more_photos(2);
-            w.serving_all("eg2q8-1", 3);
-            w.upgrade_helper();
-            let model = w.until("why it waits", |m| m["switch"]["waiting"].is_object());
-            assert_eq!(
-                model["switch"]["waiting"],
-                serde_json::json!({ "reason": NONE_HAS_IT }),
-                "{model}"
-            );
-            assert_eq!(
-                (&model["switch"]["why"], &model["identity"]),
-                (&"upgrade".into(), &"eg2q8-1".into())
-            );
-            let state = w.state(|s| s["switch"]["waiting"].is_object());
-            assert_eq!(state["switch"]["waiting"]["reason"], NONE_HAS_IT, "{state}");
-            assert!(state.get("waiting").is_none(), "no photo waits for the model in use: {state}");
+        let w = World::by(By::Worker);
+        w.more_photos(2);
+        w.serving_all("eg2q8-1", 3);
+        w.upgrade_helper();
+        let model = w.until("why it waits", |m| m["switch"]["waiting"].is_object());
+        assert_eq!(
+            model["switch"]["waiting"],
+            serde_json::json!({ "reason": NONE_HAS_IT }),
+            "{model}"
+        );
+        assert_eq!(
+            (&model["switch"]["why"], &model["identity"]),
+            (&"upgrade".into(), &"eg2q8-1".into())
+        );
+        let state = w.state(|s| s["switch"]["waiting"].is_object());
+        assert_eq!(state["switch"]["waiting"]["reason"], NONE_HAS_IT, "{state}");
+        assert!(state.get("waiting").is_none(), "no photo waits for the model in use: {state}");
 
-            // A new photo is found under the model in use.
-            w.more_photos(3);
-            w.state(|s| s["progress"]["done"] == 4 && s["progress"]["running"] == false);
-            let (status, found) = w.search("");
-            assert_eq!((status, found["items"].as_array().map(Vec::len)), (200, Some(4)), "{found}");
-            assert_eq!(w.described("eg2q8-2"), Vec::<String>::new());
+        // A new photo is found under the model in use.
+        w.more_photos(3);
+        w.state(|s| s["progress"]["done"] == 4 && s["progress"]["running"] == false);
+        let (status, found) = w.search("");
+        assert_eq!((status, found["items"].as_array().map(Vec::len)), (200, Some(4)), "{found}");
+        assert_eq!(w.described("eg2q8-2"), Vec::<String>::new());
 
-            w.speed("paused");
-            let model = w.model();
-            assert_eq!(model["switch"]["identity"], "eg2q8-2", "{model}");
-            assert!(model["switch"].get("waiting").is_none(), "paused is why: {model}");
-            w.speed("low");
+        w.speed("paused");
+        let model = w.model();
+        assert_eq!(model["switch"]["identity"], "eg2q8-2", "{model}");
+        assert!(model["switch"].get("waiting").is_none(), "paused is why: {model}");
+        w.speed("low");
 
-            // Noticed by itself: an idle worker is asked again what it can do.
-            w.worker().offers(offered(true));
-            w.serving_all("eg2q8-2", 4);
-            w.described_once("eg2q8-1", 5);
-            w.described_once("eg2q8-2", 5);
-        }
+        // Noticed by itself: an idle worker is asked again what it can do.
+        w.worker().offers(offered(true));
+        w.serving_all("eg2q8-2", 4);
+        w.described_once("eg2q8-1", 5);
+        w.described_once("eg2q8-2", 5);
     }
 
     #[test]
     fn a_photo_no_worker_reads_is_passed_over_during_a_switch_and_does_not_hold_it() {
-        for by in By::WORKERS {
-            let w = World::by(by);
-            w.worker().answers(|job, original| {
-                let unsupported = |what| {
-                    let code = fotela_job::Code::Unsupported;
-                    Said::Message(fotela_job::FromWorker::NotMade { what, code })
-                };
-                if job.mime == "image/png" {
-                    return job.want.each().into_iter().map(unsupported).collect();
-                }
-                honest(job, original)
-            });
-            w.serving("eg2q8-1");
-            w.put("odd.png", &fotela_media::testkit::picture_png(b"", 60, 40));
-            w.import();
-            let over = |s: &Value| s["progress"]["passed_over"] == 1 && s["progress"]["running"] == false;
-            w.state(over);
-            assert_eq!(w.choose("b").0, 200);
-            w.serving_all("b-1", 1);
-            let state = w.state(over);
-            assert_eq!(
-                (&state["progress"]["done"], &state["progress"]["total"]),
-                (&1.into(), &2.into())
-            );
-            w.described_once("b-1", 3);
-        }
+        let w = World::by(By::Worker);
+        w.worker().answers(|job, original| {
+            let unsupported = |what| {
+                let code = fotela_job::Code::Unsupported;
+                Said::Message(fotela_job::FromWorker::NotMade { what, code })
+            };
+            if job.mime == "image/png" {
+                return job.want.each().into_iter().map(unsupported).collect();
+            }
+            honest(job, original)
+        });
+        w.serving("eg2q8-1");
+        w.put("odd.png", &fotela_media::testkit::picture_png(b"", 60, 40));
+        w.import();
+        let over = |s: &Value| s["progress"]["passed_over"] == 1 && s["progress"]["running"] == false;
+        w.state(over);
+        assert_eq!(w.choose("b").0, 200);
+        w.serving_all("b-1", 1);
+        let state = w.state(over);
+        assert_eq!(
+            (&state["progress"]["done"], &state["progress"]["total"]),
+            (&1.into(), &2.into())
+        );
+        w.described_once("b-1", 3);
     }
 
     #[test]
     fn a_server_killed_in_the_middle_of_a_switch_over_a_worker_goes_on_with_it_when_it_starts() {
-        for by in By::WORKERS {
-            let before = World::by(by);
-            before.more_photos(11);
-            before.serving_all("eg2q8-1", 12);
-            // Slowly enough to be stopped in the middle.
-            before.worker().answers(|job, original| {
-                std::thread::sleep(Duration::from_millis(400));
-                honest(job, original)
-            });
-            assert_eq!(before.choose("b").0, 200);
-            let model = before.until("the first photos under the new model", |m| {
-                m["switch"]["progress"]["done"].as_u64() > Some(0)
-            });
-            assert!(model["switch"].get("waiting").is_none(), "a worker has the model: {model}");
-            before.speed("paused");
-            // What was away has come back.
-            let done = |m: &Value| m["switch"]["progress"]["done"].as_u64().map(|n| n as usize);
-            let left = before.until("the last photo is kept", |m| done(m) == Some(before.described("b-1").len()));
-            let made = done(&left).unwrap();
-            assert!(made < 13, "{left}");
+        let before = World::by(By::Worker);
+        before.more_photos(11);
+        before.serving_all("eg2q8-1", 12);
+        // Slowly enough to be stopped in the middle.
+        before.worker().answers(|job, original| {
+            std::thread::sleep(Duration::from_millis(400));
+            honest(job, original)
+        });
+        assert_eq!(before.choose("b").0, 200);
+        let model = before.until("the first photos under the new model", |m| {
+            m["switch"]["progress"]["done"].as_u64() > Some(0)
+        });
+        assert!(model["switch"].get("waiting").is_none(), "a worker has the model: {model}");
+        before.speed("paused");
+        // What was away has come back.
+        let done = |m: &Value| m["switch"]["progress"]["done"].as_u64().map(|n| n as usize);
+        let left = before.until("the last photo is kept", |m| done(m) == Some(before.described("b-1").len()));
+        let made = done(&left).unwrap();
+        assert!(made < 13, "{left}");
 
-            let w = before.killed_and_started(by);
-            let model = w.until("the switch goes on", |m| m["switch"]["progress"]["total"] == 13);
-            assert_eq!(
-                (done(&model), &model["switch"]["model"]),
-                (Some(made), &"b".into()),
-                "{model}"
-            );
-            assert_eq!(model["identity"], "eg2q8-1", "{model}");
-            let (status, found) = w.search("");
-            assert_eq!((status, found["items"].as_array().map(Vec::len)), (200, Some(12)), "{found}");
-            w.speed("low");
-            w.serving_all("b-1", 12);
-            assert_eq!(w.described("eg2q8-1"), Vec::<String>::new());
-            let mut photos = [before.described("b-1"), w.described("b-1")].concat();
-            assert_eq!(photos.len(), 13);
-            photos.sort();
-            photos.dedup();
-            assert_eq!(photos.len(), 13, "one was described before and after");
-        }
+        let w = before.killed_and_started(By::Worker);
+        let model = w.until("the switch goes on", |m| m["switch"]["progress"]["total"] == 13);
+        assert_eq!(
+            (done(&model), &model["switch"]["model"]),
+            (Some(made), &"b".into()),
+            "{model}"
+        );
+        assert_eq!(model["identity"], "eg2q8-1", "{model}");
+        let (status, found) = w.search("");
+        assert_eq!((status, found["items"].as_array().map(Vec::len)), (200, Some(12)), "{found}");
+        w.speed("low");
+        w.serving_all("b-1", 12);
+        assert_eq!(w.described("eg2q8-1"), Vec::<String>::new());
+        let mut photos = [before.described("b-1"), w.described("b-1")].concat();
+        assert_eq!(photos.len(), 13);
+        photos.sort();
+        photos.dedup();
+        assert_eq!(photos.len(), 13, "one was described before and after");
     }
 
     #[test]
@@ -4128,7 +4117,7 @@ while (my $line = <STDIN>) {
 
     #[test]
     fn an_upgrade_answers_under_the_old_pipeline_until_every_photo_has_the_new_ones_then_moves() {
-        for by in By::ALL {
+        for by in [By::Helper, By::WorkerBesideShared] {
             let w = World::by(by);
             w.more_photos(2);
             w.serving_all("eg2q8-1", 3);

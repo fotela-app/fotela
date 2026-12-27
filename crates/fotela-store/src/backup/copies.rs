@@ -570,7 +570,7 @@ mod tests {
         fn new() -> Self {
             let (storage, data) = (Pretend::start(), tempfile::tempdir().unwrap());
             let passphrase = Typed::new("eight green bicycles sang").new_passphrase().unwrap();
-            let keys = Keys::create(data.path(), &passphrase, &RecoveryCode::random().unwrap()).unwrap();
+            let keys = Keys::create(data.path(), &passphrase, &RecoveryCode::random().unwrap(), crate::Cost::NONE).unwrap();
             let client = Client::new(storage.access("photos"), PATIENCE).unwrap();
             let mut stores = SealedStore::open(data.path(), data.path(), Durability::Flush, Fence::new(), keys)
                 .and_then(|store| store.with_storage(Some(Storage::new(client))))

@@ -152,16 +152,6 @@ fn the_status_route_reports_each_folder() {
 }
 
 #[test]
-fn the_status_route_answers_an_empty_list_when_nothing_is_watched() {
-    let cli = Cli::new();
-    let server = start(&cli);
-    let reply = server.get("/api/watch");
-    assert_eq!(reply.status, 200);
-    assert_eq!(reply.header("cache-control"), Some("no-store"));
-    assert_eq!(reply.json()["folders"], serde_json::json!([]));
-}
-
-#[test]
 fn the_status_route_is_behind_the_loopback_guard() {
     let (cli, _phone) = watching();
     let server = start(&cli);

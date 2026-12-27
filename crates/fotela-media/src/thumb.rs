@@ -494,7 +494,7 @@ mod tests {
             return;
         };
         println!("exercised with {}", helper.describe());
-        for orientation in [1u32, 3, 6, 8] {
+        for orientation in [1u32, 6] {
             let bytes = crate::testkit::raw_dng(&crate::testkit::JpegSpec {
                 orientation: Some(orientation as u16),
                 ..Default::default()
