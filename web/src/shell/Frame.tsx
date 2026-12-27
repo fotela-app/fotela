@@ -1,4 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { useRef, type ReactNode } from "react";
 import { useReachable } from "../api/client";
 import { useSession } from "../api/queries";
@@ -7,6 +8,7 @@ import { Button } from "../ui";
 import { BatchResult, SelectionBar, useEscapeClears } from "../organise/SelectionBar";
 import { useSelectionCount } from "../organise/selection";
 import { PhoneTabs } from "./PhoneTabs";
+import { useAdministrator } from "./SettingsFrame";
 import { TopBar } from "./TopBar";
 import { useWide } from "./useWide";
 import { OutcomeBar } from "./outside";
@@ -20,7 +22,9 @@ import { UploadPanel } from "../upload/UploadPanel";
  */
 export function Frame({ nav, children }: { nav: ReactNode; children: ReactNode }) {
   const reachable = useReachable();
-  const lookOnly = useSession().data?.look_only === true;
+  const session = useSession().data;
+  const lookOnly = session?.look_only === true;
+  const administrator = useAdministrator();
   const client = useQueryClient();
   const selected = useSelectionCount() > 0;
   const wide = useWide();
@@ -41,6 +45,16 @@ export function Frame({ nav, children }: { nav: ReactNode; children: ReactNode }
       {selected && !wide ? <SelectionBar /> : <TopBar />}
       <BatchResult />
       {lookOnly ? <p className="bg-hover px-4 py-2 break-words text-ink">{t("shell.lookOnly")}</p> : null}
+      {session?.storage_away === true ? (
+        <output className="block bg-warn px-4 py-2 break-words text-warn-ink">
+          {t("shell.storageAway")}{" "}
+          {administrator ? (
+            <Link to="/settings/$section" params={{ section: "server" }} className="text-warn-ink underline">
+              {t("shell.storageAwayWhy")}
+            </Link>
+          ) : null}
+        </output>
+      ) : null}
       <OutcomeBar />
       {reachable ? null : (
         <output className="sticky top-14 z-30 flex flex-wrap items-center gap-x-4 gap-y-2 bg-warn px-4 py-2 text-warn-ink">

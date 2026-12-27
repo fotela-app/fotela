@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import notices from "../generated/notices.txt?url";
-import { useBackup, useFlagged, useSearchModel, useSession } from "../api/queries";
+import { useBackup, useFlagged, useSearchModel, useServerState, useSession } from "../api/queries";
 import {
   BackIcon,
   ClockIcon,
@@ -49,11 +49,15 @@ export function useAdministrator(): boolean {
 
 type State = { tone: "ok" | "attention" | "bad"; said: string } | null;
 
-/** How Backup and Search stand, for the dots beside their names: read only by an administrator. */
+/** How Backup and Search stand, and whether the storage of the originals has a problem, for the dots beside their names: read only by an administrator. */
 function useStates(administrator: boolean): Partial<Record<Section, State>> {
   const backup = useBackup({ enabled: administrator }).data;
   const search = useSearchModel({ enabled: administrator }).data;
+  const originals = useServerState({ enabled: administrator }).data?.originals;
   const states: Partial<Record<Section, State>> = {};
+  if (originals !== undefined && (originals.late || originals.trouble !== undefined || originals.damaged > 0)) {
+    states.server = { tone: originals.away || originals.damaged > 0 ? "bad" : "attention", said: t("shell.storageFails") };
+  }
   if (backup !== undefined) {
     const state = backupState(backup);
     states.backup =

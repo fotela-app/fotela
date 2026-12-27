@@ -7,6 +7,7 @@
 
 mod check;
 mod file;
+mod health;
 #[cfg(any(test, feature = "conformance"))]
 pub mod pretend;
 mod sign;
@@ -27,6 +28,8 @@ use zeroize::Zeroizing;
 
 pub use check::{Finding, Grade, SENDS, check};
 pub(crate) use file::{RemoteFile, fault_in};
+pub use health::{Cause, Ill};
+use health::{Health, Use};
 
 /// The SHA-256 of nothing.
 const EMPTY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
@@ -161,6 +164,7 @@ pub struct Client {
     part: u64,
     pause: Duration,
     piece: Duration,
+    health: Arc<Health>,
 }
 
 impl std::fmt::Debug for Client {
@@ -309,7 +313,25 @@ impl Client {
             part: PART,
             pause: patience.pause,
             piece: patience.piece,
+            health: Arc::default(),
         })
+    }
+
+    pub(crate) fn health(&self) -> &Health {
+        &self.health
+    }
+
+    fn noted<T>(&self, of: Use, outcome: Result<T>) -> Result<T> {
+        self.health.note(of, &outcome);
+        outcome
+    }
+
+    /// Asks for a file that is not there, to see whether the storage answers.
+    pub(crate) fn greet(&self) -> Result<()> {
+        match self.open_piece("greeting", 0, Some(1)) {
+            Ok(_) | Err(Fault::Missing) => Ok(()),
+            Err(fault) => Err(fault),
+        }
     }
 
     /// The longest that a piece of a file is waited for.
@@ -433,7 +455,11 @@ impl Client {
 
     fn put_whole(&self, name: &str, from: &mut dyn Read, len: u64, sha256: &str) -> Result<Put> {
         let body = Sent::Bytes { from, len, sha256 };
-        made(self.ask("PUT", Some(name), &[], &[("if-none-match", "*".into())], body)?)
+        self.noted(
+            Use::Store,
+            self.ask("PUT", Some(name), &[], &[("if-none-match", "*".into())], body)
+                .and_then(made),
+        )
     }
 
     fn put_parts(&self, name: &str, file: &mut (impl Read + Seek), len: u64) -> Result<Put> {
@@ -467,15 +493,19 @@ impl Client {
 
     /// Begins a file that is sent in parts, and gives the id they are sent under.
     pub fn start_parts(&self, name: &str) -> Result<String> {
-        let answer = self.ask("POST", Some(name), &[("uploads", "")], &[], Sent::Nothing)?;
-        let xml = whole(fine(answer)?)?;
+        let answer = self.ask("POST", Some(name), &[("uploads", "")], &[], Sent::Nothing);
+        let xml = self.noted(Use::Store, answer.and_then(fine).and_then(whole))?;
         xml::text(&xml, "UploadId").ok_or_else(|| Fault::Strange("a file in parts gets no id".into()))
     }
 
     /// Sends part `number`, from 1, and gives its tag. Sent again it takes the place of the first.
     pub fn put_part(&self, name: &str, upload: &str, number: u32, from: &mut dyn Read, len: u64, sha256: &str) -> Result<String> {
         let query = [("partNumber", &*number.to_string()), ("uploadId", upload)];
-        let answer = fine(self.ask("PUT", Some(name), &query, &[], Sent::Bytes { from, len, sha256 })?)?;
+        let answer = self.noted(
+            Use::Store,
+            self.ask("PUT", Some(name), &query, &[], Sent::Bytes { from, len, sha256 })
+                .and_then(fine),
+        )?;
         let tag = answer.headers().get("etag").and_then(|t| t.to_str().ok());
         tag.map(str::to_owned)
             .ok_or_else(|| Fault::Strange("a part gets no tag".into()))
@@ -490,12 +520,20 @@ impl Client {
             .collect();
         let body = format!("<CompleteMultipartUpload>{parts}</CompleteMultipartUpload>");
         let more = [("if-none-match", "*".into())];
-        made(self.ask("POST", Some(name), &[("uploadId", upload)], &more, Sent::Text(&body))?)
+        self.noted(
+            Use::Store,
+            self.ask("POST", Some(name), &[("uploadId", upload)], &more, Sent::Text(&body))
+                .and_then(made),
+        )
     }
 
     /// Removes the parts of a file that will not be finished.
     pub fn give_up_parts(&self, name: &str, upload: &str) -> Result<()> {
-        gone(self.ask("DELETE", Some(name), &[("uploadId", upload)], &[], Sent::Nothing)?)
+        self.noted(
+            Use::Delete,
+            self.ask("DELETE", Some(name), &[("uploadId", upload)], &[], Sent::Nothing)
+                .and_then(gone),
+        )
     }
 
     /// The files whose parts were begun and never finished, with their ids.
@@ -508,7 +546,12 @@ impl Client {
             if !after.0.is_empty() {
                 query.extend([("key-marker", &*after.0), ("upload-id-marker", &*after.1)]);
             }
-            let page = whole(fine(self.ask("GET", None, &query, &[], Sent::Nothing)?)?)?;
+            let page = self.noted(
+                Use::Read,
+                self.ask("GET", None, &query, &[], Sent::Nothing)
+                    .and_then(fine)
+                    .and_then(whole),
+            )?;
             for upload in xml::all(&page, "Upload") {
                 let (Some(key), Some(id)) = (xml::text(upload, "Key"), xml::text(upload, "UploadId")) else {
                     return Err(Fault::Strange("it lists parts without a name".into()));
@@ -540,13 +583,17 @@ impl Client {
         let range = [("range", format!("bytes={from}-{to}"))];
         let whole = from == 0 && most.is_none();
         let more = if whole { &[][..] } else { &range };
-        let answer = match fine(self.ask("GET", Some(name), &[], more, Sent::Nothing)?) {
+        let answer = match self.noted(
+            Use::Read,
+            self.ask("GET", Some(name), &[], more, Sent::Nothing).and_then(fine),
+        ) {
             // An empty file has no first byte to give.
             Err(Fault::Refused { status: 416, .. }) if from == 0 => {
                 return Ok(Reader {
                     body: Box::new(io::empty()),
                     left: 0,
                     len: 0,
+                    health: None,
                 });
             }
             other => other?,
@@ -571,12 +618,16 @@ impl Client {
             body: Box::new(answer.into_body().into_reader()),
             left,
             len,
+            health: Some(self.health.clone()),
         })
     }
 
     /// How long the file is. `None`: it is not there.
     pub fn len(&self, name: &str) -> Result<Option<u64>> {
-        let answer = match fine(self.ask("HEAD", Some(name), &[], &[], Sent::Nothing)?) {
+        let answer = match self.noted(
+            Use::Read,
+            self.ask("HEAD", Some(name), &[], &[], Sent::Nothing).and_then(fine),
+        ) {
             // S3 does not say here whether the file is missing or the whole bucket. It does when
             // it is asked for the file.
             Err(Fault::Missing) => {
@@ -596,7 +647,10 @@ impl Client {
 
     /// One that is already gone is no error.
     pub fn delete(&self, name: &str) -> Result<()> {
-        gone(self.ask("DELETE", Some(name), &[], &[], Sent::Nothing)?)
+        self.noted(
+            Use::Delete,
+            self.ask("DELETE", Some(name), &[], &[], Sent::Nothing).and_then(gone),
+        )
     }
 
     /// Every file under the folder `under`, or all, with its length. What was made or removed a
@@ -629,7 +683,12 @@ impl Client {
     fn list_page(&self, folder: &str, prefix: &str, mark: Option<&str>) -> Result<(Vec<(String, u64)>, Option<String>)> {
         let mut query = vec![("list-type", "2"), ("prefix", prefix)];
         query.extend(mark.map(|m| ("continuation-token", m)));
-        let page = whole(fine(self.ask("GET", None, &query, &[], Sent::Nothing)?)?)?;
+        let page = self.noted(
+            Use::Read,
+            self.ask("GET", None, &query, &[], Sent::Nothing)
+                .and_then(fine)
+                .and_then(whole),
+        )?;
         let entry = |text: &str| {
             let name = xml::text(text, "Key")?.strip_prefix(folder)?.to_owned();
             Some((name, xml::text(text, "Size")?.parse().ok()?))
@@ -655,6 +714,8 @@ pub struct Reader {
     body: Box<dyn Read + Send>,
     left: u64,
     len: u64,
+    /// Told when it breaks off.
+    health: Option<Arc<Health>>,
 }
 
 impl Reader {
@@ -671,15 +732,23 @@ impl Reader {
 
 impl Read for Reader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let n = self.body.read(buf)?;
-        if n == 0 && self.left > 0 && !buf.is_empty() {
-            return Err(io::Error::new(
+        let read = match self.body.read(buf) {
+            Ok(0) if self.left > 0 && !buf.is_empty() => Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
                 "the storage broke off in the middle of a file",
-            ));
+            )),
+            read => read,
+        };
+        match &read {
+            Ok(n) => self.left = self.left.saturating_sub(*n as u64),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => {
+                if let Some(health) = &self.health {
+                    health.note::<()>(Use::Read, &Err(Fault::Unreachable(e.to_string())));
+                }
+            }
         }
-        self.left = self.left.saturating_sub(n as u64);
-        Ok(n)
+        read
     }
 }
 
@@ -738,7 +807,9 @@ fn meaning(status: u16, xml: &str) -> Fault {
     let (code, message) = (told("Code"), told("Message"));
     match status {
         404 if code != "NoSuchBucket" => Fault::Missing,
-        408 | 409 | 429 | 500 | 502..=599 => Fault::Unreachable(format!("it answers {status}{}", said(&code, &message))),
+        408 | 409 | 429 | 500 | 502..=506 | 508..=599 => {
+            Fault::Unreachable(format!("it answers {status}{}", said(&code, &message)))
+        }
         _ => Fault::Refused { status, code, message },
     }
 }

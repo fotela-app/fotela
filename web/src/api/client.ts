@@ -79,6 +79,22 @@ export function leaveFor(url: string): void {
   window.location.assign(url);
 }
 
+// ---- originals -------------------------------------------------------------
+
+/**
+ * Whether an original that could not be shown only cannot be fetched at the moment. An image or a video that fails does
+ * not say why, so its first byte is asked for.
+ */
+export async function isStorageAway(url: string): Promise<boolean> {
+  try {
+    const answer = await fetch(url, { credentials: "same-origin", headers: { Range: "bytes=0-0" } });
+    await answer.body?.cancel();
+    return answer.headers.get("Fotela-Code") === "storage_away";
+  } catch {
+    return false;
+  }
+}
+
 // ---- requests --------------------------------------------------------------
 
 async function request(method: string, path: string, init: RequestInit): Promise<Response> {

@@ -2,7 +2,7 @@
 title: The encrypted mode
 status: draft
 last_reviewed: 2026-12-26
-applies_to: [crates/fotela-store/src/sealed/, crates/fotela-store/src/waiting.rs, crates/fotela-core/src/instance.rs, crates/fotela/src/passphrase.rs, crates/fotela-media/src/scratch.rs]
+applies_to: [crates/fotela-store/src/sealed/, crates/fotela-store/src/s3/health.rs, crates/fotela-store/src/waiting.rs, crates/fotela-core/src/instance.rs, crates/fotela/src/passphrase.rs, crates/fotela-media/src/scratch.rs]
 ---
 
 # The encrypted mode
@@ -61,9 +61,42 @@ The command line answers `Env::passphrase` from the first line of standard input
 - **A storage that is away is no fault of a photo.** An original that has to come from it is answered with 503, never 404; faces, search and photo workers leave the photo for later instead of passing it over, also when it broke off half-way, which a decoder cannot tell (`Stores::failed_reads`). While the storage keeps readers waiting, one at a time tries it and the others are told so at once (`Storage::may_be_asked`), because each holds a decoder or a connection. A thumbnail that was made is given without waiting for either.
 - **Another face or search model has to look at every photo again**, so every original is fetched. `fetch_bytes`, in the answers about the library's faces and the search models, says about how much that is, and the page says it before the change.
 - **What waits is limited** (`Storage::promise`): 10 GB, or a fifth of the room that would be free with nothing waiting where that is less, or `waiting_gb`. Room is promised before a file is received and given back once it waits, so that files that come together are counted together. While nothing waits any file is let in. Above the limit an upload is answered 503 with `Retry-After` and without `Fotela-Outcome`, a watched folder keeps its files and says why, and moving in from another service waits (a command, which has no mover beside it, ends). `fotela import` has no limit.
-- **What waits is counted when somebody asks**, on the Server page and in the [operator's `state`](operator-channel.md): the mover may stand in one long video for an hour. An original that has waited for more than an hour, or a storage that failed three times in a row, asks for attention. The reason is only in the log.
+- **What waits is counted when somebody asks**, on the Server page and in the [operator's `state`](operator-channel.md): the mover may stand in one long video for an hour. An original that has waited for more than an hour asks for attention, as does [a storage in trouble](#when-the-storage-does-not-work).
 - **`[originals]` in `config.toml`** (`endpoint`, `region`, `bucket`, `folder`, `key_file`, `waiting_gb`) is read when the store is opened. Until the rest is built it is refused, except with `FOTELA_DEBUG_ORIGINALS`: `on` has the mover, and `at_once` moves each original before the call that wrote it returns. The tests run in the second way with `FOTELA_TEST_ORIGINALS=1` (`--profile stored`).
 - **`StoreError::Unreachable` is neither missing nor damaged.** It is a refusal (`Error::is_refusal`): it does not stop the writer, and nothing may conclude from it that an original is gone.
+
+### When the storage does not work
+
+`fotela_store::s3::Health` remembers what became of every request, reads, stores and deletes apart, because a key may be allowed one and not another. The mover turns that into one `Trouble` with a fixed word for programs and a sentence for people.
+
+| Word | When | What it says |
+| --- | --- | --- |
+| `no_answer` | no connection, no answer, or a 5xx, 408 or 429 | it does not answer |
+| `key` | 401 or 403 | it refuses the key |
+| `no_bucket` | `NoSuchBucket` | the bucket is not there |
+| `full` | 507, or a code that names a quota | it is full |
+| `clock` | `RequestTimeTooSkewed` | the time of this computer is wrong |
+| `strange` | any other refusal, or an answer that is not S3's | the address or the region may be wrong |
+| `takes_nothing` | three originals in a row were not stored and it did not say why | it answers and stores nothing |
+| `deletes_nothing` | three deletes in a row failed | the key may lack the right to |
+| `not_read` | originals could not be read here three times in a row | look at the disk of this server |
+| `often` | five troubles in a quarter of an hour, and one for ten requests or more | it fails often |
+| `ended` | the mover's thread has ended | start the server again |
+
+- **Away means that nothing can be read**: three reads in a row failed. It ends with the first that is answered. A storage that only stores or deletes nothing is not away, and photos open.
+- **It is noticed before anybody wants a photo.** When nothing was read for a minute the mover asks for one byte of a file that is not there (`Client::greet`), and again every two seconds while it is not sure. That is one small request a minute from a server with nothing to do. After an outage what waits is sent at once and not at the end of its pause.
+
+Where it is said:
+
+| To | How |
+| --- | --- |
+| Everybody who is logged in | `storage_away` in `GET /api/v1/session`: a line under the top bar, that videos and full-size photos cannot be opened or downloaded for now. An administrator gets a link to the Server page with it |
+| Whoever opens a video | that it cannot be fetched now, with a button to try again, and not that the browser cannot play it. `/o/` answers 503 with the code `storage_away` |
+| Whoever uploads on the page | why it waits, at the code `storage_behind` |
+| An administrator | the Server page: what is wrong, since when and what to check; a mark at Server in the settings |
+| Whoever runs the server | `fotela operator state`; and the log, once when it begins and once when it is over, with the storage's own words |
+
+A download that has begun can only break off: its status was sent before.
 
 ## What must not leave the process
 

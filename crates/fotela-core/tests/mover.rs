@@ -3,7 +3,8 @@
 use crate::common;
 use common::*;
 use fotela_core::bring::{STOPPED, bring};
-use fotela_core::mover::{MoverHandle, MoverStatus};
+use fotela_core::mover::{self, MoverHandle, MoverStatus};
+use fotela_core::s3::Cause;
 use fotela_core::search::VectorSpace;
 use fotela_core::watch::config::Named;
 use fotela_core::watch::run::WatchHandle;
@@ -158,16 +159,19 @@ fn a_storage_that_takes_nothing_is_left_alone_for_longer_each_time_and_used_when
     let writer = Writer::start(inst);
     let mover = start(&writer).unwrap();
     let status = wait_until(&mover, "a problem", |s| s.problem.is_some());
-    assert!(
-        status
-            .problem
-            .unwrap()
-            .starts_with("originals cannot be moved to the storage")
-    );
+    let problem = status.problem.unwrap();
+    assert_eq!(problem.trouble, mover::Trouble::TakesNothing(None));
+    assert!(!mover.is_away(), "it answers");
+    assert!(problem.to_string().contains("answers and takes no photo"), "{problem}");
     assert_eq!((status.waits.originals, status.waits.oldest.is_some()), (2, true));
     storage(&sb).asked();
     std::thread::sleep(Duration::from_millis(PAUSE_MS / 2));
-    assert_eq!(storage(&sb).asked(), Vec::<String>::new(), "nothing is asked during a pause");
+    let sent: Vec<String> = storage(&sb)
+        .asked()
+        .into_iter()
+        .filter(|asked| asked.starts_with("PUT"))
+        .collect();
+    assert_eq!(sent, Vec::<String>::new(), "nothing is sent during a pause");
 
     storage(&sb).trouble(Trouble::default());
     wait_until(&mover, "an empty waiting area", |s| *s == MoverStatus::default());
@@ -217,6 +221,66 @@ fn what_was_purged_is_deleted_in_the_storage_once_that_answers() {
     storage(&sb).trouble(Trouble::default());
     wait_until(&mover, "no notes", |s| *s == MoverStatus::default());
     assert_eq!(storage(&sb).names(), Vec::<String>::new());
+}
+
+#[test]
+fn a_key_that_may_not_delete_or_store_is_told_and_the_storage_is_not_away() {
+    let (sb, inst) = with_photos(1);
+    let writer = Writer::start(inst);
+    let mover = start(&writer).unwrap();
+    wait_for("the photo", || here(&sb) == 0);
+    let deny = |method| {
+        storage(&sb).trouble(Trouble {
+            deny: Some((method, 403, "AccessDenied")),
+            ..Default::default()
+        });
+    };
+    deny("DELETE");
+    let assets = sb.asset_ids();
+    writer
+        .run(move |inst| {
+            inst.submit("family", Op::AssetTrash { assets }, None, "user:test")?;
+            trash::empty(inst, "family", 0, "user:test")
+        })
+        .unwrap();
+    let status = wait_until(&mover, "a problem", |s| s.problem.is_some());
+    assert_eq!(status.problem.unwrap().trouble, mover::Trouble::DeletesNothing);
+    assert!(!mover.is_away());
+    storage(&sb).trouble(Trouble::default());
+    wait_until(&mover, "nothing to say", |s| *s == MoverStatus::default());
+
+    deny("PUT");
+    sb.write("more.jpg", &photo(7));
+    let src = sb.src();
+    writer.run(move |inst| inst.import("family", &src)).unwrap();
+    let status = wait_until(&mover, "a problem", |s| s.problem.is_some());
+    let problem = status.problem.unwrap();
+    assert_eq!(problem.trouble, mover::Trouble::TakesNothing(Some(Cause::Key)));
+    assert!(problem.to_string().contains("key_file"), "{problem}");
+    assert!(!mover.is_away());
+    storage(&sb).trouble(Trouble::default());
+    // At once: what failed before does not linger as a storage that fails often.
+    wait_until(&mover, "nothing to say", |s| *s == MoverStatus::default());
+}
+
+#[test]
+fn an_original_damaged_both_here_and_in_the_storage_is_counted() {
+    let (sb, inst) = with_photos(1);
+    let file = sb.original_files().remove(0);
+    let mut bytes = std::fs::read(&file).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 1;
+    std::fs::write(&file, &bytes).unwrap();
+    let id = file.file_name().unwrap().to_str().unwrap();
+    let name = format!("photos/{}/{}/{id}", family(&inst), &id[..2]);
+    storage(&sb).set_file(&name, Some(&bytes[..middle]));
+    let writer = Writer::start(inst);
+    let mover = start(&writer).unwrap();
+    wait_until(&mover, "the damage", |s| s.damaged > 0);
+    // Long enough for three tries: it is no fault of the storage, and holds up nothing.
+    std::thread::sleep(Duration::from_millis(PAUSE_MS / 4));
+    let status = mover.status().unwrap();
+    assert_eq!((status.damaged, status.waits.originals, status.problem), (1, 1, None));
 }
 
 #[test]

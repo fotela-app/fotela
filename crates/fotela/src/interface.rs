@@ -32,6 +32,9 @@ pub(crate) async fn session(
     if app.look_only.is_on() && identity.is_some() {
         body["look_only"] = true.into();
     }
+    if app.mover.as_ref().is_some_and(|mover| mover.is_away()) && identity.is_some() {
+        body["storage_away"] = true.into();
+    }
     if let Some(outside) = &app.outside {
         body["sign_in"] = serde_json::json!({ "name": outside.service.name });
     }

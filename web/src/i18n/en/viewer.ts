@@ -18,6 +18,8 @@ export const viewer = {
   jpegCopyTitle: "Save a JPEG copy of this photo. The original is not changed.",
   downloadOriginal: "Download the original",
   cannotPlay: "This browser cannot play this video.",
+  notNow: "This video can’t be fetched right now, because the storage it is in is not available. Try again later.",
+  tryAgain: "Try again",
   cannotShow: "This build cannot show this type yet. The original is safe on disk.",
   playLive: "Play live photo",
   previous: "Previous",

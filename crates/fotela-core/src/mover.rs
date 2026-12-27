@@ -9,6 +9,7 @@ use crate::watch::remove::{ReadBack, read_back};
 use crate::{Error, Instance, Result, Writer, failpoint};
 use fotela_index as index;
 use fotela_protocol::{ContentHash, LibraryDoc, LibraryId, Locator, Timestamp};
+use fotela_store::s3::{Cause, Ill};
 use fotela_store::{Moved, StoreError, Stores, Waiting, Waits};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,6 +25,8 @@ const ASKED: usize = 1000;
 const TRIES: u32 = 3;
 /// A look without anybody having asked for one.
 const LOOK_EVERY: Duration = Duration::from_secs(60);
+/// When an original that is damaged both here and in the storage is looked at again.
+const DAMAGED_AGAIN: Duration = Duration::from_secs(3600);
 /// An original that was sent stays no longer than this for what is still to be made from it.
 const STAYS: i64 = 24 * 3600;
 
@@ -31,8 +34,141 @@ const STAYS: i64 = 24 * 3600;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MoverStatus {
     pub waits: Waits,
-    /// Why nothing is sent or deleted at the moment, in words.
-    pub problem: Option<String>,
+    pub problem: Option<Problem>,
+    /// Originals whose only copy here is damaged, and the one in the storage too.
+    pub damaged: u64,
+}
+
+/// What keeps the storage from being used as it should.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trouble {
+    /// Nothing can be asked of it. An original that is only there cannot be opened.
+    Away(Cause),
+    /// It answers, and stores nothing.
+    TakesNothing(Option<Cause>),
+    DeletesNothing,
+    /// The originals cannot be read here, which is no fault of the storage.
+    NotRead,
+    /// It fails now and then, more often than it should.
+    Often,
+    /// The thread that moves the originals has ended.
+    Ended,
+}
+
+impl Trouble {
+    /// One word for programs.
+    pub fn word(self) -> &'static str {
+        match self {
+            Trouble::Away(cause) | Trouble::TakesNothing(Some(cause)) => match cause {
+                Cause::NoAnswer => "no_answer",
+                Cause::Key => "key",
+                Cause::NoBucket => "no_bucket",
+                Cause::Full => "full",
+                Cause::Clock => "clock",
+                Cause::Strange => "strange",
+            },
+            Trouble::TakesNothing(None) => "takes_nothing",
+            Trouble::DeletesNothing => "deletes_nothing",
+            Trouble::NotRead => "not_read",
+            Trouble::Often => "often",
+            Trouble::Ended => "ended",
+        }
+    }
+
+    /// The one that `word` stands for.
+    pub fn named(word: &str) -> Option<Self> {
+        let causes = [
+            Cause::NoAnswer,
+            Cause::Key,
+            Cause::NoBucket,
+            Cause::Full,
+            Cause::Clock,
+            Cause::Strange,
+        ];
+        let others = [
+            Trouble::TakesNothing(None),
+            Trouble::DeletesNothing,
+            Trouble::NotRead,
+            Trouble::Often,
+            Trouble::Ended,
+        ];
+        let mut all = causes.into_iter().map(Trouble::Away).chain(others);
+        all.find(|trouble| trouble.word() == word)
+    }
+
+    /// What is wrong and what to look at, after "the storage of the originals".
+    pub fn said(self) -> &'static str {
+        match self {
+            Trouble::Away(cause) | Trouble::TakesNothing(Some(cause)) => match cause {
+                Cause::NoAnswer => "does not answer",
+                Cause::Key => {
+                    "refuses the key: look at key_file under [originals] in config.toml, and whether the key may read, write, list and delete there"
+                }
+                Cause::NoBucket => "has no such bucket: look at [originals] in config.toml",
+                Cause::Full => "is full",
+                Cause::Clock => "finds the time of this computer wrong: set its clock",
+                Cause::Strange => "does not answer as S3 does: look at endpoint and region under [originals] in config.toml",
+            },
+            Trouble::TakesNothing(None) => "answers and takes no photo: it may be full, or the key may not write there",
+            Trouble::DeletesNothing => "does not delete what was deleted here: the key may lack the right to",
+            Trouble::NotRead => "gets nothing more, as the originals cannot be read here: look at the disk of this server",
+            Trouble::Often => "fails often",
+            Trouble::Ended => "is not used any more, as what moves the originals has ended: start the server again",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem {
+    pub trouble: Trouble,
+    /// The newest failure as the storage or the connection told it.
+    pub why: String,
+    pub since: Option<SystemTime>,
+}
+
+impl std::fmt::Display for Problem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the storage of the originals {}", self.trouble.said())?;
+        match self.why.as_str() {
+            "" => Ok(()),
+            why => write!(f, " ({why})"),
+        }
+    }
+}
+
+/// What the thread tells of itself.
+#[derive(Default)]
+struct Told {
+    sending: Option<Why>,
+    deleting: Option<Why>,
+    damaged: u64,
+}
+
+/// What went wrong in words.
+#[derive(Debug, Clone, Default)]
+struct Why {
+    text: String,
+    /// On this computer, and not in the storage.
+    here: bool,
+}
+
+/// The one thing to say of the storage: first what stops the most.
+fn problem_of(stores: &Stores, told: &Told) -> Option<Problem> {
+    let ill = stores.storage_ill();
+    let away = ill.as_ref().filter(|ill| !ill.at_times);
+    let stuck = |trouble| {
+        move |why: &Why| match why.here {
+            true => (Trouble::NotRead, why.text.clone(), None),
+            false => (trouble, why.text.clone(), None),
+        }
+    };
+    let of_ill = |trouble| move |ill: &Ill| (trouble, ill.why.clone(), Some(ill.since));
+    let refused = || stores.storage_stores_nothing_by().filter(|cause| *cause != Cause::NoAnswer);
+    let (trouble, why, since) = (away.map(|ill| of_ill(Trouble::Away(ill.cause))(ill)))
+        .or_else(|| told.sending.as_ref().map(|why| stuck(Trouble::TakesNothing(refused()))(why)))
+        .or_else(|| told.deleting.as_ref().map(stuck(Trouble::DeletesNothing)))
+        .or_else(|| ill.as_ref().map(of_ill(Trouble::Often)))?;
+    Some(Problem { trouble, why, since })
 }
 
 /// Whether nothing more is to be made from an original, so that it need not stay in the data
@@ -43,7 +179,7 @@ pub type IsUsedUp = Box<dyn Fn(&LibraryId, &ContentHash) -> bool + Send>;
 /// middle of a long video, and may be stopped anywhere.
 pub struct MoverHandle {
     stop: Arc<AtomicBool>,
-    problem: Arc<Mutex<Option<String>>>,
+    told: Arc<Mutex<Told>>,
     stores: Arc<Stores>,
     pause: Duration,
     thread: JoinHandle<()>,
@@ -62,14 +198,18 @@ impl MoverHandle {
         let (Some(stores), pause) = made else {
             return Ok(None);
         };
-        let (stop, problem) = (Arc::<AtomicBool>::default(), Arc::<Mutex<Option<String>>>::default());
+        let (stop, told) = (Arc::<AtomicBool>::default(), Arc::<Mutex<Told>>::default());
         let stores = Arc::new(stores);
         let mover = Mover {
             writer: writer.clone(),
             stores: stores.clone(),
             is_used_up,
             stop: stop.clone(),
-            problem: problem.clone(),
+            told: told.clone(),
+            said: None,
+            was_away: false,
+            pause,
+            damaged: HashMap::new(),
             sending: Pace::new(pause),
             deleting: Pace::new(pause),
             tidied: false,
@@ -81,7 +221,7 @@ impl MoverHandle {
             .map_err(|e| Error::Environment(format!("cannot start the mover: {e}")))?;
         Ok(Some(Self {
             stop,
-            problem,
+            told,
             stores,
             pause,
             thread,
@@ -90,14 +230,26 @@ impl MoverHandle {
 
     /// Counts what waits now: the mover may stand in one long video.
     pub fn status(&self) -> Result<MoverStatus> {
+        let told = self.told.lock().unwrap_or_else(|e| e.into_inner());
+        let ended = || Problem {
+            trouble: Trouble::Ended,
+            why: String::new(),
+            since: None,
+        };
         let problem = match self.thread.is_finished() {
-            true => Some("the mover has ended; start the server again".into()),
-            false => self.problem.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+            true => Some(ended()),
+            false => problem_of(&self.stores, &told),
         };
         Ok(MoverStatus {
             waits: self.stores.waits()?,
             problem,
+            damaged: told.damaged,
         })
+    }
+
+    /// Whether originals that are only in the storage cannot be opened now. Reads nothing.
+    pub fn is_away(&self) -> bool {
+        self.stores.storage_ill().is_some_and(|ill| !ill.at_times)
     }
 
     /// How long anybody waits before trying a storage again that is away.
@@ -124,7 +276,7 @@ struct Pace {
     pause: Duration,
     failures: u32,
     until: Option<Instant>,
-    why: String,
+    why: Why,
 }
 
 impl Pace {
@@ -133,7 +285,7 @@ impl Pace {
             pause,
             failures: 0,
             until: None,
-            why: String::new(),
+            why: Why::default(),
         }
     }
 
@@ -145,7 +297,7 @@ impl Pace {
         (self.failures, self.until) = (0, None);
     }
 
-    fn failed(&mut self, why: String) {
+    fn failed(&mut self, why: Why) {
         self.failures += 1;
         self.until = Some(Instant::now() + self.length());
         self.why = why;
@@ -171,7 +323,14 @@ struct Mover {
     stores: Arc<Stores>,
     is_used_up: IsUsedUp,
     stop: Arc<AtomicBool>,
-    problem: Arc<Mutex<Option<String>>>,
+    told: Arc<Mutex<Told>>,
+    /// What was last said of the storage.
+    said: Option<Trouble>,
+    /// It was away at the last look.
+    was_away: bool,
+    pause: Duration,
+    /// Damaged here and in the storage, and when that was found.
+    damaged: HashMap<(LibraryId, Locator), Instant>,
     sending: Pace,
     deleting: Pace,
     /// The parts an earlier run left in the storage are gone.
@@ -185,7 +344,9 @@ impl Mover {
         while self.round().is_ok() {
             let due = [&self.sending, &self.deleting].into_iter().filter_map(|pace| pace.until);
             let wait = due.min().map(|until| until.saturating_duration_since(Instant::now()));
-            self.stores.wait_for_mover(wait.unwrap_or(LOOK_EVERY).min(LOOK_EVERY));
+            let greets = self.stores.storage_greeted_in(self.pause);
+            self.stores
+                .wait_for_mover(wait.unwrap_or(LOOK_EVERY).min(greets).min(LOOK_EVERY));
         }
     }
 
@@ -206,6 +367,7 @@ impl Mover {
                 self.stores.open_own_library(library);
             }
             let libraries: Vec<LibraryId> = libraries.into_iter().map(|l| l.library_id).collect();
+            self.greet();
             self.delete(&libraries)?;
             let more = self.send(&libraries)?;
             self.drop_sent(&libraries)?;
@@ -213,6 +375,19 @@ impl Mover {
             if !more {
                 return Ok(());
             }
+        }
+    }
+
+    /// Asks the storage whether it answers when nothing else has for a while, so that it is known
+    /// before somebody wants a photo. Once it is back, what waits need not wait for its pause.
+    fn greet(&mut self) {
+        if self.stores.storage_greeted_in(self.pause).is_zero() {
+            self.stores.greet_storage();
+        }
+        let away = self.stores.storage_ill().is_some_and(|ill| !ill.at_times);
+        if std::mem::replace(&mut self.was_away, away) && !away {
+            self.sending.worked();
+            self.deleting.worked();
         }
     }
 
@@ -225,6 +400,7 @@ impl Mover {
                 Ok(()) => self.tidied = true,
                 Err(e) => {
                     self.deleting.failed(told(e)?);
+                    self.stores.greet_storage();
                     return Ok(());
                 }
             }
@@ -234,6 +410,7 @@ impl Mover {
                 Ok(notes) => notes,
                 Err(e) => {
                     self.deleting.failed(told(e)?);
+                    self.stores.greet_storage();
                     return Ok(());
                 }
             };
@@ -241,6 +418,7 @@ impl Mover {
                 self.go_on()?;
                 if let Err(e) = self.stores.let_go(lib, &original) {
                     self.deleting.failed(told(e)?);
+                    self.stores.greet_storage();
                     return Ok(());
                 }
             }
@@ -262,8 +440,13 @@ impl Mover {
             }
         };
         waiting.retain(|(_, w)| !w.sent);
+        self.damaged
+            .retain(|one, _| waiting.iter().any(|(lib, w)| (lib, &w.original) == (&one.0, &one.1)));
         self.failed
             .retain(|one, _| waiting.iter().any(|(lib, w)| (lib, &w.original) == (&one.0, &one.1)));
+        // It may have been put back whole meanwhile.
+        let looked_at = |found: &Instant| found.elapsed() < DAMAGED_AGAIN;
+        waiting.retain(|(lib, w)| !self.damaged.get(&(lib.clone(), w.original.clone())).is_some_and(looked_at));
         let failed = &self.failed;
         waiting.sort_by_cached_key(|(lib, w)| {
             let failures = failed.get(&(lib.clone(), w.original.clone())).copied().unwrap_or(0);
@@ -292,11 +475,19 @@ impl Mover {
                     self.stores.stir_mover();
                     continue;
                 }
-                Ok(Moved::Differs) => self.send_anew(&lib, &original, &hash)?,
+                Ok(Moved::Differs) => match self.send_anew(&lib, &original, &hash)? {
+                    Some(why) => why,
+                    None => {
+                        self.damaged.insert((lib, original), Instant::now());
+                        continue;
+                    }
+                },
                 Err(e) => told(e)?,
             };
             *self.failed.entry((lib, original)).or_default() += 1;
             self.sending.failed(why);
+            // It may be away, or only take nothing.
+            self.stores.greet_storage();
             if self.sending.given_up_for_now() {
                 return Ok(false);
             }
@@ -334,14 +525,17 @@ impl Mover {
     }
 
     /// The storage has a file in the place of `original` that is not it. It goes if the copy here is
-    /// whole, which is then sent at the next look; what is said of it.
-    fn send_anew(&self, lib: &LibraryId, original: &Locator, hash: &ContentHash) -> std::result::Result<String, Ended> {
+    /// whole, which is then sent at the next look; what is said of it. None: neither is whole.
+    fn send_anew(&self, lib: &LibraryId, original: &Locator, hash: &ContentHash) -> std::result::Result<Option<Why>, Ended> {
         if read_back(&self.stores, lib, original, hash) != ReadBack::Matches {
-            return Ok("an original is damaged both here and in the storage; look for it in a backup".into());
+            return Ok(None);
         }
         match self.stores.send_anew(lib, original) {
-            Ok(()) => Ok("the storage has a damaged file in the place of an original".into()),
-            Err(e) => told(e),
+            Ok(()) => Ok(Some(Why {
+                text: "it has a damaged file in the place of an original".into(),
+                here: false,
+            })),
+            Err(e) => told(e).map(Some),
         }
     }
 
@@ -353,23 +547,34 @@ impl Mover {
         Ok(all)
     }
 
-    /// Says why nothing goes on, once each time that begins.
-    fn publish(&self) {
-        let stuck = [
-            (&self.sending, "originals cannot be moved to the storage"),
-            (&self.deleting, "nothing can be deleted in the storage"),
-        ];
-        let problem = (stuck.into_iter())
-            .find(|(pace, _)| pace.given_up_for_now())
-            .map(|(pace, what)| format!("{what}: {}", pace.why));
-        let before = std::mem::replace(&mut *self.problem.lock().unwrap_or_else(|e| e.into_inner()), problem.clone());
-        if before.is_some() == problem.is_some() {
+    /// Writes to the log what is wrong with the storage: once when that begins, when it becomes
+    /// something else, and when it is over.
+    fn publish(&mut self) {
+        let given_up = |pace: &Pace| pace.given_up_for_now().then(|| pace.why.clone());
+        let mut told = self.told.lock().unwrap_or_else(|e| e.into_inner());
+        let damaged = self.damaged.len() as u64;
+        let more_damaged = damaged > told.damaged;
+        *told = Told {
+            sending: given_up(&self.sending),
+            deleting: given_up(&self.deleting),
+            damaged,
+        };
+        let problem = problem_of(&self.stores, &told);
+        drop(told);
+        let now = problem.as_ref().map(|problem| problem.trouble);
+        let before = std::mem::replace(&mut self.said, now);
+        if before == now && !more_damaged {
             return;
         }
         let _ = self.writer.run(move |inst| {
-            match (before, problem) {
-                (None, Some(problem)) => (inst.env.warn)(&format!("{problem}; it is tried again")),
-                (Some(_), None) => (inst.env.notice)("the storage of the originals works again"),
+            if more_damaged {
+                (inst.env.warn)(&format!(
+                    "originals damaged both here and in the storage: {damaged}; `fotela verify --full` says which, and a backup may have them whole"
+                ));
+            }
+            match problem {
+                Some(problem) if before != now => (inst.env.warn)(&format!("{problem}; fotela goes on trying")),
+                None if before.is_some() => (inst.env.notice)("the storage of the originals works again"),
                 _ => {}
             }
             Ok(())
@@ -378,10 +583,13 @@ impl Mover {
 }
 
 /// What went wrong in words, or that the thread is to end.
-fn told(e: StoreError) -> std::result::Result<String, Ended> {
+fn told(e: StoreError) -> std::result::Result<Why, Ended> {
     match e {
         StoreError::Fenced(_) => Err(Ended),
-        e => Ok(e.to_string()),
+        e => Ok(Why {
+            here: !matches!(e, StoreError::Unreachable(_)),
+            text: e.to_string(),
+        }),
     }
 }
 

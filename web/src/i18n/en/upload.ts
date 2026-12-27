@@ -7,6 +7,8 @@ export const upload = {
   uploading: "Uploading {at} of {total}",
   finishing: "Finishing",
   waitingForLogin: "Waiting for you to log in",
+  waitingForStorage: "Waiting for the server",
+  storageBehind: "The server takes nothing more for now, because moving photos on to its storage has fallen behind. The upload goes on by itself.",
   to: "To {name}",
   sent: "{sent} of {total}",
   progress: "Sent so far",

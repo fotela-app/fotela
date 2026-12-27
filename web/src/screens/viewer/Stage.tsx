@@ -1,7 +1,9 @@
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { isStorageAway } from "../../api/client";
 import type { Item } from "../../api/shapes";
 import { t } from "../../i18n";
-import { LivePhotoIcon } from "../../ui";
+import { Button, LivePhotoIcon } from "../../ui";
 import { typeLabel } from "../timeline/groups";
 import { listen, letGo } from "./video";
 
@@ -142,9 +144,35 @@ function Clip({ id, name, fallback, src, onFail, ...props }: {
   );
 }
 
+/**
+ * What became of an original that failed: "away" when only its storage does not answer, which the session then says on
+ * every page; "asking" until that is known.
+ */
+function useFailure(url: string) {
+  const client = useQueryClient();
+  const [failure, setFailure] = useState<"asking" | "away" | "broken" | null>(null);
+  const fail = async () => {
+    setFailure("asking");
+    const away = await isStorageAway(url);
+    setFailure(away ? "away" : "broken");
+    if (away) void client.refetchQueries({ queryKey: ["session"] });
+  };
+  return { failure, onFail: () => void fail(), again: () => setFailure(null) };
+}
+
 function VideoStage({ item }: { item: Item }) {
-  const [failed, setFailed] = useState(false);
-  if (failed) {
+  const { failure, onFail, again } = useFailure(`/o/${item.id}`);
+  if (failure === "asking") return item.thumb ? <Picture item={item} /> : <Blank item={item} />;
+  if (failure === "away") {
+    return (
+      <div className="flex max-h-full min-w-0 flex-col items-center gap-3 p-4 text-center break-words">
+        {item.thumb ? <Picture item={item} /> : null}
+        <output>{t("viewer.notNow")}</output>
+        <Button onClick={again}>{t("viewer.tryAgain")}</Button>
+      </div>
+    );
+  }
+  if (failure === "broken") {
     return (
       <div className="flex max-h-full min-w-0 flex-col items-center gap-3 p-4 text-center break-words">
         {item.thumb ? <Picture item={item} /> : <Blank item={item} />}
@@ -164,21 +192,21 @@ function VideoStage({ item }: { item: Item }) {
       controls
       preload="metadata"
       {...(item.thumb ? { poster: still(item) } : {})}
-      onFail={() => setFailed(true)}
+      onFail={onFail}
     />
   );
 }
 
 /** A GIF: the original, which moves. Its thumbnail is one still frame, and stands in when the original fails or the person wants less motion. */
 function Gif({ item }: { item: Item }) {
-  const [failed, setFailed] = useState(false);
-  if (failed || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return <Picture item={item} />;
+  const { failure, onFail } = useFailure(`/o/${item.id}`);
+  if (failure !== null || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return <Picture item={item} />;
   return (
     <img
       alt={item.name ?? ""}
       translate={item.name === undefined ? undefined : "no"}
       src={`/o/${item.id}`}
-      onError={() => setFailed(true)}
+      onError={onFail}
       className="max-h-full max-w-full min-h-0 min-w-0 object-contain shadow-photo"
     />
   );
@@ -187,6 +215,7 @@ function Gif({ item }: { item: Item }) {
 function PictureStage({ item, overlay }: { item: Item; overlay?: ReactNode }) {
   // "idle": the picture and the button; "playing": the clip; "gone": the clip failed, no button.
   const [live, setLive] = useState<"idle" | "playing" | "gone">("idle");
+  const { onFail } = useFailure(`/o/${item.id}?role=live_video`);
   const hasLive = item.live_video === true && item.thumb;
   return (
     <>
@@ -199,7 +228,10 @@ function PictureStage({ item, overlay }: { item: Item; overlay?: ReactNode }) {
           controls={false}
           preload="auto"
           play
-          onFail={() => setLive("gone")}
+          onFail={() => {
+            setLive("gone");
+            onFail();
+          }}
           onEnded={() => setLive("idle")}
         />
       ) : item.mime === "image/gif" ? (

@@ -55,16 +55,17 @@ fn a_full_waiting_area_asks_a_phone_to_come_back_and_everything_else_goes_on() {
     let refused = send(&server, 2);
     assert_eq!((refused.status, refused.header("fotela-outcome")), (503, None));
     assert!(refused.header("retry-after").is_some());
-    assert_eq!(refused.json()["code"], "busy");
+    assert_eq!(refused.json()["code"], "storage_behind");
 
     let shown = || server.get("/api/admin/server").json()["originals"].clone();
-    let stuck = || shown()["stuck"] == true;
-    wait_for("the storage to be given up for now", stuck);
+    wait_for("the storage to be away", || shown()["away"] == true);
     let mut state = shown();
     assert!(state["oldest"].take().is_string());
+    assert!(state["trouble_since"].take().is_string());
     assert!(state["waiting_bytes"].take().as_u64() > Some(50_000));
     let rest = json!({
-        "waiting": 2, "waiting_bytes": null, "oldest": null, "late": false, "to_delete": 0, "stuck": true,
+        "waiting": 2, "waiting_bytes": null, "oldest": null, "late": false, "to_delete": 0,
+        "trouble": "no_answer", "trouble_since": null, "away": true, "damaged": 0,
     });
     assert_eq!(state, rest);
 
@@ -88,7 +89,7 @@ fn a_full_waiting_area_asks_a_phone_to_come_back_and_everything_else_goes_on() {
     let sent = sent.take().unwrap();
     assert_eq!((sent.status, sent.header("fotela-outcome")), (201, Some("imported")));
     item_named(&server, "large2.jpg");
-    wait_for("nothing to wait", || shown()["waiting"] == 0 && !stuck());
+    wait_for("nothing to wait", || shown()["waiting"] == 0 && shown()["trouble"].is_null());
 }
 
 #[test]
@@ -162,7 +163,7 @@ fn while_the_storage_is_away_an_original_is_to_be_asked_for_later_and_the_rest_g
     storage.trouble(away.clone());
     let id = item_named(&server, "large0.jpg")["id"].as_str().unwrap().to_owned();
     let original = server.get(&format!("/o/{id}"));
-    assert_eq!((original.status, &original.json()["code"]), (503, &json!("busy")));
+    assert_eq!((original.status, &original.json()["code"]), (503, &json!("storage_away")));
 
     let op = |id: &str, op: &str, asset: &str| {
         let op = json!({ "op_id": id, "op": op, "args": { "assets": [asset] } });
@@ -255,4 +256,74 @@ fn an_album_is_taken_whole_from_the_storage_and_a_broken_one_does_not_look_whole
     storage.trouble(Trouble::default());
     let known = cli.run_with(&["verify"], &on).ok();
     assert!(known.stdout.contains(" 0 errors, 0 warnings"), "{}", known.stdout);
+}
+
+#[test]
+fn an_outage_is_said_on_every_page_to_the_administrator_and_twice_in_the_log() {
+    let cli = Cli::with_storage();
+    let storage = cli.storage.as_ref().unwrap();
+    let env = [
+        ("FOTELA_DEBUG_TUNING", OsStr::new(TUNED)),
+        ("FOTELA_DEBUG_ORIGINALS", OsStr::new("on")),
+    ];
+    let (server, log) = Server::start_captured(&cli, &[], &env);
+    assert_eq!(send(&server, 0).status, 201);
+    moved(&cli, 1);
+    let id = item_named(&server, "large0.jpg")["id"].as_str().unwrap().to_owned();
+    let away = || server.get("/api/v1/session").json()["storage_away"] == true;
+    let originals = || server.get("/api/admin/server").json()["originals"].clone();
+    assert!(!away());
+    assert_eq!((&originals()["trouble"], &originals()["away"]), (&json!(null), &json!(false)));
+
+    // Nothing waits, and nobody opens a photo: it is noticed all the same.
+    storage.trouble(Trouble {
+        deny: Some(("", 403, "InvalidAccessKeyId")),
+        ..Default::default()
+    });
+    wait_for("the session to say it", away);
+    let now = originals();
+    assert_eq!(
+        (&now["trouble"], &now["away"], &now["waiting"]),
+        (&json!("key"), &json!(true), &json!(0))
+    );
+    assert!(now["trouble_since"].is_string());
+    let original = server.get(&format!("/o/{id}"));
+    assert_eq!((original.status, original.header("fotela-code")), (503, Some("storage_away")));
+
+    storage.trouble(Trouble::default());
+    wait_for("the session to say no more", || !away());
+    assert!(server.get(&format!("/o/{id}")).body == large(0));
+    assert_eq!(originals()["trouble"], json!(null));
+    // The line in the log comes with the mover's next look.
+    std::thread::sleep(Duration::from_secs(1));
+    drop(server);
+    let log = String::from_utf8(log.finish()).unwrap();
+    let said: Vec<&str> = log
+        .lines()
+        .filter(|line| line.contains("the storage of the originals"))
+        .collect();
+    let of = |words: &str| said.iter().filter(|line| line.contains(words)).count();
+    assert_eq!((of("refuses the key"), of("works again")), (1, 1), "{log}");
+    assert!(log.contains("InvalidAccessKeyId"), "what the storage said itself: {log}");
+}
+
+#[cfg(unix)]
+#[test]
+fn whoever_runs_the_server_is_told_what_is_wrong_with_the_storage() {
+    let cli = Cli::with_storage();
+    let socket = cli.dir.path().join("op.sock");
+    let config = cli.data().join("config.toml");
+    let before = std::fs::read_to_string(&config).unwrap_or_default();
+    std::fs::write(&config, format!("{before}\n[operator]\nsocket = {socket:?}\n")).unwrap();
+    let _server = start(&cli);
+    let said = || cli.run(&["operator", "state"]).ok().stdout;
+    assert!(!said().contains("the storage of the originals"), "{}", said());
+    cli.storage.as_ref().unwrap().trouble(Trouble {
+        away: true,
+        ..Default::default()
+    });
+    wait_for("the operator to be told", || {
+        said().contains("the storage of the originals does not answer, since ")
+    });
+    assert!(said().contains("cannot be opened or downloaded"), "{}", said());
 }
