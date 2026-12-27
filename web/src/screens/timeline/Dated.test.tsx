@@ -223,11 +223,11 @@ describe("selecting in the dated timeline", () => {
 
   it("does not select a range across months whose reading was overtaken by another pick or by clearing the selection", async () => {
     library(12, 30);
-    // Each read of September, held until it is let go.
+    // Each read of November, held until it is let go: too far from June for the page to read it by itself.
     const held: (() => void)[] = [];
     const ok = vi.mocked(fetch).getMockImplementation()!;
     vi.mocked(fetch).mockImplementation(async (path) => {
-      if (String(path).includes("/months/2024-09")) await new Promise<void>((done) => held.push(done));
+      if (String(path).includes("/months/2024-11")) await new Promise<void>((done) => held.push(done));
       return ok(path);
     });
     asWriter();
@@ -235,7 +235,7 @@ describe("selecting in the dated timeline", () => {
     start("/photos/family?month=2024-06");
     await waitFor(() => expect(tiles()).toContain("m202406n3"));
 
-    // Another pick while September is read: only the two photos picked one by one are selected.
+    // Another pick while November is read: only the two photos picked one by one are selected.
     fireEvent.click(checkOf("m202406n3"), { shiftKey: true });
     await waitFor(() => expect(screen.getByRole("status").textContent).toBe(t("timeline.selectingRange")));
     await waitFor(() => expect(held).toHaveLength(1));
@@ -245,8 +245,8 @@ describe("selecting in the dated timeline", () => {
     await new Promise((done) => setTimeout(done, 50));
     expect(selection.ids().sort()).toEqual(["m202406n5", "m202412n0"]);
 
-    // The selection cleared while September is read again: nothing is selected when it arrives.
-    client.removeQueries({ queryKey: ["timeline", "family", "month", "2024-09"] });
+    // The selection cleared while November is read again: nothing is selected when it arrives.
+    client.removeQueries({ queryKey: ["timeline", "family", "month", "2024-11"] });
     selection.setAnchor("m202412n0");
     fireEvent.click(checkOf("m202406n7"), { shiftKey: true });
     await waitFor(() => expect(screen.getByRole("status").textContent).toBe(t("timeline.selectingRange")));
@@ -458,5 +458,71 @@ describe("the size of the photos", () => {
       await waitFor(() => expect(slider()).toHaveProperty("value", value));
       expect(hidden(), `at ${value}`).toBeCloseTo(share, 6);
     }
+  });
+});
+
+describe("the end of the timeline", () => {
+  // The page scrolls no further than the timeline's end, as a browser brings it there when the timeline gets shorter.
+  const height = () => Number.parseFloat(document.querySelector<HTMLElement>(".isolate[style*='height']")?.style.height ?? "0");
+  const end = () => Math.max(0, height() - 800);
+  const seen = (id: string) => {
+    const tile = document.querySelector<HTMLElement>(`[data-asset="${id}"]`)!;
+    const band = tile.closest<HTMLElement>("[style*='translateY']")!;
+    return Number(/translateY\((-?[\d.]+)px\)/.exec(band.style.transform)![1]) - window.scrollY;
+  };
+
+  it.each([
+    ["was held until the page came to rest", true],
+    ["arrives while the page is at rest", false],
+  ])("keeps the photos where they are when a month above that %s gets shorter just after a move the browser has not told of yet", async (_, scrolling) => {
+    library(12, 40);
+    // Narrow photos: more to a row than was estimated, so the month is shorter once it is read.
+    items["2024-02"] = items["2024-02"]!.map((one) => ({ ...one, aspect: 0.5 }));
+    let release!: () => void;
+    const held = new Promise<void>((done) => {
+      release = done;
+    });
+    let asked = false;
+    const ok = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (path) => {
+      if (String(path).includes("/months/2024-02")) {
+        asked = true;
+        await held;
+      }
+      return ok(path);
+    });
+    vi.spyOn(window, "scrollY", "get").mockImplementation(() => (y = Math.min(y, end())));
+    vi.spyOn(document.documentElement, "scrollHeight", "get").mockImplementation(() => height());
+    start("/photos/family?month=2024-01");
+    const last = "m202401n39";
+    await waitFor(() => expect(tiles()).toContain(last));
+    act(() => moveTo(end() - 100));
+    await waitFor(() => expect(asked).toBe(true));
+    let long = height();
+    const arrive = () =>
+      act(async () => {
+        release();
+        await new Promise((done) => setTimeout(done, 30));
+      });
+    if (scrolling) {
+      act(() => moveTo(end() - 90));
+      await arrive();
+      expect(height()).toBe(long);
+    } else {
+      // At rest once nothing has moved the page for longer than it waits (150 ms): March, held before, moves it once more.
+      let since = performance.now();
+      const moved = () => (since = performance.now());
+      window.addEventListener("scroll", moved);
+      await waitFor(() => expect(performance.now() - since).toBeGreaterThan(300), { timeout: 5000 });
+      window.removeEventListener("scroll", moved);
+    }
+    // The browser brings the last photo into view (the focus moving to it), and its scroll event is still to come.
+    y = end();
+    long = height();
+    const before = seen(last);
+    if (!scrolling) await arrive();
+    await waitFor(() => expect(height()).toBeLessThan(long));
+    expect(window.scrollY).toBe(end());
+    expect(seen(last)).toBe(before);
   });
 });
