@@ -144,7 +144,7 @@ fn upload_as(server: &Server, who: &Person, name: &str, bytes: &[u8]) -> String 
 }
 
 /// The body of a `Transfer-Encoding: chunked` answer, put together.
-fn dechunk(mut raw: &[u8]) -> Vec<u8> {
+pub fn dechunk(mut raw: &[u8]) -> Vec<u8> {
     let mut body = Vec::new();
     loop {
         let line = raw.windows(2).position(|w| w == b"\r\n").expect("a chunk size line");

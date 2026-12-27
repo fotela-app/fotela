@@ -192,3 +192,70 @@ fn while_the_storage_is_away_an_original_is_to_be_asked_for_later_and_the_rest_g
     let done = status();
     assert_eq!((done.code, &done.json()["waiting"]), (0, &json!(0)), "{}", done.stdout);
 }
+
+#[test]
+fn an_album_is_taken_whole_from_the_storage_and_a_broken_one_does_not_look_whole() {
+    let cli = Cli::with_storage();
+    let storage = cli.storage.as_ref().unwrap();
+    let server = start(&cli);
+    for n in 0..3 {
+        assert_eq!(send(&server, n).status, 201);
+        moved(&cli, n as usize + 1);
+    }
+    let ids: Vec<_> = (0..3)
+        .map(|n| item_named(&server, &format!("large{n}.jpg"))["id"].clone())
+        .collect();
+    let op = |id: &str, op: &str, args: serde_json::Value| {
+        let op = json!({ "op_id": id, "op": op, "args": args });
+        let done = server.post("/api/v1/libraries/family/ops", &op.to_string(), &[]);
+        assert_eq!(done.status, 200, "{}", String::from_utf8_lossy(&done.body));
+    };
+    let album = "01JDXN00000000000000000A01";
+    op(
+        "01JDXN00000000000000000904",
+        "album.create",
+        json!({ "album_id": album, "title": "All" }),
+    );
+    op(
+        "01JDXN00000000000000000905",
+        "album.add",
+        json!({ "album_id": album, "assets": ids }),
+    );
+
+    let path = format!("/api/v1/albums/{album}/archive");
+    let bytes = crate::archive::dechunk(&server.get(&path).body);
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut sizes = Vec::new();
+    for n in 0..zip.len() {
+        let mut found = Vec::new();
+        std::io::Read::read_to_end(&mut zip.by_index(n).unwrap(), &mut found).unwrap();
+        assert!((0..3).any(|n| found == large(n)));
+        sizes.push(found.len());
+    }
+    assert_eq!(sizes, [25_000; 3]);
+
+    // A photo this small takes one request.
+    storage.trouble(Trouble {
+        leaves_after: Some(2),
+        ..Default::default()
+    });
+    let broken = server.get(&path);
+    assert!(!broken.body.ends_with(b"0\r\n\r\n"), "it ends as a whole answer does");
+
+    drop(server);
+    storage.trouble(Trouble {
+        away: true,
+        ..Default::default()
+    });
+    let on = [("FOTELA_DEBUG_ORIGINALS", OsStr::new("on"))];
+    let unknown = cli.run_with(&["verify"], &on).ok();
+    assert!(
+        unknown.stdout.contains("not every original was checked"),
+        "{}",
+        unknown.stdout
+    );
+    assert!(unknown.stdout.contains(" 0 errors"), "{}", unknown.stdout);
+    storage.trouble(Trouble::default());
+    let known = cli.run_with(&["verify"], &on).ok();
+    assert!(known.stdout.contains(" 0 errors, 0 warnings"), "{}", known.stdout);
+}
