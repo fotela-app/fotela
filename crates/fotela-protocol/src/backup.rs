@@ -98,12 +98,16 @@ pub struct BackupTags {
     pub part: Part,
     /// On the cut only: whether every original was there and whole.
     pub complete: Option<bool>,
+    /// On the cut of a backup with a list of originals: the bytes of the copies beside restic's
+    /// files that are whole. For showing how much a backup holds without reading its list.
+    pub copies: Option<u64>,
 }
 
 /// The mark of a snapshot made by fotela, with the version of these tags.
 pub const TAG_FOTELA: &str = "fotela-1";
 const COMPLETE: &str = "complete";
 const INCOMPLETE: &str = "incomplete";
+const COPIES: &str = "copies";
 
 impl BackupTags {
     pub fn to_tags(&self) -> Vec<String> {
@@ -121,6 +125,9 @@ impl BackupTags {
             Some(true) => out.push(COMPLETE.to_owned()),
             Some(false) => out.push(INCOMPLETE.to_owned()),
             None => {}
+        }
+        if let Some(bytes) = self.copies {
+            out.push(format!("{COPIES}={bytes}"));
         }
         out
     }
@@ -156,6 +163,7 @@ impl BackupTags {
                 (Part::Cut, _, _) => Some(false),
                 _ => None,
             },
+            copies: one(COPIES).and_then(|bytes| bytes.parse().ok()).filter(|_| part == Part::Cut),
             part,
         })
     }
@@ -249,6 +257,7 @@ mod tests {
             backup: "00000000000000000000000009".into(),
             part,
             complete,
+            copies: None,
         }
     }
 
@@ -282,6 +291,25 @@ mod tests {
             turned.push("something-new".into());
             assert_eq!(BackupTags::parse(&turned), Some(tags));
         }
+    }
+
+    #[test]
+    fn the_tag_with_the_size_of_the_copies_reads_back_and_a_cut_without_it_has_none() {
+        let with = BackupTags {
+            copies: Some(500_000_000_000),
+            ..tags(Part::Cut, Some(true))
+        };
+        let golden = "fotela-1 instance=00000000000000000000000001 backup=00000000000000000000000009 part=cut complete copies=500000000000";
+        assert_eq!(with.to_tags().join(" "), golden);
+        assert_eq!(BackupTags::parse(&with.to_tags()), Some(with));
+        let without = tags(Part::Cut, Some(true));
+        assert_eq!(BackupTags::parse(&without.to_tags()).unwrap().copies, None);
+        let mut files = tags(Part::Files, None).to_tags();
+        files.push("copies=5".into());
+        assert_eq!(BackupTags::parse(&files).unwrap().copies, None);
+        let mut unclear = tags(Part::Cut, Some(true)).to_tags();
+        unclear.push("copies=many".into());
+        assert_eq!(BackupTags::parse(&unclear), Some(tags(Part::Cut, Some(true))));
     }
 
     #[test]

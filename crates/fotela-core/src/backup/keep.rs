@@ -547,6 +547,7 @@ mod tests {
             backup: id(backup),
             part,
             complete,
+            copies: None,
         };
         (
             Snapshot {

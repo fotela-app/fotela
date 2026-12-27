@@ -181,6 +181,7 @@ impl Begun {
                 backup: backup_id.clone(),
                 part,
                 complete,
+                copies: None,
             }
             .to_tags()
         };

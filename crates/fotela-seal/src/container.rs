@@ -183,6 +183,11 @@ pub fn plain_len(size: u64) -> Result<u64> {
     Ok(u64::from(last) * CHUNK as u64 + tail as u64)
 }
 
+/// The size of the container of a content of `len` bytes.
+pub fn sealed_len(len: u64) -> u64 {
+    HEADER_LEN as u64 + len + len.div_ceil(CHUNK as u64).max(1) * TAG as u64
+}
+
 /// The number of the last chunk and its plain length, for a file with `sealed` bytes of chunks.
 /// Only one length of file belongs to each length of content.
 fn shape(sealed: u64) -> Result<(u32, usize)> {
@@ -255,6 +260,15 @@ mod tests {
             assert_eq!(file.len(), HEADER_LEN + len + TAG * len.div_ceil(CHUNK).max(1), "{len}");
             assert!(opened("a", &file).unwrap() == plain, "{len}");
             assert_eq!(plain_len(file.len() as u64), Ok(len as u64));
+        }
+    }
+
+    #[test]
+    fn the_length_of_a_sealed_file_is_told_from_that_of_its_content() {
+        for len in [0, 1, CHUNK - 1, CHUNK, CHUNK + 1] {
+            let file = sealed(Kind::Original, "a", &content(len));
+            assert_eq!(sealed_len(len as u64), file.len() as u64, "{len}");
+            assert_eq!(plain_len(sealed_len(len as u64)), Ok(len as u64), "{len}");
         }
     }
 
