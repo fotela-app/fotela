@@ -123,6 +123,7 @@ impl World {
                 keys: None,
                 recovery_code,
                 full: true,
+                originals: None,
             },
         )
     }
@@ -237,6 +238,7 @@ fn a_backup_is_restored_with_the_recovery_code_which_then_sets_a_new_passphrase(
             keys: None,
             recovery_code: true,
             full: true,
+            originals: None,
         };
         backup::restore(env, options)
     };
@@ -444,6 +446,7 @@ fn the_files_of_an_external_library_go_in_with_a_password_and_come_out_under_its
             keys: None,
             recovery_code: false,
             full: true,
+            originals: None,
         };
         backup::restore(w.env(PASSPHRASE), options).unwrap()
     };

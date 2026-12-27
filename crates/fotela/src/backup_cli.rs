@@ -2,9 +2,9 @@
 //! folder, while no server runs. Brief 05.
 
 use crate::{Failure, env, human_bytes, print};
-use clap::Subcommand;
+use clap::{Subcommand, ValueEnum};
 use fotela_core::Instance;
-use fotela_core::backup::{Progress, Report, Setup, Step};
+use fotela_core::backup::{OriginalsTo, Progress, Report, RestoreOptions, Setup, Step};
 use fotela_protocol::{InstanceId, Mode};
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -80,6 +80,10 @@ pub enum BackupCommand {
         /// Hash every original when verifying. Slow.
         #[arg(long)]
         full: bool,
+        /// Where the originals go. Needed for a backup that has them beside restic's files, when
+        /// there is no terminal to ask at.
+        #[arg(long, value_name = "WHERE")]
+        originals: Option<Originals>,
     },
     /// Remove backups more than 30 days older than the newest: a dry run unless --apply. The newest
     /// backup and the newest complete one always stay, and while the newest is incomplete so does
@@ -95,7 +99,37 @@ pub enum BackupCommand {
     },
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+pub enum Originals {
+    /// Into the new data directory
+    Disk,
+    /// Into a storage
+    Storage,
+}
+
 const PASSWORD_MIN: usize = 8;
+const NO_STORAGE_YET: &str = "this version of fotela cannot restore into a storage yet";
+/// So many are named of the originals that are damaged or missing.
+const NAMED: usize = 100;
+
+/// Asked at a terminal only, for an encrypted backup whose originals lie beside restic's files.
+fn ask_originals(env: &fotela_core::Env, options: &RestoreOptions) -> Result<Option<OriginalsTo>, Failure> {
+    let asked = fotela_core::backup::restore_look(env, options)?;
+    if !(asked.encrypted && asked.copies) {
+        return Ok(None);
+    }
+    eprintln!(
+        "This backup has {} originals, {}, beside its files.",
+        asked.originals,
+        human_bytes(asked.bytes)
+    );
+    let answer = crate::passphrase::line("Where do the originals go? [disk] ")?;
+    match answer.as_ref().map(|line| line.trim()) {
+        None | Some("" | "disk") => Ok(Some(OriginalsTo::Disk)),
+        Some("storage") => Err(Failure::Usage(NO_STORAGE_YET.into())),
+        Some(_) => Err(Failure::Usage("the originals go to `disk` or to `storage`".into())),
+    }
+}
 
 /// The first line of standard input; `minimum` is for a password being chosen, not one that exists.
 fn read_password(minimum: bool) -> Result<String, Failure> {
@@ -347,33 +381,43 @@ pub fn run(command: BackupCommand, json: bool, data: Option<PathBuf>) -> Result<
             password_stdin,
             recovery_code,
             full,
+            originals,
         } => {
+            let originals = match originals {
+                Some(Originals::Storage) => return Err(Failure::Usage(NO_STORAGE_YET.into())),
+                Some(Originals::Disk) => Some(OriginalsTo::Disk),
+                None => None,
+            };
             let password = if password_stdin { Some(read_password(false)?) } else { None };
             let mut env = env()?;
             if recovery_code {
                 env.passphrase = Some(Box::new(crate::passphrase::ask_recovery_code));
             }
             let had_external_to = external_to.is_some();
-            let restored = fotela_core::backup::restore(
-                env,
-                fotela_core::backup::RestoreOptions {
-                    from,
-                    target: target.clone(),
-                    at,
-                    external_to,
-                    password,
-                    keys: None,
-                    recovery_code,
-                    full,
-                },
-            )?;
+            let mut options = RestoreOptions {
+                from,
+                target: target.clone(),
+                at,
+                external_to,
+                password,
+                keys: None,
+                recovery_code,
+                full,
+                originals,
+            };
+            if options.originals.is_none() && std::io::stdin().is_terminal() {
+                options.originals = ask_originals(&env, &options)?;
+            }
+            let restored = fotela_core::backup::restore(env, options)?;
             print(json, &restored, || {
                 print_restored(&restored, &target, had_external_to);
                 if recovery_code {
                     println!("set a new passphrase for the copy with: fotela passphrase reset --recovery-code");
                 }
             });
-            return Ok(restored.verify.ok());
+            // Also where the copy could not be checked.
+            let has_all = restored.originals_damaged.is_empty() && restored.originals_missing.is_empty();
+            return Ok(restored.verify.ok() && has_all);
         }
         BackupCommand::Prune {
             from,
@@ -446,6 +490,8 @@ fn print_restored(restored: &fotela_core::backup::RestoreReport, target: &std::p
             "the copy keeps its originals in its own data directory and not in the storage of the original, whose setting is in config.toml.restored; it cannot be moved to a storage yet"
         );
     }
+    print_originals(&restored.originals_damaged, "came back damaged, as they are in the backup");
+    print_originals(&restored.originals_missing, "are missing: the backup has no copy of them");
     for slug in &restored.external {
         println!(
             "the files of the external library {slug} are in its own folder below --external-to; library.json still names the original folder"
@@ -481,6 +527,19 @@ fn print_restored(restored: &fotela_core::backup::RestoreReport, target: &std::p
         v.errors.len(),
         v.warnings.len()
     );
+}
+
+fn print_originals(all: &[String], what: &str) {
+    if all.is_empty() {
+        return;
+    }
+    println!("{} originals {what} (library and name):", all.len());
+    for one in all.iter().take(NAMED) {
+        println!("  {one}");
+    }
+    if all.len() > NAMED {
+        println!("  and {} more", all.len() - NAMED);
+    }
 }
 
 fn print_pruned(pruned: &fotela_core::backup::Pruned) {

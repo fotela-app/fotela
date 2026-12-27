@@ -3,7 +3,7 @@
 #![cfg(not(windows))]
 
 use crate::common::{Sandbox, env, init_encrypted, list, photo};
-use fotela_core::backup::{self, Copied, Progress, Report, Setup, Step};
+use fotela_core::backup::{self, Copied, Copying, OriginalsTo, Progress, Report, RestoreOptions, RestoreReport, Setup, Step};
 use fotela_core::{Env, Error, Instance, OriginalsChoice, Result, StorageOptions, Tuning, trash};
 use fotela_protocol::{BackupTags, CopyState, InstanceId, Op, OriginalsList, Part};
 use fotela_store::backup::{BackupTool, Busy, Repo, Taken};
@@ -1034,29 +1034,253 @@ fn pruning_and_a_full_verify_wait_for_nobody_who_works_in_the_copies() {
     prune(&w, true).unwrap();
 }
 
-#[test]
-fn such_a_backup_is_not_restored_without_its_originals() {
-    let Some(w) = World::new(1) else { return };
-    is_whole(&w.push());
-    let to = w.sb.dir.path().join("copy");
-    let options = backup::RestoreOptions {
+/// Restores on a computer that knows nothing of the storage: its own environment, and no key file.
+fn restore(w: &World, to: &Path, originals: Option<OriginalsTo>) -> Result<RestoreReport> {
+    restore_and(w, to, originals, &|_| ())
+}
+
+fn restore_and(
+    w: &World,
+    to: &Path,
+    originals: Option<OriginalsTo>,
+    progress: &(dyn Fn(Progress) + Sync),
+) -> Result<RestoreReport> {
+    let how = Copying { progress, stop: &go() };
+    backup::restore_with(another_computer(w), options(w, to, originals), &how)
+}
+
+fn another_computer(w: &World) -> Env {
+    Env {
+        storage: StorageOptions {
+            backup_tool: w.tool_dir.clone(),
+            ..Default::default()
+        },
+        ..env(900)
+    }
+}
+
+fn options(w: &World, to: &Path, originals: Option<OriginalsTo>) -> RestoreOptions {
+    RestoreOptions {
         from: w.folder(),
-        target: to.clone(),
+        target: to.to_owned(),
         at: None,
         external_to: None,
         password: None,
         keys: None,
         recovery_code: false,
         full: true,
-    };
-    let env = Env {
-        storage: StorageOptions {
-            backup_tool: w.tool_dir.clone(),
-            ..Default::default()
-        },
-        ..env(900)
-    };
-    let refused = backup::restore(env, options).unwrap_err().to_string();
-    assert!(refused.contains("this backup has its originals beside it"), "{refused}");
+        originals,
+    }
+}
+
+/// From here on nothing can be had from the storage, and its key is gone.
+fn lose_the_storage(w: &World) {
+    fs::remove_file(w.sb.dir.path().join("storage-key")).unwrap();
+    w.storage().trouble(Trouble {
+        away: true,
+        ..Default::default()
+    });
+    w.storage().asked();
+}
+
+/// The originals of a data directory, by the last part of their names.
+fn originals_in(data: &Path) -> BTreeMap<String, Vec<u8>> {
+    let folder = data.join("originals");
+    list(&folder)
+        .into_iter()
+        .map(|name| {
+            (
+                name.rsplit('/').next().unwrap().to_owned(),
+                fs::read(folder.join(name)).unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_backup_with_copies_is_restored_to_a_disk_on_a_computer_that_knows_no_storage() {
+    let Some(w) = World::new(3) else { return };
+    is_whole(&w.push());
+    let stored = w.stored();
+    lose_the_storage(&w);
+    let to = w.sb.dir.path().join("copy");
+    let report = restore(&w, &to, Some(OriginalsTo::Disk)).unwrap();
+    assert!(report.verify.ok(), "{:?}", report.verify);
+    assert_eq!(report.verify.blobs_hashed, 3);
+    assert_eq!((report.originals_damaged, report.originals_missing), (vec![], vec![]));
+    assert!(report.originals_set_aside);
+    assert_eq!(originals_in(&to), stored);
+    assert_eq!(w.storage().asked(), [""; 0]);
+}
+
+#[test]
+fn a_backup_without_a_list_is_restored_as_before_without_being_asked() {
+    let Some(w) = World::of(Sandbox::with(false)) else { return };
+    w.sb.write("1.jpg", &photo(1));
+    let inst = w.open();
+    inst.import("family", &w.sb.src()).unwrap();
+    w.set_up(&inst, false);
+    is_whole(&push(&inst, &quietly).unwrap());
+    drop(inst);
+    let to = w.sb.dir.path().join("copy");
+    let asked = backup::restore_look(&another_computer(&w), &options(&w, &to, None)).unwrap();
+    assert_eq!(
+        (asked.encrypted, asked.copies, asked.originals, asked.had_storage),
+        (false, false, 0, false)
+    );
+    let report = restore(&w, &to, None).unwrap();
+    assert!(report.verify.ok(), "{:?}", report.verify);
+    assert_eq!(report.verify.blobs_hashed, 1);
+    let said = serde_json::to_value(&report).unwrap();
+    assert_eq!((said.get("originals_damaged"), said.get("originals_missing")), (None, None));
+    assert!(!w.folder().join("originals").exists());
+}
+
+#[test]
+fn a_backup_with_a_list_says_what_to_answer_when_nobody_can_be_asked_and_makes_nothing() {
+    let Some(w) = World::new(3) else { return };
+    is_whole(&w.push());
+    let to = w.sb.dir.path().join("copy");
+    let bytes: usize = w.stored().values().map(Vec::len).sum();
+    lose_the_storage(&w);
+    let folder = || (list(&w.folder()), list(&w.folder().join("originals/.busy")));
+    let before = (folder(), fs::read_dir(w.folder().join("originals/.busy")).unwrap().count());
+    let asked = backup::restore_look(&another_computer(&w), &options(&w, &to, None)).unwrap();
+    assert_eq!((asked.encrypted, asked.copies, asked.had_storage), (true, true, true));
+    assert_eq!((asked.originals, asked.bytes), (3, bytes as u64));
+
+    let refused = restore(&w, &to, None).unwrap_err();
+    assert!(matches!(refused, Error::Rejected(_)), "{refused:?}");
+    assert_eq!(
+        refused.to_string(),
+        "this backup has its originals beside it: say where they go, --originals disk or --originals storage"
+    );
     assert!(!to.exists());
+    let after = (folder(), fs::read_dir(w.folder().join("originals/.busy")).unwrap().count());
+    assert_eq!(after, before);
+    assert_eq!(w.storage().asked(), [""; 0]);
+}
+
+#[test]
+fn the_list_is_not_in_the_new_data_directory() {
+    let Some(w) = World::new(1) else { return };
+    is_whole(&w.push());
+    lose_the_storage(&w);
+    let to = w.sb.dir.path().join("copy");
+    restore(&w, &to, Some(OriginalsTo::Disk)).unwrap();
+    let there = list(&to);
+    assert!(there.iter().all(|name| !name.ends_with("originals.txt")), "{there:?}");
+    assert!(!to.join(".restoring").exists());
+    assert_eq!(w.storage().asked(), [""; 0]);
+}
+
+#[test]
+fn a_damaged_original_comes_back_as_it_is_and_is_named_and_an_absent_one_is_named() {
+    let Some(w) = World::new(5) else { return };
+    let mut stored = w.stored().into_iter();
+    let (damaged, sound) = stored.next().unwrap();
+    w.storage().set_file(&w.there(&damaged), Some(&flipped(&sound)));
+    let (absent, _) = stored.next().unwrap();
+    w.storage().set_file(&w.there(&absent), None);
+    assert_eq!(wrongs(&w.push()).len(), 2);
+    // Two that the backup had whole, and that the folder's disk has done something with since.
+    let (gone, _) = stored.next().unwrap();
+    fs::remove_file(w.copy(&gone)).unwrap();
+    let (changed, bytes) = stored.next().unwrap();
+    fs::write(w.copy(&changed), flipped(&bytes)).unwrap();
+    let whole = stored.next().unwrap();
+
+    let listed = w.list();
+    lose_the_storage(&w);
+    let label = |name: &str| {
+        let one = listed.0.iter().find(|one| one.name == name).unwrap();
+        format!("{} {name}", one.library)
+    };
+    let both = |a: &str, b: &str| {
+        let mut both = vec![label(a), label(b)];
+        both.sort();
+        both
+    };
+    let to = w.sb.dir.path().join("copy");
+    let mut report = restore(&w, &to, Some(OriginalsTo::Disk)).unwrap();
+    report.originals_damaged.sort();
+    report.originals_missing.sort();
+    assert_eq!(report.originals_damaged, both(&damaged, &changed));
+    assert_eq!(report.originals_missing, both(&absent, &gone));
+    assert!(!report.verify.ok());
+    let expected = BTreeMap::from([(damaged, flipped(&sound)), (changed, flipped(&bytes)), (whole.0, whole.1)]);
+    assert_eq!(originals_in(&to), expected);
+    assert_eq!(w.storage().asked(), [""; 0]);
+}
+
+#[test]
+fn a_copy_put_aside_that_is_whole_after_all_is_used() {
+    let Some(w) = World::new(2) else { return };
+    is_whole(&w.push());
+    let stored = w.stored();
+    let copy = w.copy(stored.keys().next().unwrap());
+    let aside = copy.with_extension("damaged");
+    fs::rename(&copy, &aside).unwrap();
+    lose_the_storage(&w);
+    let to = w.sb.dir.path().join("copy");
+    let report = restore(&w, &to, Some(OriginalsTo::Disk)).unwrap();
+    assert!(report.verify.ok(), "{:?}", report.verify);
+    assert_eq!((report.originals_damaged, report.originals_missing), (vec![], vec![]));
+    assert_eq!(originals_in(&to), stored);
+    assert!(aside.exists() && !copy.exists(), "the backup folder stays as it was");
+    assert_eq!(w.storage().asked(), [""; 0]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_copy_that_cannot_be_read_ends_the_restore_and_leaves_no_data_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(w) = World::new(2) else { return };
+    is_whole(&w.push());
+    let copy = w.copy(w.copies().keys().next().unwrap());
+    fs::set_permissions(&copy, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(&copy).is_ok() {
+        println!("NOT TESTED: this user reads files it has no permission for (root?)");
+        return;
+    }
+    let to = w.sb.dir.path().join("copy");
+    let failed = restore(&w, &to, Some(OriginalsTo::Disk)).unwrap_err().to_string();
+    assert!(failed.contains("the restore stopped half way"), "{failed}");
+    assert!(!to.join("instance.json").exists());
+    let taken = Busy::take(&w.folder(), "prune").unwrap();
+    assert!(matches!(taken, Taken::Got(_)), "the folder is given back");
+}
+
+#[test]
+fn a_restore_waits_for_nobody_and_says_what_works_in_the_folder() {
+    let Some(w) = World::new(1) else { return };
+    is_whole(&w.push());
+    let to = w.sb.dir.path().join("copy");
+    let copies: u64 = w.stored().values().map(|file| file.len() as u64).sum();
+    lose_the_storage(&w);
+    let Taken::Got(pruning) = Busy::take(&w.folder(), "prune").unwrap() else {
+        panic!("held")
+    };
+    let refused = restore(&w, &to, Some(OriginalsTo::Disk)).unwrap_err();
+    assert!(matches!(refused, Error::Rejected(_)), "{refused:?}");
+    assert!(refused.to_string().contains("another program (prune)"), "{refused}");
+    assert!(!to.exists());
+    drop(pruning);
+
+    // While the originals are copied it is the restore's, and free again while they are checked.
+    let (copying, checking) = (AtomicU32::new(0), AtomicU32::new(0));
+    let folder = w.folder();
+    let free = || matches!(Busy::take(&folder, "prune").unwrap(), Taken::Got(_));
+    restore_and(&w, &to, Some(OriginalsTo::Disk), &|progress| {
+        if progress.files_total > 0 {
+            assert!(free(), "still held during the check");
+            checking.fetch_add(1, Ordering::SeqCst);
+        } else if progress.bytes_done == progress.bytes_total && progress.bytes_total >= copies {
+            assert!(!free(), "not held while copying");
+            copying.fetch_add(1, Ordering::SeqCst);
+        }
+    })
+    .unwrap();
+    assert!(copying.load(Ordering::SeqCst) > 0 && checking.load(Ordering::SeqCst) > 0);
+    assert_eq!(w.storage().asked(), [""; 0]);
 }

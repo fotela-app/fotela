@@ -25,7 +25,7 @@ pub use keep::{Backup, Figures, Kept, Listed, ListedPart, Listing, Plan, Pruned,
 pub use originals::{Ahead, Copied, ToFetch};
 pub use push::{Begun, Problem, Report, Step};
 pub use put_back::{Look, Lost, PutBack, look};
-pub use restore::{Copying, RestoreOptions, RestoreReport, Watched, restore, restore_with};
+pub use restore::{Asked, Copying, OriginalsTo, RestoreOptions, RestoreReport, Watched, restore, restore_look, restore_with};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
@@ -537,6 +537,7 @@ impl Target {
                 keys: self.keys.clone(),
                 recovery_code: false,
                 full: true,
+                originals: Some(OriginalsTo::Disk),
             },
             how,
         )

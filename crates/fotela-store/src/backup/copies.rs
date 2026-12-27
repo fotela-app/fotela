@@ -281,6 +281,72 @@ impl Copies {
         Ok(Some(done))
     }
 
+    /// Copies the copy of `name`, or the one that is called damaged where there is no other, to
+    /// its place in the data directory at `data`. `Whole` when it is the file with this BLAKE3,
+    /// `Damaged` when it is another, which is there all the same. `go_on` is told of each piece;
+    /// none once it said no.
+    pub fn bring_out(
+        &self,
+        library: &LibraryId,
+        name: &str,
+        data: &Path,
+        blake3: &[u8; 32],
+        go_on: &mut dyn FnMut(u64) -> bool,
+    ) -> Result<Option<CopyDone>> {
+        let own = self.path(library, name)?;
+        let aside = own.with_extension(DAMAGED);
+        let open = |path: PathBuf| match File::open(&path) {
+            Ok(file) => Ok(Some((file, path))),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(io_err(&path)(e)),
+        };
+        let found = match open(own)? {
+            Some(found) => Some(found),
+            None => open(aside)?,
+        };
+        let Some((mut source, from)) = found else {
+            return Ok(Some(CopyDone::Missing));
+        };
+        let to = data.join(ORIGINALS).join(library.as_str()).join(&name[..2]).join(name);
+        create_dirs(to.parent().expect("a folder of names"), self.flush)?;
+        // Declared before the file, as in `take`.
+        let part = Part(to.with_extension(PART));
+        let mut file = File::create(&part.0).map_err(io_err(&part.0))?;
+        let expected = source.metadata().map_err(io_err(&from))?.len();
+        let mut hasher = blake3::Hasher::new();
+        let mut piece = vec![0; PIECE];
+        let mut len = 0;
+        loop {
+            let n = match source.read(&mut piece) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) => return Err(io_err(&from)(e)),
+            };
+            file.write_all(&piece[..n]).map_err(io_err(&part.0))?;
+            hasher.update(&piece[..n]);
+            len += n as u64;
+            if !go_on(n as u64) {
+                return Ok(None);
+            }
+        }
+        if len != expected {
+            let short = io::Error::new(ErrorKind::UnexpectedEof, "it ended before its length");
+            return Err(io_err(&from)(short));
+        }
+        if self.flush {
+            file.sync_all().map_err(io_err(&part.0))?;
+        }
+        drop(file);
+        fs::rename(&part.0, &to).map_err(io_err(&to))?;
+        self.changed(&to);
+        let is = *hasher.finalize().as_bytes();
+        Ok(Some(match is == *blake3 {
+            true => CopyDone::Whole { len, blake3: is },
+            false => CopyDone::Damaged { len, blake3: is },
+        }))
+    }
+
     /// The copy as it lies.
     pub(crate) fn open(&self, library: &LibraryId, name: &str, damaged: bool) -> Result<File> {
         let path = self.file(library, name, damaged)?;

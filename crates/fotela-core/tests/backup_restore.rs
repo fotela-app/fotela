@@ -76,6 +76,7 @@ fn a_backup_made_while_an_import_ran_restores_with_a_clean_full_verify() {
             keys: None,
             recovery_code: false,
             full: true,
+            originals: None,
         },
     )
     .unwrap();

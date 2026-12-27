@@ -662,7 +662,6 @@ fn a_restored_copy_has_nothing_fixed_and_no_operator() {
 }
 
 #[test]
-#[ignore = "a backup with its originals beside it cannot be restored yet"]
 fn a_restored_copy_keeps_its_originals_itself_and_asks_no_storage() {
     let Some(tool) = restic() else { return };
     let cli = Cli::with_storage();
@@ -679,7 +678,7 @@ fn a_restored_copy_keeps_its_originals_itself_and_asks_no_storage() {
     waiting(&["backup", "set", s.repo.to_str().unwrap()]);
     waiting(&["backup", "push"]);
     let target = s.copy("copy");
-    let report = s.restore(&target, &["--json"]).ok().json();
+    let report = s.restore(&target, &["--originals", "disk", "--json"]).ok().json();
     assert_eq!(report["originals_set_aside"], true);
     let aside = fs::read_to_string(target.join("config.toml.restored")).unwrap();
     assert!(aside.contains("[originals]") && aside.contains("key_file"), "{aside}");
@@ -702,8 +701,58 @@ fn a_restored_copy_keeps_its_originals_itself_and_asks_no_storage() {
     );
     assert_eq!(refused.code, 2, "{}", refused.stderr);
     assert!(refused.stderr.contains("has its photos on the disk"), "{}", refused.stderr);
-    let human = s.restore(&s.copy("copy2"), &[]).ok();
+    let human = s.restore(&s.copy("copy2"), &["--originals", "disk"]).ok();
     assert!(human.stdout.contains("cannot be moved to a storage yet"), "{}", human.stdout);
+}
+
+#[test]
+fn the_command_restores_a_backup_with_copies_with_originals_disk_and_refuses_without_it() {
+    let Some(tool) = restic() else { return };
+    let cli = Cli::with_storage();
+    let repo = cli.dir.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    let s = Set { cli, tool, repo };
+    s.cli
+        .run(&["import", s.cli.src().to_str().unwrap(), "--library", "family"])
+        .ok();
+    s.cli.run(&["backup", "set", s.repo.to_str().unwrap()]).ok();
+    s.push();
+    let target = s.copy("copy");
+
+    for (extra, why) in [
+        (&[][..], "--originals disk or --originals storage"),
+        (
+            &["--originals", "storage"][..],
+            "this version of fotela cannot restore into a storage yet",
+        ),
+    ] {
+        let refused = s.restore(&target, extra);
+        assert_eq!(refused.code, 2, "{}{}", refused.stdout, refused.stderr);
+        assert!(refused.stderr.contains(why), "{}", refused.stderr);
+        assert!(!target.exists());
+    }
+
+    let report = s.restore(&target, &["--originals", "disk", "--full", "--json"]).ok().json();
+    no_nulls(&report);
+    assert_eq!(report["verify"]["errors"], json!([]));
+    assert!(report["verify"]["blobs_hashed"].as_u64().unwrap() > 0);
+    assert!(report.get("originals_missing").is_none() && report.get("originals_damaged").is_none());
+
+    // A copy that is gone: named, and the command says that something is wrong.
+    let copies = s.repo.join("originals");
+    let (gone, _) = folder_files(&copies)
+        .into_iter()
+        .find(|(name, _)| !name.starts_with(".busy"))
+        .unwrap();
+    fs::remove_file(copies.join(&gone)).unwrap();
+    let lacking = s.restore(&s.copy("copy2"), &["--originals", "disk"]);
+    assert_eq!(lacking.code, 1, "{}{}", lacking.stdout, lacking.stderr);
+    let name = gone.rsplit(['/', '\\']).next().unwrap();
+    assert!(
+        lacking.stdout.contains("1 originals are missing") && lacking.stdout.contains(name),
+        "{}",
+        lacking.stdout
+    );
 }
 
 #[test]
