@@ -729,6 +729,37 @@ impl Originals {
         Ok(Moved::Done)
     }
 
+    /// Has `file`, `len` bytes that are the original `id`, in the storage. One of another length that
+    /// has its name there is deleted: whoever calls has the folder. Waits for the network.
+    pub fn send_from(&self, id: &str, file: &mut File, len: u64) -> Result<()> {
+        let there = self.storage_or_none()?;
+        let (client, name) = (there.client(), there.name(id));
+        // Again after a delete, and once more when the server that had the folder deletes it too.
+        for _ in 0..3 {
+            let put = client.put_new(&name, file);
+            let found = match &put {
+                Ok(Put::Made) => Some(len),
+                Ok(Put::AlreadyThere) => client.len(&name).map_err(unreachable)?,
+                // The answer may be all that was lost.
+                Err(Fault::Unreachable(_)) => client.len(&name).unwrap_or(None),
+                Err(_) => None,
+            };
+            if found == Some(len) {
+                there.trust(id);
+                return Ok(());
+            }
+            match put {
+                Err(Fault::Local(e)) => return Err(StoreError::Other(format!("the copy of original {id}: {e}"))),
+                Err(fault) => return Err(unreachable(fault)),
+                Ok(_) if found.is_some() => client.delete(&name).map_err(unreachable)?,
+                Ok(_) => {}
+            }
+        }
+        Err(StoreError::Unreachable(format!(
+            "another file keeps the name of original {id}"
+        )))
+    }
+
     /// Whether the file in the storage is this original, by its length and its first and last
     /// piece; none when there is no file. Damage between them is not seen, which is why an original
     /// that is put back leaves a note.

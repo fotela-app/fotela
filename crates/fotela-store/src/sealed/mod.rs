@@ -20,7 +20,7 @@ use std::time::SystemTime;
 use fotela_protocol::{AssetId, BACKUP_DOC, ContentHash, LibraryDoc, LibraryId, Locator, SidecarKey, Timestamp};
 use fotela_seal::{ContainerReader, ContainerWriter, Kind, Scope, SealError, plain_len};
 
-use crate::backup::{Copies, CopyDone};
+use crate::backup::{Copies, CopyDone, CopySent};
 use crate::fsutil::{
     atomic_write, atomic_write_private, clear_staging, folders, io_err, list_folder, read_optional, remove_optional, safe_join,
     sync_dir, unique_name, valid_kind,
@@ -36,7 +36,7 @@ use crate::{
 use folder::Folder;
 pub use keys::{KEYRING, Keys};
 pub use originals::{Known, Moved, Promised, Storage};
-pub use owner::Owner;
+pub use owner::{InFolder, Owner};
 
 /// What the storage has yet to do.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -312,7 +312,34 @@ impl SealedStore {
         hash: &ContentHash,
         stop: &AtomicBool,
     ) -> Result<Option<CopyDone>> {
-        at.check(lib, blob_id(loc)?, &self.library(lib)?.scope, hash, stop)
+        at.check(lib, blob_id(loc)?, false, &self.library(lib)?.scope, hash, stop)
+    }
+
+    /// See [`Stores::send_copy`](crate::Stores::send_copy).
+    pub fn send_copy(
+        &self,
+        from: &Copies,
+        lib: &LibraryId,
+        loc: &Locator,
+        hash: &ContentHash,
+        stop: &AtomicBool,
+    ) -> Result<Option<CopySent>> {
+        self.fence.check()?;
+        let (library, id) = (self.library(lib)?, blob_id(loc)?);
+        let mut found = CopySent::Missing;
+        // One that was put aside may be whole after all.
+        for damaged in [false, true] {
+            match from.check(lib, id, damaged, &library.scope, hash, stop)? {
+                None => return Ok(None),
+                Some(CopyDone::Missing) => {}
+                Some(CopyDone::Damaged { .. }) => found = CopySent::Damaged,
+                Some(CopyDone::Whole { len, .. }) => {
+                    library.originals.send_from(id, &mut from.open(lib, id, damaged)?, len)?;
+                    return Ok(Some(CopySent::Sent { len }));
+                }
+            }
+        }
+        Ok(Some(found))
     }
 
     /// The name an original's copy has.

@@ -8,16 +8,30 @@
 use super::Storage;
 use crate::fsutil::{atomic_write, read_optional};
 use crate::lock_state::LOCK_DIR;
-use crate::s3::{Fault, Put};
+use crate::s3::{CHECKS, Fault, Put};
 use crate::{Result, StoreError};
+use fotela_protocol::LibraryId;
 use ring::rand::{SecureRandom, SystemRandom};
 use std::io::{Cursor, Read};
 use std::path::Path;
 
 const OWN: &str = "originals_owner";
+/// The folder of the records.
+const OWNERS: &str = "owner";
 
 /// The newest record: its number and the word in it. Before anybody's it is `(0, None)`.
 pub(super) type Newest = (u64, Option<String>);
+
+/// What is in the folder that a storage was made for.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InFolder {
+    /// Some data directory has it, or had it.
+    pub has_owner: bool,
+    /// The libraries whose originals are there.
+    pub libraries: Vec<LibraryId>,
+    /// The first name that is not fotela's.
+    pub strange: Option<String>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Owner {
@@ -44,6 +58,29 @@ fn own_word(root: &Path, flush: bool) -> Result<String> {
 }
 
 impl Storage {
+    /// Looks at the folder and changes nothing, also for a data directory that is not there yet.
+    /// Waits for the network.
+    pub fn look(&self) -> Result<InFolder> {
+        let names = self.client.list_top().map_err(|e| StoreError::Unreachable(e.to_string()))?;
+        // The records are asked for by name, as a listing may be late.
+        let mut found = InFolder {
+            has_owner: self.newest()?.1.is_some(),
+            ..Default::default()
+        };
+        for name in names {
+            let folder = name.strip_suffix('/');
+            match folder.map(LibraryId::parse) {
+                Some(Ok(library)) => found.libraries.push(library),
+                // What a check left that was killed says nothing about the folder.
+                // Some programs make a folder by a file without a name in it.
+                _ if name.is_empty() => {}
+                _ if folder.is_some_and(|f| f == OWNERS || f.starts_with(CHECKS)) => {}
+                _ => found.strange = found.strange.or(Some(name)),
+            }
+        }
+        Ok(found)
+    }
+
     /// Whose the folder is. In one that is nobody's yet, `claim` makes it this directory's.
     /// Waits for the network.
     pub(super) fn owner(&self, root: &Path, claim: bool, flush: bool) -> Result<Owner> {
@@ -78,7 +115,7 @@ impl Storage {
     fn newest(&self) -> Result<Newest> {
         let mut newest = self.newest_owner.lock().unwrap();
         loop {
-            let name = format!("owner/{}", newest.0 + 1);
+            let name = format!("{OWNERS}/{}", newest.0 + 1);
             let mut text = String::new();
             match self.client.open_piece(&name, 0, Some(256)) {
                 Ok(record) => (record.take(256).read_to_string(&mut text)).map_err(|e| StoreError::Unreachable(e.to_string()))?,
@@ -92,7 +129,7 @@ impl Storage {
     /// Makes record `number`. Whether it was made or somebody was faster, reading on tells.
     fn record(&self, number: u64, word: &str) -> Result<()> {
         let mut text = Cursor::new(format!("{word}\n"));
-        match self.client.put_new(&format!("owner/{number}"), &mut text) {
+        match self.client.put_new(&format!("{OWNERS}/{number}"), &mut text) {
             Ok(Put::Made | Put::AlreadyThere) => Ok(()),
             Err(fault) => Err(StoreError::Unreachable(fault.to_string())),
         }

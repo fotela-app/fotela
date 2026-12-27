@@ -60,6 +60,17 @@ pub enum CopyDone {
     Missing,
 }
 
+/// What became of an original that was to be sent from its copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopySent {
+    /// It is in the storage, with this length as it lies there.
+    Sent { len: u64 },
+    /// Its copy is not what the sidecar says. Nothing was sent.
+    Damaged,
+    /// It has no copy.
+    Missing,
+}
+
 impl Copies {
     pub fn at(folder: &Path, flush: bool) -> Copies {
         Copies {
@@ -270,16 +281,24 @@ impl Copies {
         Ok(Some(done))
     }
 
-    /// Reads the copy under `name` and checks it as [`take`](Self::take) does.
+    /// The copy as it lies.
+    pub(crate) fn open(&self, library: &LibraryId, name: &str, damaged: bool) -> Result<File> {
+        let path = self.file(library, name, damaged)?;
+        File::open(&path).map_err(io_err(&path))
+    }
+
+    /// Reads the copy under `name`, or the one that is called damaged, and checks it as
+    /// [`take`](Self::take) does.
     pub(crate) fn check(
         &self,
         library: &LibraryId,
         name: &str,
+        damaged: bool,
         scope: &Scope,
         hash: &ContentHash,
         stop: &AtomicBool,
     ) -> Result<Option<CopyDone>> {
-        let path = self.path(library, name)?;
+        let path = self.file(library, name, damaged)?;
         let file = match File::open(&path) {
             Ok(file) => file,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Some(CopyDone::Missing)),
@@ -761,5 +780,84 @@ mod tests {
         assert_eq!(w.check(&photo), CopyDone::Missing);
         w.copies.tidy(&w.lib).unwrap();
         assert!(!part.exists());
+    }
+
+    impl World {
+        fn send(&self, photo: &Original) -> Result<Option<CopySent>> {
+            let stop = AtomicBool::new(false);
+            self.stores.send_copy(&self.copies, &self.lib, &photo.loc, &photo.hash, &stop)
+        }
+
+        /// A photo that is only a copy, and that copy.
+        fn only_a_copy(&self, len: usize) -> (Original, Vec<u8>) {
+            let photo = self.moved(&content(len));
+            self.copy(&photo).unwrap();
+            self.storage.set_file(&self.there(&photo), None);
+            let sealed = fs::read(self.at(&photo)).unwrap();
+            (photo, sealed)
+        }
+    }
+
+    fn sent(sealed: &[u8]) -> Option<CopySent> {
+        let len = sealed.len() as u64;
+        Some(CopySent::Sent { len })
+    }
+
+    #[test]
+    fn a_copy_is_sent_as_it_lies_and_nothing_comes_into_the_data_directory() {
+        let w = World::new();
+        for len in [0, 70_000, 2_500_000] {
+            let (photo, sealed) = w.only_a_copy(len);
+            for _ in 0..2 {
+                assert_eq!(w.send(&photo).unwrap(), sent(&sealed));
+                assert!(w.storage.file(&w.there(&photo)).unwrap() == sealed);
+            }
+            assert!(!w.here(&photo).exists());
+            assert_eq!(w.stores.stat(&w.lib, &photo.loc).unwrap().unwrap().len, len as u64);
+        }
+    }
+
+    #[test]
+    fn a_file_of_another_length_is_replaced_by_the_copy() {
+        let w = World::new();
+        let (photo, sealed) = w.only_a_copy(70_000);
+        w.storage.set_file(&w.there(&photo), Some(&sealed[..500]));
+        assert_eq!(w.send(&photo).unwrap(), sent(&sealed));
+        assert!(w.storage.file(&w.there(&photo)).unwrap() == sealed);
+    }
+
+    #[test]
+    fn a_copy_that_is_not_the_photo_is_not_sent_and_one_put_aside_that_is_whole_is() {
+        let w = World::new();
+        let (photo, sealed) = w.only_a_copy(70_000);
+        let aside = w.at(&photo).with_extension("damaged");
+        fs::rename(w.at(&photo), &aside).unwrap();
+        assert_eq!(w.send(&photo).unwrap(), sent(&sealed));
+
+        w.storage.set_file(&w.there(&photo), None);
+        let mut wrong = sealed;
+        wrong[HEAD + 100] ^= 1;
+        fs::write(&aside, wrong).unwrap();
+        assert_eq!(w.send(&photo).unwrap(), Some(CopySent::Damaged));
+        fs::remove_file(&aside).unwrap();
+        assert_eq!(w.send(&photo).unwrap(), Some(CopySent::Missing));
+        assert_eq!(w.storage.file(&w.there(&photo)), None);
+    }
+
+    #[test]
+    fn a_lost_answer_does_not_fail_what_was_sent_and_a_storage_that_is_away_does() {
+        let w = World::new();
+        let (photo, sealed) = w.only_a_copy(70_000);
+        w.storage.trouble(Trouble {
+            lost_answers: 1,
+            ..Default::default()
+        });
+        assert_eq!(w.send(&photo).unwrap(), sent(&sealed));
+        w.storage.set_file(&w.there(&photo), None);
+        w.storage.trouble(Trouble {
+            away: true,
+            ..Default::default()
+        });
+        assert!(matches!(w.send(&photo), Err(StoreError::Unreachable(_))));
     }
 }

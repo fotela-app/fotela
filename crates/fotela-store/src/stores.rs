@@ -2,7 +2,7 @@
 //! from the user's folder, everything else from the plain store.
 
 use crate::backup::places::Places;
-use crate::backup::{Copies, CopyDone};
+use crate::backup::{Copies, CopyDone, CopySent};
 use crate::plain::EXTERNAL_LOCATOR_PREFIX;
 use crate::s3::{Cause, Ill};
 use crate::upload::Area;
@@ -471,6 +471,21 @@ impl Stores {
         stop: &AtomicBool,
     ) -> Result<Option<CopyDone>> {
         self.copying(lib)?.check_copy(at, lib, loc, hash, stop)
+    }
+
+    /// Sends an original from its copy in a backup folder to the storage, once the copy was read and
+    /// is the photo. Nothing comes into the data directory. The folder in the storage has to be this
+    /// data directory's: a file of another length under the name is replaced. None when `stop` was
+    /// set. Waits for the network.
+    pub fn send_copy(
+        &self,
+        from: &Copies,
+        lib: &LibraryId,
+        loc: &Locator,
+        hash: &ContentHash,
+        stop: &AtomicBool,
+    ) -> Result<Option<CopySent>> {
+        self.storing(lib)?.send_copy(from, lib, loc, hash, stop)
     }
 
     /// The name an original's copy has.

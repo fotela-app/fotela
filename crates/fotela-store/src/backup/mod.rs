@@ -12,7 +12,7 @@ mod restic;
 mod set;
 
 pub use busy::{Busy, Held, Taken};
-pub use copies::{Copies, CopyDone, Found, Have};
+pub use copies::{Copies, CopyDone, CopySent, Found, Have};
 pub use put_back::{Candidate, PutBackSource, Scratch};
 pub use restic::{BackupTool, Progress, Push, Pushed, RESTIC_VERSION, Repo, Restoring, Snapshot, Summary, ToolError};
 pub use set::{BackupSource, Cut, FileSet, Gone, Original, Problem, PushedFiles, Run, Wrong, complete_restored, set_aside};

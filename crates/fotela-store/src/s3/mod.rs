@@ -16,6 +16,7 @@ mod tests;
 mod xml;
 
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -26,7 +27,8 @@ use ureq::tls::{Certificate, RootCerts, TlsConfig, TlsProvider};
 use ureq::{Agent, Body, SendBody};
 use zeroize::Zeroizing;
 
-pub use check::{Finding, Grade, SENDS, check};
+pub(crate) use check::CHECKS;
+pub use check::{Finding, Grade, SENDS, check, check_that_none_is_replaced};
 pub(crate) use file::{RemoteFile, fault_in};
 pub use health::{Cause, Ill};
 use health::{Health, Use};
@@ -670,9 +672,9 @@ impl Client {
                     return Some(Ok(entry));
                 }
                 let mark = std::mem::replace(&mut next, Err(())).ok()?;
-                match this.list_page(&folder, &prefix, mark.as_deref()) {
+                match this.list_page(&folder, &prefix, None, mark.as_deref()) {
                     Err(fault) => return Some(Err(fault)),
-                    Ok((entries, mark)) => {
+                    Ok((entries, _, mark)) => {
                         page = entries.into_iter();
                         next = mark.map(Some).ok_or(());
                     }
@@ -681,9 +683,37 @@ impl Client {
         })
     }
 
-    #[allow(clippy::type_complexity, reason = "a page and the mark of the next, used in one place")]
-    fn list_page(&self, folder: &str, prefix: &str, mark: Option<&str>) -> Result<(Vec<(String, u64)>, Option<String>)> {
+    /// What lies directly in the folder: each file, and each folder with a `/` at its end. A storage
+    /// that knows no such question names every file instead, which takes longer.
+    pub fn list_top(&self) -> Result<BTreeSet<String>> {
+        let folder = format!("{}/", self.access.folder);
+        let (mut found, mut mark) = (BTreeSet::new(), None);
+        loop {
+            let (files, folders, next) = self.list_page(&folder, &folder, Some("/"), mark.as_deref())?;
+            let files = files.into_iter().map(|(name, _)| match name.split_once('/') {
+                Some((first, _)) => format!("{first}/"),
+                None => name,
+            });
+            found.extend(files.chain(folders));
+            match next {
+                Some(next) => mark = Some(next),
+                None => return Ok(found),
+            }
+        }
+    }
+
+    /// The files, the folders if they are asked for by what ends their names, and the mark of the
+    /// next page.
+    #[allow(clippy::type_complexity, reason = "a page, used in two places")]
+    fn list_page(
+        &self,
+        folder: &str,
+        prefix: &str,
+        delimiter: Option<&str>,
+        mark: Option<&str>,
+    ) -> Result<(Vec<(String, u64)>, Vec<String>, Option<String>)> {
         let mut query = vec![("list-type", "2"), ("prefix", prefix)];
+        query.extend(delimiter.map(|d| ("delimiter", d)));
         query.extend(mark.map(|m| ("continuation-token", m)));
         let page = self.noted(
             Use::Read,
@@ -697,15 +727,18 @@ impl Client {
         };
         let entries: Option<Vec<_>> = xml::all(&page, "Contents").into_iter().map(entry).collect();
         let entries = entries.ok_or_else(|| Fault::Strange("it lists files without a name or a length".into()))?;
+        let name = |text: &str| Some(xml::text(text, "Prefix")?.strip_prefix(folder)?.to_owned());
+        let folders: Option<Vec<_>> = xml::all(&page, "CommonPrefixes").into_iter().map(name).collect();
+        let folders = folders.ok_or_else(|| Fault::Strange("it lists folders without a name".into()))?;
         if xml::text(&page, "IsTruncated").as_deref() != Some("true") {
             return match page.contains("<ListBucketResult") {
-                true => Ok((entries, None)),
+                true => Ok((entries, folders, None)),
                 false => Err(Fault::Strange("it gives no listing".into())),
             };
         }
         let next = xml::text(&page, "NextContinuationToken").filter(|n| Some(&**n) != mark);
         match next {
-            Some(next) => Ok((entries, Some(next))),
+            Some(next) => Ok((entries, folders, Some(next))),
             None => Err(Fault::Strange("a listing does not go on".into())),
         }
     }
