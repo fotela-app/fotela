@@ -32,7 +32,8 @@ def seal(key, plain):
     nonce = os.urandom(16)
     cipher = Cipher(algorithms.AES(key[:32]), modes.CTR(nonce)).encryptor()
     text = cipher.update(plain) + cipher.finalize()
-    pad = Cipher(algorithms.AES(key[32:48]), modes.ECB()).encryptor().update(nonce)
+    # The nonce as one enciphered block: what counter mode makes of zeros when it begins there.
+    pad = Cipher(algorithms.AES(key[32:48]), modes.CTR(nonce)).encryptor().update(bytes(16))
     return nonce + text + Poly1305.generate_tag(key[48:64] + pad, text)
 
 
