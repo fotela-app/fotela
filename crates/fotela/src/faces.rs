@@ -384,7 +384,7 @@ impl Worker {
                 _ => None,
             };
             if version.is_some() || !settings.enabled || !app.workers.are_set_up() || app.workers.any_was_reached() {
-                app.wanted.faces(lib, version.as_deref());
+                crate::wanted::faces(app, lib, version.as_deref());
             }
             let (Some(model), Some(version)) = (model, version) else {
                 self.libraries.remove(lib);

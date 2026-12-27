@@ -55,6 +55,22 @@ impl Viewer {
         Ok(InPlace::new(file, self.stores().readable_at(lib, loc)).with_opened(opened))
     }
 
+    /// An error if reading originals failed because of their storage since [`Stores::failed_reads`]
+    /// was `before`. A decoder says only that it could not read a file.
+    ///
+    /// [`Stores::failed_reads`]: fotela_store::Stores::failed_reads
+    pub(crate) fn storage_answered_since(&self, before: u64) -> Result<()> {
+        if self.stores().failed_reads() == before {
+            return Ok(());
+        }
+        Err(StoreError::Unreachable("an original could not be read to its end".into()).into())
+    }
+
+    /// How often reading originals failed because of their storage.
+    pub fn failed_reads(&self) -> u64 {
+        self.stores().failed_reads()
+    }
+
     /// Opens the original of a photo.
     pub fn open_photo(&self, reader: &IndexReader, photo: Chosen) -> Result<Opened> {
         let conn = reader.conn();

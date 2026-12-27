@@ -7,7 +7,7 @@ use fotela_core::mover::{MoverHandle, MoverStatus};
 use fotela_core::search::VectorSpace;
 use fotela_core::watch::config::Named;
 use fotela_core::watch::run::WatchHandle;
-use fotela_core::{Instance, OriginalsChoice, Resolved, Tuning, VerifyOptions, Viewer, Writer, trash};
+use fotela_core::{Instance, OriginalsChoice, Resolved, ThumbSize, Tuning, VerifyOptions, Viewer, Writer, trash};
 use fotela_media::testkit::{JpegSpec, photo_jpeg};
 use fotela_protocol::{ContentHash, LibraryId, Op};
 use fotela_sources::example::Shoebox;
@@ -475,4 +475,32 @@ fn a_photo_is_used_up_once_its_thumbnails_faces_and_vectors_are_made() {
     assert!(is(None, &[], false), "they were made and kept");
     assert!(!is(Some("v1"), &[], true));
     assert!(!is(None, &[VectorSpace::new("a-model", 4).unwrap()], true));
+}
+
+#[test]
+fn a_picture_that_breaks_off_on_the_way_is_the_storages_fault_and_not_the_photos() {
+    let sb = Sandbox::stored();
+    let spec = JpegSpec {
+        date_time_original: Some("2022:05:06 07:08:09"),
+        ..Default::default()
+    };
+    let mut bytes = photo_jpeg(&spec, 480, 360);
+    bytes.resize(3 << 20, 0);
+    sb.write("a.jpg", &bytes);
+    let inst = open(&sb, 200);
+    inst.import("family", &sb.src()).unwrap();
+    let viewer = Viewer::beside(&inst).unwrap();
+    let writer = Writer::start(inst);
+    let _mover = start(&writer).unwrap();
+    wait_for("it to leave", || here(&sb) == 0);
+    let asset = sb.asset_ids().remove(0);
+    storage(&sb).trouble(Trouble {
+        // The head and the end of the file, by which it is opened.
+        leaves_after: Some(2),
+        ..Default::default()
+    });
+    let told = viewer.thumbnail(&asset, ThumbSize::Tile);
+    assert!(told.is_err_and(|e| e.is_storage_away()));
+    storage(&sb).trouble(Trouble::default());
+    assert!(viewer.thumbnail(&asset, ThumbSize::Tile).unwrap().is_some());
 }

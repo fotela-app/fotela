@@ -12,7 +12,7 @@ use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use fotela_seal::{ContainerReader, Kind, Scope};
 
@@ -34,6 +34,10 @@ pub struct Storage {
     /// The same of those that are known to be there and still lie here too.
     sent: Mutex<HashSet<String>>,
     begun: SystemTime,
+    /// Until when nobody who reads asks, because it kept somebody waiting for nothing.
+    quiet: Mutex<Option<Instant>>,
+    /// How often reading failed because of the storage, and not of the file.
+    failed_reads: AtomicU64,
     /// Whether there may be something for the mover to do, and what wakes it.
     stirred: (Mutex<bool>, Condvar),
     /// How many bytes may wait to be moved; none for what [`usual_limit`] says.
@@ -74,6 +78,8 @@ impl Storage {
             doubtful: Mutex::default(),
             sent: Mutex::default(),
             begun: SystemTime::now(),
+            quiet: Mutex::default(),
+            failed_reads: AtomicU64::new(0),
             stirred: Default::default(),
             limit: None,
             promised: AtomicU64::new(0),
@@ -97,6 +103,40 @@ impl Storage {
 
     /// Whether more than half of what may lie here does, so that nothing should stay for longer
     /// than it must.
+    /// Whether a reader may ask. While the storage keeps those who ask waiting, one at a time tries
+    /// it and the others are told so at once: each of them would hold up something else.
+    fn may_be_asked(&self) -> Result<()> {
+        let mut quiet = self.quiet.lock().unwrap();
+        let now = Instant::now();
+        match *quiet {
+            Some(until) if now < until => {
+                return Err(StoreError::Unreachable("it did not answer a moment ago".into()));
+            }
+            // Longer than this one can take to find out.
+            Some(_) => *quiet = Some(now + self.client.piece() * 4),
+            None => {}
+        }
+        Ok(())
+    }
+
+    fn answered(&self) {
+        *self.quiet.lock().unwrap() = None;
+    }
+
+    /// Reading failed after `waited`. A storage that says so quickly holds up nobody.
+    fn failed_to_answer(&self, waited: Duration, fault: &Fault) -> StoreError {
+        let piece = self.client.piece();
+        *self.quiet.lock().unwrap() = (waited >= piece / 6).then(|| Instant::now() + piece / 3);
+        self.failed_reads.fetch_add(1, Ordering::SeqCst);
+        StoreError::Unreachable(fault.to_string())
+    }
+
+    /// Goes up whenever reading an original fails because of the storage. A decoder says only that
+    /// a file is of no use to it: whoever sees this go up meanwhile knows better.
+    pub fn failed_reads(&self) -> u64 {
+        self.failed_reads.load(Ordering::SeqCst)
+    }
+
     pub fn is_tight(&self, waiting: u64, free: impl FnOnce() -> Result<Option<u64>>) -> Result<bool> {
         Ok(waiting > self.limit_now(waiting, free)? / 2)
     }
@@ -232,9 +272,10 @@ pub(super) struct Opened {
 impl Read for Opened {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         self.reader.read(buf).inspect_err(|e| {
-            if let Some((there, id)) = &self.there
-                && is_damage(e)
-            {
+            let Some((there, id)) = &self.there else { return };
+            if fault_in(e).is_some() {
+                there.storage.failed_reads.fetch_add(1, Ordering::SeqCst);
+            } else if is_damage(e) {
                 there.doubt(id);
             }
         })
@@ -346,22 +387,29 @@ impl Originals {
         let Some(there) = self.only_there(id)? else {
             return Err(here);
         };
+        there.storage.may_be_asked()?;
+        let asked = Instant::now();
         let file = match RemoteFile::open(there.client().clone(), there.name(id)) {
             Ok(file) => SealedFile::There(Box::new(file)),
             Err(Fault::Missing) => {
+                there.storage.answered();
                 there.doubt(id);
                 return Err(here);
             }
-            Err(fault) => return Err(unreachable(fault)),
+            Err(fault) => return Err(there.storage.failed_to_answer(asked.elapsed(), &fault)),
         };
         match ContainerReader::open(scope, Kind::Original, id, file) {
-            Ok(reader) => Ok(Opened {
-                reader,
-                there: Some((there.clone(), id.to_owned())),
-            }),
+            Ok(reader) => {
+                there.storage.answered();
+                Ok(Opened {
+                    reader,
+                    there: Some((there.clone(), id.to_owned())),
+                })
+            }
             Err(e) => match fault_in(&e) {
-                Some(fault) => Err(StoreError::Unreachable(fault.to_string())),
+                Some(fault) => Err(there.storage.failed_to_answer(asked.elapsed(), fault)),
                 None => {
+                    there.storage.answered();
                     there.doubt(id);
                     Err(io_err(&path)(e))
                 }
@@ -534,6 +582,18 @@ impl Originals {
             }
         }
         Ok(out)
+    }
+
+    /// Asks the storage which of the originals here it has. Nothing is changed in either place.
+    /// Waits for the network.
+    pub fn find_sent(&self, scope: &Scope) -> Result<()> {
+        let there = self.storage_or_none()?;
+        for local in self.waiting()?.into_iter().filter(|local| !local.sent) {
+            if !self.is_noted(&local.id)? && self.holds(there, scope, &local.id)? == Some(true) {
+                there.storage.sent.lock().unwrap().insert(there.mark(&local.id));
+            }
+        }
+        Ok(())
     }
 
     /// Removes the parts of this library's originals that no run will finish.

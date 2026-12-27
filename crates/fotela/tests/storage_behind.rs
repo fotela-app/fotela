@@ -113,3 +113,82 @@ fn thumbnails_are_made_before_an_original_leaves_so_that_it_is_not_fetched_back_
         assert!(jpeg_size(&thumbnail.body).0 > 0);
     }
 }
+
+fn moved(cli: &Cli, count: usize) {
+    let storage = cli.storage.as_ref().unwrap();
+    let here = || cli.original_paths().iter().filter(|path| path.exists()).count();
+    wait_for("the originals to leave", || storage.names().len() == count && here() == 0);
+}
+
+#[test]
+fn a_video_in_the_storage_is_jumped_about_in_without_being_fetched_whole() {
+    let cli = Cli::with_storage();
+    let storage = cli.storage.as_ref().unwrap();
+    let server = start(&cli);
+    let mut bytes = photo("long");
+    let filler = (0..12u32 << 18).flat_map(|n| n.wrapping_mul(2_654_435_761).to_le_bytes());
+    bytes.extend(filler);
+    let headers = [("fotela-name", "long.jpg"), ("content-type", "application/octet-stream")];
+    assert_eq!(server.post_bytes(UPLOADS, &bytes, &headers).status, 201);
+    moved(&cli, 1);
+    let path = format!("/o/{}", item_named(&server, "long.jpg")["id"].as_str().unwrap());
+
+    let len = bytes.len();
+    storage.asked();
+    let jumps = [(0, 999), (9_000_000, 9_065_535), (len - 7, len - 1), (3, 3), (65_530, 65_545)];
+    for (from, to) in jumps {
+        let piece = server.request(&path, &[("range", &format!("bytes={from}-{to}"))]);
+        assert_eq!(piece.status, 206);
+        assert!(piece.body == bytes[from..=to], "{from}-{to}");
+    }
+    let asked = storage.asked();
+    assert!(asked.len() <= 3 * jumps.len(), "{asked:?}");
+    let whole = server.get(&path);
+    assert_eq!(whole.status, 200);
+    assert!(whole.body == bytes);
+}
+
+#[test]
+fn while_the_storage_is_away_an_original_is_to_be_asked_for_later_and_the_rest_goes_on() {
+    let cli = Cli::with_storage();
+    let storage = cli.storage.as_ref().unwrap();
+    let server = start(&cli);
+    assert_eq!(send(&server, 0).status, 201);
+    moved(&cli, 1);
+    let away = Trouble {
+        away: true,
+        ..Default::default()
+    };
+    storage.trouble(away.clone());
+    let id = item_named(&server, "large0.jpg")["id"].as_str().unwrap().to_owned();
+    let original = server.get(&format!("/o/{id}"));
+    assert_eq!((original.status, &original.json()["code"]), (503, &json!("busy")));
+
+    let op = |id: &str, op: &str, asset: &str| {
+        let op = json!({ "op_id": id, "op": op, "args": { "assets": [asset] } });
+        server.post("/api/v1/libraries/family/ops", &op.to_string(), &[]).status
+    };
+    assert_eq!(op("01JDXN00000000000000000902", "asset.trash", &id), 200);
+    assert_eq!(op("01JDXN00000000000000000903", "asset.restore", &id), 200);
+    storage.trouble(Trouble::default());
+    assert!(server.get(&format!("/o/{id}")).body == large(0));
+
+    // To another server: everything has to be in the storage first.
+    storage.trouble(away.clone());
+    assert_eq!(send(&server, 1).status, 201);
+    drop(server);
+    let on = [("FOTELA_DEBUG_ORIGINALS", OsStr::new("on"))];
+    let status = || cli.run_with(&["--json", "originals", "status"], &on);
+    let unknown = status();
+    assert_eq!((unknown.code, &unknown.json()["waiting"]), (1, &json!(1)));
+    assert!(unknown.json()["problem"].is_string());
+    storage.trouble(Trouble::default());
+    let known = status();
+    assert_eq!((known.code, &known.json()["waiting"]), (1, &json!(1)));
+    assert_eq!(known.json().get("problem"), None);
+    let server = start(&cli);
+    moved(&cli, 2);
+    drop(server);
+    let done = status();
+    assert_eq!((done.code, &done.json()["waiting"]), (0, &json!(0)), "{}", done.stdout);
+}

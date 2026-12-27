@@ -555,6 +555,13 @@ impl From<Error> for Failure {
             Error::LookOnly => look_only(),
             Error::StorageBehind => Failure(StatusCode::SERVICE_UNAVAILABLE, e.to_string().into()),
             Error::Rejected(message) => Failure(StatusCode::BAD_REQUEST, message.into()),
+            e if e.is_storage_away() => {
+                eprintln!("error: {e}");
+                Failure(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "the storage of the originals cannot be reached; try again later".into(),
+                )
+            }
             other => {
                 eprintln!("error: {other}");
                 Failure(
@@ -677,7 +684,12 @@ async fn thumbnail(
     let missing = || Failure(StatusCode::NOT_FOUND, "no thumbnail".into());
     let size = ThumbSize::from_edge(edge).ok_or_else(missing)?;
     let trashed = q.trash.as_deref() == Some("1");
-    let thumb = {
+    // Whoever waits for a decoder may wait for the storage of the originals. What is there does not.
+    let id = asset_id.clone();
+    let kept = blocking(&app, move |v| v.kept_thumbnail(&id, size, trashed)).await?;
+    let thumb = if kept.is_some() {
+        kept
+    } else {
         let _permit = app.decoders.acquire().await.map_err(|_| missing())?;
         blocking(&app, move |v| {
             if trashed {

@@ -255,6 +255,14 @@ impl SealedStore {
         Ok(sum)
     }
 
+    /// Asks the storage which of the originals here it has, so that [`waits`](Self::waits) is
+    /// right for what an earlier run sent. Waits for the network.
+    pub fn find_sent(&self) -> Result<()> {
+        let libraries: Vec<Library> = self.libs.read().unwrap().values().cloned().collect();
+        let mut each = libraries.iter();
+        each.try_for_each(|library| library.originals.find_sent(&library.scope))
+    }
+
     /// See [`Storage::promise`].
     pub fn promise(&self, bytes: u64) -> Result<Option<Promised>> {
         let Some(storage) = &self.storage else {

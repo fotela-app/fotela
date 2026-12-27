@@ -131,6 +131,8 @@ pub struct Patience {
     /// For the answer once everything was sent: a storage may put the parts of a large file together
     /// first.
     pub answer: Duration,
+    /// For the answer to a piece of a file that is asked for: somebody waits for it.
+    pub piece: Duration,
     /// Before a part is sent again.
     pub pause: Duration,
 }
@@ -141,6 +143,7 @@ impl Default for Patience {
             connect: Duration::from_secs(30),
             stall: Duration::from_secs(60),
             answer: Duration::from_secs(300),
+            piece: Duration::from_secs(30),
             pause: Duration::from_secs(2),
         }
     }
@@ -157,6 +160,7 @@ pub struct Client {
     host: String,
     part: u64,
     pause: Duration,
+    piece: Duration,
 }
 
 impl std::fmt::Debug for Client {
@@ -304,7 +308,13 @@ impl Client {
             host,
             part: PART,
             pause: patience.pause,
+            piece: patience.piece,
         })
+    }
+
+    /// The longest that a piece of a file is waited for.
+    pub(crate) fn piece(&self) -> Duration {
+        self.piece
     }
 
     /// The path of a file, and with no name that of the bucket.
@@ -383,7 +393,15 @@ impl Client {
         let strange = |e: ureq::http::Error| Fault::Strange(e.to_string());
         let mut watched = None;
         let answer = match &mut body {
-            Sent::Nothing => self.agent.run(request.body(SendBody::none()).map_err(strange)?),
+            Sent::Nothing => {
+                let request = request.body(SendBody::none()).map_err(strange)?;
+                if method == "GET" && name.is_some() {
+                    let sooner = self.agent.configure_request(request);
+                    self.agent.run(sooner.timeout_recv_response(Some(self.piece)).build())
+                } else {
+                    self.agent.run(request)
+                }
+            }
             Sent::Text(text) => {
                 let mut bytes = text.as_bytes();
                 self.agent

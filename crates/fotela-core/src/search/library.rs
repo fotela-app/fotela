@@ -183,6 +183,7 @@ impl LibraryVectors {
                 message: format!("the helper runs {}, not {}", engine.identity(), self.table.space().identity()),
             }));
         }
+        let before = viewer.failed_reads();
         let original = match self.open_original(viewer, reader, c)? {
             Opened::Original(original) => original,
             Opened::Unreadable(why) => return Ok(Embedded::Unreadable(why)),
@@ -193,7 +194,10 @@ impl LibraryVectors {
         };
         let picture = match fotela_media::upright(original.reader, &original.mime, original.stored, PHOTO_EDGE) {
             Ok(picture) => picture,
-            Err(e) => return Ok(Embedded::Unreadable(e.to_string())),
+            Err(e) => {
+                viewer.storage_answered_since(before)?;
+                return Ok(Embedded::Unreadable(e.to_string()));
+            }
         };
         match engine.photo(&picture) {
             Ok(vector) => self.store(reader, c, &vector),

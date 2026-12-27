@@ -27,6 +27,8 @@ pub struct Trouble {
     pub refuse: Option<(u32, u16)>,
     /// Every connection is closed at once.
     pub away: bool,
+    /// It answers so many more requests and is away then.
+    pub leaves_after: Option<u32>,
     /// Requests are read and never answered.
     pub silent: bool,
     /// A write is done, and answered only after this long.
@@ -295,6 +297,12 @@ fn serve(stream: TcpStream, state: &Mutex<State>, stop: &AtomicBool) -> io::Resu
         let trouble = state.lock().unwrap().trouble.clone();
         if trouble.away {
             return Ok(());
+        }
+        if let Some(left) = &mut state.lock().unwrap().trouble.leaves_after {
+            if *left == 0 {
+                return Ok(());
+            }
+            *left -= 1;
         }
         if trouble.silent {
             wait(stop);

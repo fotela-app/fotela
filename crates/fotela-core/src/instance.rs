@@ -12,7 +12,7 @@ use fotela_store::lock_state::{cache_epoch_path, data_epoch_path, lease_epoch_pa
 use fotela_store::s3::{Access, Client, Patience};
 use fotela_store::{
     BlobStore, DocScope, Durability, Fence, FsFamily, FsKind, Keys, Known, MetaStore, Passphrase, RealOps, RecoveryCode,
-    SealedStore, Storage, Stores, Typed, fs_kind,
+    SealedStore, Storage, StoreError, Stores, Typed, Waits, fs_kind,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -762,6 +762,21 @@ impl Instance {
     /// Its own stores, for reading originals apart from the writer.
     pub fn stores_beside(&self) -> Result<Stores> {
         Ok(self.store.beside(&self.root, &self.cache_dir, Durability::Skip)?)
+    }
+
+    /// What the storage of the originals has yet to take and to delete, once it was asked which it
+    /// has; none where they stay in the data directory. Second, why it could not be asked: then an
+    /// original counts as waiting although it may be there. Waits for the network.
+    pub fn originals_waiting(&self) -> Result<Option<(Waits, Option<String>)>> {
+        if !self.stores().is_storing() {
+            return Ok(None);
+        }
+        let asked = match self.stores().find_sent() {
+            Ok(()) => None,
+            Err(StoreError::Unreachable(why)) => Some(why),
+            Err(e) => return Err(e.into()),
+        };
+        Ok(Some((self.stores().waits()?, asked)))
     }
 
     /// Whether an original is there with content of `size` bytes, as far as can be said at once:

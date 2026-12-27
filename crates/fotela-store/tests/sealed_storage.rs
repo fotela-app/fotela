@@ -16,6 +16,7 @@ const PATIENCE: Patience = Patience {
     connect: Duration::from_secs(5),
     stall: Duration::from_millis(500),
     answer: Duration::from_millis(500),
+    piece: Duration::from_millis(500),
     pause: Duration::from_millis(5),
 };
 
@@ -353,4 +354,40 @@ fn a_thread_that_may_not_wait_for_a_storage_panics_when_it_asks() {
     });
     assert!(!asked);
     assert_eq!(storage.asked(), Vec::<String>::new());
+}
+
+#[test]
+fn a_silent_storage_holds_up_one_reader_at_a_time_and_is_used_again_once_it_answers() {
+    let (storage, disk, stores) = begin();
+    let loc = put(&stores, &disk.lib, b"a photo", 0).locator;
+    stores.move_original(&disk.lib, &loc).unwrap();
+    storage.trouble(Trouble {
+        silent: true,
+        ..Default::default()
+    });
+    let before = stores.failed_reads();
+    let open = || stores.open(&disk.lib, &loc).map(|_| ());
+    assert!(unreachable(open()));
+    assert!(stores.failed_reads() > before);
+    let asked = storage.connections();
+    for _ in 0..20 {
+        assert!(unreachable(open()));
+    }
+    assert_eq!(storage.connections(), asked, "they were told at once");
+    storage.trouble(Trouble::default());
+    std::thread::sleep(PATIENCE.piece / 3);
+    assert_eq!(read(&stores, &disk.lib, &loc).unwrap(), b"a photo");
+}
+
+#[test]
+fn an_original_that_an_earlier_run_sent_counts_as_waiting_only_until_the_storage_was_asked() {
+    let (storage, disk, stores) = begin();
+    let sent = put(&stores, &disk.lib, b"sent", 0).locator;
+    put(&stores, &disk.lib, b"not sent", 1);
+    stores.send_original(&disk.lib, &sent).unwrap();
+    let again = open(&disk, storage.access("photos"));
+    assert_eq!(again.waits().unwrap().originals, 2);
+    again.find_sent().unwrap();
+    assert_eq!(again.waits().unwrap().originals, 1);
+    assert_eq!(storage.names().len(), 1);
 }

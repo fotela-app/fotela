@@ -9,6 +9,7 @@ const PATIENCE: Patience = Patience {
     connect: Duration::from_secs(5),
     stall: Duration::from_millis(500),
     answer: Duration::from_millis(500),
+    piece: Duration::from_millis(500),
     pause: Duration::from_millis(5),
 };
 

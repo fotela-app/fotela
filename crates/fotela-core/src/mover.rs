@@ -97,6 +97,11 @@ impl MoverHandle {
             problem,
         })
     }
+
+    /// Has it look again now: some originals may be used up.
+    pub fn stir(&self) {
+        self.stores.stir_mover();
+    }
 }
 
 impl Drop for MoverHandle {

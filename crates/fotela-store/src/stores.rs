@@ -305,6 +305,11 @@ impl Stores {
         }
     }
 
+    /// Whether there is a storage for originals.
+    pub fn is_storing(&self) -> bool {
+        self.stored().is_some()
+    }
+
     /// Whether the originals of `lib` go to a storage. Those of an external library never do.
     pub fn has_storage(&self, lib: &LibraryId) -> bool {
         self.stored().is_some() && !self.external.contains_key(lib)
@@ -373,6 +378,17 @@ impl Stores {
     /// See [`SealedStore::waits`].
     pub fn waits(&self) -> Result<Waits> {
         self.stored().map_or(Ok(Waits::default()), SealedStore::waits)
+    }
+
+    /// See [`Storage::failed_reads`]; 0 without a storage.
+    pub fn failed_reads(&self) -> u64 {
+        let storage = self.stored().and_then(SealedStore::storage);
+        storage.map_or(0, |storage| storage.failed_reads())
+    }
+
+    /// See [`SealedStore::find_sent`].
+    pub fn find_sent(&self) -> Result<()> {
+        self.stored().map_or(Ok(()), SealedStore::find_sent)
     }
 
     /// The same as [`open_library`](Self::open_library) for a library that is not external.

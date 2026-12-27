@@ -157,6 +157,7 @@ impl LibraryFaces {
     }
 
     fn look_at(&mut self, viewer: &Viewer, reader: &IndexReader, engine: &FaceEngine, c: &FaceCandidate) -> Result<Looked> {
+        let before = viewer.failed_reads();
         let original = match self.open(viewer, reader, c)? {
             Opened::Original(original) => original,
             Opened::Unreadable(why) => return Ok(Looked::Unreadable(why)),
@@ -167,7 +168,10 @@ impl LibraryFaces {
         };
         match look(original.reader, &original.mime, original.stored, engine, self.model) {
             Ok(faces) => self.store(viewer, reader, c, faces),
-            Err(NotLooked::Picture(e)) => Ok(Looked::Unreadable(e.to_string())),
+            Err(NotLooked::Picture(e)) => {
+                viewer.storage_answered_since(before)?;
+                Ok(Looked::Unreadable(e.to_string()))
+            }
             Err(NotLooked::Helper(why)) => Ok(Looked::Helper(why)),
         }
     }

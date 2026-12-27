@@ -110,12 +110,14 @@ pub enum Error {
 }
 
 impl Error {
+    /// The storage of the originals cannot be reached, which says nothing about an original.
+    pub fn is_storage_away(&self) -> bool {
+        matches!(self, Error::Store(fotela_store::StoreError::Unreachable(_)))
+    }
+
     /// What was asked is refused and nothing was done: no reason for a server's writer to stop.
     pub fn is_refusal(&self) -> bool {
-        matches!(
-            self,
-            Error::Rejected(_) | Error::LookOnly | Error::StorageBehind | Error::Store(fotela_store::StoreError::Unreachable(_))
-        )
+        self.is_storage_away() || matches!(self, Error::Rejected(_) | Error::LookOnly | Error::StorageBehind)
     }
 }
 

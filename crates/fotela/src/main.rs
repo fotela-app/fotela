@@ -1793,7 +1793,14 @@ fn run(cli: Cli) -> Result<bool, Failure> {
             let answer = operator_cli::ask(&settings.socket, question).map_err(Failure::Usage)?;
             print(json, &answer, || say(&answer));
         }
-        Command::Originals { command } => return originals_cli::run(command, json),
+        Command::Originals { command } => {
+            return match command {
+                originals_cli::OriginalsCommand::Check(args) => originals_cli::check(args, json),
+                originals_cli::OriginalsCommand::Status => {
+                    originals_cli::status(&Instance::open_read_only(&data()?, env()?)?, json)
+                }
+            };
+        }
         Command::Debug {
             command: DebugCommand::Routes,
         } => {

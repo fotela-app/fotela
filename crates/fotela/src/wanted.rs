@@ -20,13 +20,25 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-impl Wanted {
-    pub(crate) fn faces(&self, library: &LibraryId, version: Option<&str>) {
-        lock(&self.faces).insert(library.clone(), version.map(str::to_owned));
+pub(crate) fn faces(app: &App, library: &LibraryId, version: Option<&str>) {
+    let version = version.map(str::to_owned);
+    let before = lock(&app.wanted.faces).insert(library.clone(), version.clone());
+    if before != Some(version) {
+        stir(app);
     }
+}
 
-    pub(crate) fn vectors(&self, spaces: Vec<VectorSpace>) {
-        *lock(&self.spaces) = Some(spaces);
+pub(crate) fn vectors(app: &App, spaces: Vec<VectorSpace>) {
+    let before = lock(&app.wanted.spaces).replace(spaces.clone());
+    if before != Some(spaces) {
+        stir(app);
+    }
+}
+
+/// Some originals may be used up now.
+fn stir(app: &App) {
+    if let Some(mover) = &app.mover {
+        mover.stir();
     }
 }
 
