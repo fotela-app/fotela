@@ -12,7 +12,7 @@ use super::{Progress, tool_error};
 use crate::{Error, Instance, Result, Tuning, failpoint};
 use fotela_protocol::{BackupDoc, CopyState, LibraryId, ListedOriginal, ORIGINALS_LIST, OriginalsList};
 use fotela_store::backup::{BackupSource, Busy, Copies, CopyDone, Have, Original, Problem, Repo, Taken, ToolError, Wrong};
-use fotela_store::{StoreError, Stores};
+use fotela_store::{Known, StoreError, Stores};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -69,8 +69,12 @@ pub struct ToFetch {
 impl Instance {
     /// What has to be copied before a backup; `None` where restic takes the originals. Quick.
     pub fn backup_ahead(&self) -> Result<Option<Ahead>> {
+        // Where restic takes them nothing is asked here, so that `backup_begin` refuses as it does.
+        if !self.store.is_storing() {
+            return Ok(None);
+        }
         self.writable()?;
-        let Some(doc) = self.backup_doc()?.filter(|_| self.store.is_storing()) else {
+        let Some(doc) = self.backup_doc()? else {
             return Ok(None);
         };
         Ok(Some(Ahead {
@@ -265,6 +269,11 @@ impl Copied {
         })
     }
 
+    /// Whether what it holds and knows is of this backup folder.
+    pub(super) fn is_in(&self, dir: &str) -> bool {
+        self.dir == dir
+    }
+
     pub(super) fn still_ours(&self) -> Result<()> {
         match self.busy.is_ours()? {
             true => Ok(()),
@@ -292,7 +301,13 @@ impl Copied {
         Ok(there)
     }
 
+    /// Those that still wait in the data directory go first, and also when the storage is away: they
+    /// may be nowhere else.
     fn copy(&mut self, stores: &Stores, all: &[Named], progress: Report<'_>, stop: &AtomicBool) -> Result<()> {
+        let is_here = |one: &Named| matches!(stores.known(&one.key.0, &one.original.locator), Ok(Known::Here(_)));
+        let (mut all, there): (Vec<_>, Vec<_>) = all.iter().cloned().partition(is_here);
+        let here = all.len();
+        all.extend(there);
         if all.is_empty() {
             return Ok(());
         }
@@ -305,7 +320,7 @@ impl Copied {
                 self.dir
             )));
         }
-        for (one, got) in all.iter().zip(self.work(stores, all, Work::Copy, progress, stop)?) {
+        for (one, got) in all.iter().zip(self.work(stores, &all, here, Work::Copy, progress, stop)?) {
             if let Got::Whole { len, .. } = got {
                 self.originals += 1;
                 self.bytes += len;
@@ -316,13 +331,22 @@ impl Copied {
         Ok(())
     }
 
-    /// Several at a time. What became of each, in order.
-    fn work(&self, stores: &Stores, all: &[Named], what: Work, progress: Report<'_>, stop: &AtomicBool) -> Result<Vec<Got>> {
+    /// Several at a time. What became of each, in order. The first `here` need no storage.
+    fn work(
+        &self,
+        stores: &Stores,
+        all: &[Named],
+        here: usize,
+        what: Work,
+        progress: Report<'_>,
+        stop: &AtomicBool,
+    ) -> Result<Vec<Got>> {
         let desk = Desk {
             pause: self.how.pause,
+            here,
             state: Mutex::new(State {
                 next: 0,
-                away: self.away && matches!(what, Work::Copy),
+                away: self.away,
                 failures: 0,
                 until: None,
                 fatal: None,
@@ -339,7 +363,7 @@ impl Copied {
             for _ in 0..AT_ONCE.min(all.len()) {
                 scope.spawn(|| {
                     while let Some(n) = desk.next() {
-                        match self.one(stores, &all[n], what, &desk, stop) {
+                        match self.one(stores, &all[n], n >= here, what, &desk, stop) {
                             Ok(got) => {
                                 let mut state = desk.lock();
                                 state.got[n] = got;
@@ -363,21 +387,32 @@ impl Copied {
     }
 
     /// An error is one that ends the backup.
-    fn one(&self, stores: &Stores, one: &Named, what: Work, desk: &Desk, stop: &AtomicBool) -> Result<Got> {
+    fn one(
+        &self,
+        stores: &Stores,
+        one: &Named,
+        mut needs_storage: bool,
+        what: Work,
+        desk: &Desk,
+        stop: &AtomicBool,
+    ) -> Result<Got> {
         let Original {
             library, locator, hash, ..
         } = &one.original;
         let stopped = || tool_error(&self.dir, ToolError::Stopped);
         loop {
-            if desk.wait(stop) {
-                // It keeps those who read waiting for a while after it failed once.
-                stores.greet_storage();
-            }
+            let waited = needs_storage && desk.wait(stop);
             if stop.load(Ordering::SeqCst) {
                 return Err(stopped());
             }
-            if desk.lock().away {
+            // Nobody waits any more once the backup has failed: asked again, the storage would be
+            // asked without a pause.
+            if desk.is_over(needs_storage) {
                 return Ok(Got::Away);
+            }
+            if waited {
+                // It keeps those who read waiting for a while after it failed once.
+                stores.greet_storage();
             }
             // Whoever took the folder over may be writing this very copy.
             self.still_ours()?;
@@ -394,8 +429,13 @@ impl Copied {
                     }
                     return Ok(done.into());
                 }
-                Err(StoreError::Unreachable(_)) => desk.failed(),
-                Err(StoreError::Io { path, source }) if path.starts_with(&self.dir) => {
+                Err(StoreError::Unreachable(_)) => {
+                    // One that was here has been moved meanwhile.
+                    needs_storage = true;
+                    desk.failed();
+                }
+                // One that is only looked at is copied again instead.
+                Err(StoreError::Io { path, source }) if matches!(what, Work::Copy) && path.starts_with(&self.dir) => {
                     return Err(StoreError::Io { path, source }.into());
                 }
                 Err(_) => return Ok(Got::Unreadable),
@@ -407,6 +447,8 @@ impl Copied {
 /// What those who copy share.
 struct Desk {
     pause: Duration,
+    /// So many at the beginning need no storage.
+    here: usize,
     state: Mutex<State>,
 }
 
@@ -428,11 +470,17 @@ impl Desk {
 
     fn next(&self) -> Option<usize> {
         let mut state = self.lock();
-        if state.away || state.fatal.is_some() || state.next == state.got.len() {
+        if state.fatal.is_some() || state.next == state.got.len() || (state.away && state.next >= self.here) {
             return None;
         }
         state.next += 1;
         Some(state.next - 1)
+    }
+
+    /// Nothing more is done, or nothing for which the storage is needed.
+    fn is_over(&self, needs_storage: bool) -> bool {
+        let state = self.lock();
+        state.fatal.is_some() || (state.away && needs_storage)
     }
 
     fn worked(&self) {
@@ -542,7 +590,7 @@ impl Beside {
         // A backup that was cut short left these, or a disk did what it liked with them.
         let unlisted: Vec<Named> = named.iter().filter(|one| open.contains_key(&one.key)).cloned().collect();
         let mut again = Vec::new();
-        for (one, got) in (unlisted.iter()).zip(copied.work(stores, &unlisted, Work::Check, progress, stop)?) {
+        for (one, got) in (unlisted.iter()).zip(copied.work(stores, &unlisted, unlisted.len(), Work::Check, progress, stop)?) {
             match got {
                 Got::Whole { .. } => {
                     copied.got.insert(one.key.clone(), got);

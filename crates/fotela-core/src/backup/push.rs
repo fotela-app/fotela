@@ -200,9 +200,10 @@ impl Begun {
         let set = source.files(&cut)?;
         let mut beside = match source.stores().is_storing() {
             true => {
+                // The backup folder may have been changed since the copying ahead.
                 let copied = match copied {
-                    Some(copied) => copied,
-                    None => Copied::take(&source, &dir, how)?,
+                    Some(copied) if copied.is_in(&dir) => copied,
+                    _ => Copied::take(&source, &dir, how)?,
                 };
                 let lists: Vec<&str> = (earlier.iter().rev())
                     .filter(|(_, t)| t.part == Part::Cut && t.copies.is_some())
@@ -227,8 +228,14 @@ impl Begun {
             progress: &|p| progress(Step::Files, p),
             stop,
         };
-        // restic says nothing before it has listed what there is, and nothing at all of a small one.
-        progress(Step::Files, Progress::default());
+        // restic says nothing before it has listed what there is, and nothing at all of a small one:
+        // after the originals the step is told all the same.
+        let begins = |step| {
+            if beside.is_some() {
+                progress(step, Progress::default());
+            }
+        };
+        begins(Step::Files);
         let pushed = source.push_files(&repo, &set, &files_run).map_err(failed)?;
         failpoint::hit("backup.files_pushed");
 
@@ -280,7 +287,7 @@ impl Begun {
                 progress: &|p| progress(Step::External, p),
                 stop,
             };
-            progress(Step::External, Progress::default());
+            begins(Step::External);
             match source.push_external(&repo, lib, &set, &run).map_err(failed)? {
                 None => not_covered.push(slug.as_str().to_owned()),
                 // Not one of its files is there: an empty mount point, most likely.
@@ -321,7 +328,9 @@ impl Begun {
             progress: &|p| progress(Step::Cut, p),
             stop,
         };
-        progress(Step::Cut, Progress::default());
+        if beside.is_some() {
+            progress(Step::Cut, Progress::default());
+        }
         let cut_pushed = source.push_cut(&repo, &cut, &cut_run).map_err(failed)?;
         if let Some(beside) = &beside
             && let Err(e) = beside.copied().still_ours()
