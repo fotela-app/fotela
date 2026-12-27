@@ -50,7 +50,7 @@ pub(super) struct Lists {
 }
 
 /// Reads one backup's list. The error is for a list that is there and cannot be read.
-fn list(repo: &Repo, cut: &str, stop: &AtomicBool) -> std::result::Result<Option<OriginalsList>, ToolError> {
+pub(super) fn list(repo: &Repo, cut: &str, stop: &AtomicBool) -> std::result::Result<Option<OriginalsList>, ToolError> {
     let sizes = repo.list_sizes(cut, &[format!("/{ORIGINALS_LIST}")], stop)?;
     let Some((_, size)) = sizes.first() else {
         return Ok(None);

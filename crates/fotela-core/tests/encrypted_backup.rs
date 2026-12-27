@@ -396,7 +396,7 @@ fn a_file_put_back_is_sealed_anew_and_opens() {
     let target = w.open(PASSPHRASE).backup_target().unwrap().unwrap();
     let writer = fotela_core::Writer::start(w.open(PASSPHRASE));
     let stop = AtomicBool::new(false);
-    let look = backup::look(&writer, &target, true, &|_, _| {}, &stop).unwrap();
+    let mut look = backup::look(&writer, &target, true, &|_, _| {}, &stop).unwrap();
     assert_eq!((look.lost().len(), look.held()), (2, 2), "{:?}", look.lost());
     let report = look.put_back(&target, &writer, &|_, _| {}, &stop).unwrap();
     writer.shutdown();

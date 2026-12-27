@@ -107,7 +107,7 @@ impl World {
     }
 
     /// Put back through a writer, as `serve` does; the writer goes on afterwards.
-    fn put_back(&self, look: Look) -> PutBack {
+    fn put_back(&self, mut look: Look) -> PutBack {
         let target = self.target();
         let writer = Writer::start(self.open());
         let report = look.put_back(&target, &writer, &|_, _| {}, &AtomicBool::new(false)).unwrap();
@@ -583,7 +583,7 @@ fn a_reader_beside_sees_the_photo_come_back_and_no_old_position_goes_on() {
     w.push();
     fs::remove_file(w.sidecar(0)).unwrap();
     rebuild(&w);
-    let (look, target) = (w.look(false), w.target());
+    let (mut look, target) = (w.look(false), w.target());
     let inst = w.open();
     let viewer = fotela_core::Viewer::beside(&inst).unwrap();
     let photos = || viewer.library_counts().unwrap()[0].assets;
@@ -622,7 +622,7 @@ fn nothing_is_put_back_once_look_only_began_after_the_look() {
     w.push();
     fs::remove_file(w.original(0)).unwrap();
     fs::remove_file(w.sidecar(1)).unwrap();
-    let (look, before) = (w.look(false), w.truth());
+    let (mut look, before) = (w.look(false), w.truth());
     let (target, writer) = (w.target(), Writer::start(w.open()));
     let throw = |on| {
         writer.run(move |inst| {
@@ -644,7 +644,7 @@ fn a_backup_folder_that_is_gone_ends_the_putting_back_and_not_the_writer() {
     let Some(w) = World::new(false) else { return };
     w.push();
     fs::remove_file(w.original(0)).unwrap();
-    let look = w.look(false);
+    let mut look = w.look(false);
     fs::rename(w.folder(), w.sb.dir.path().join("away")).unwrap();
     let (target, writer) = (w.target(), Writer::start(w.open()));
     let ended = look.put_back(&target, &writer, &|_, _| {}, &AtomicBool::new(false));

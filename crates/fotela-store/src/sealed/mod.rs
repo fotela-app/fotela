@@ -342,6 +342,16 @@ impl SealedStore {
         Ok(Some(found))
     }
 
+    /// See [`Stores::open_copied`](crate::Stores::open_copied).
+    pub fn open_copied(&self, from: &Copies, lib: &LibraryId, loc: &Locator, damaged: bool) -> Result<Option<Box<dyn Read>>> {
+        let (library, id) = (self.library(lib)?, blob_id(loc)?);
+        let Ok(file) = from.open(lib, id, damaged) else {
+            return Ok(None);
+        };
+        let content = ContainerReader::open(&library.scope, Kind::Original, id, file).ok();
+        Ok(content.map(|content| Box::new(content) as Box<dyn Read>))
+    }
+
     /// The name an original's copy has.
     pub fn copy_name(&self, loc: &Locator) -> Result<String> {
         Ok(blob_id(loc)?.to_owned())

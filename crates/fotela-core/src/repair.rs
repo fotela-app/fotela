@@ -15,7 +15,7 @@ use fotela_protocol::sidecar::{SIDECAR_VERSION, role};
 use fotela_protocol::{
     AssetId, BlobEntry, ContentHash, EXTRACTOR_VERSION, Exif, LibraryId, Locator, Sidecar, SidecarFile, Source,
 };
-use fotela_store::BlobStore;
+use fotela_store::{BlobStore, StoreError};
 use std::collections::HashSet;
 use std::io::{Read, Seek, SeekFrom};
 
@@ -133,7 +133,10 @@ pub(crate) struct Orphan {
 
 /// Read an original and what it says of itself. Writes nothing; on any thread.
 pub(crate) fn examine(blobs: &dyn BlobStore, id: &LibraryId, locator: Locator) -> Result<Orphan> {
-    let damaged = |e: std::io::Error| Error::Damaged(format!("{locator}: {e}"));
+    let damaged = |e: std::io::Error| match StoreError::away(&e) {
+        Some(away) => away.into(),
+        None => Error::Damaged(format!("{locator}: {e}")),
+    };
     let mut reader = blobs.open(id, &locator)?;
     let mut hasher = blake3::Hasher::new();
     let mut size = 0u64;

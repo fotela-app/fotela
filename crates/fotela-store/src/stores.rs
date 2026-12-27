@@ -488,6 +488,18 @@ impl Stores {
         self.storing(lib)?.send_copy(from, lib, loc, hash, stop)
     }
 
+    /// The content of an original's copy, or of the one that is called damaged, read where it lies.
+    /// None when there is none that can be opened.
+    pub(crate) fn open_copied(
+        &self,
+        from: &Copies,
+        lib: &LibraryId,
+        loc: &Locator,
+        damaged: bool,
+    ) -> Result<Option<Box<dyn Read>>> {
+        self.copying(lib)?.open_copied(from, lib, loc, damaged)
+    }
+
     /// The name an original's copy has.
     pub fn copy_name(&self, loc: &Locator) -> Result<String> {
         match &self.mode {

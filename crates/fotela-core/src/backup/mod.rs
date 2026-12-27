@@ -480,6 +480,11 @@ impl Target {
         Path::new(&self.doc.dir)
     }
 
+    /// The originals beside restic's files, to be read.
+    fn copies(&self) -> Copies {
+        Copies::at(self.dir(), false)
+    }
+
     /// The repository that was set up, for reading only.
     fn look_only(&self) -> Result<Repo> {
         looking(self.tool_dir.as_deref(), &self.doc)

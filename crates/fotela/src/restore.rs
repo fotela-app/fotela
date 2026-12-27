@@ -392,7 +392,7 @@ pub(crate) async fn put_back(State(app): State<Arc<App>>, body: Bytes) -> Respon
         Err(refusal) => return *refusal,
     };
     let taken = job.desk.now().restore.look.take_if(|found| found.id == asked);
-    let Some(found) = taken else {
+    let Some(mut found) = taken else {
         job.withdraw();
         return conflict("this is not what was found last; look for missing files again");
     };
@@ -405,7 +405,23 @@ pub(crate) async fn put_back(State(app): State<Arc<App>>, body: Bytes) -> Respon
             &job.desk.stop,
         );
         match put {
-            Ok(PutBack { done, bare, left }) => {
+            Ok(PutBack {
+                done, ended: Some(why), ..
+            }) => {
+                // The rest can be asked for again, also what only a look that read everything found.
+                let mut now = job.desk.now();
+                if now.generation == job.generation {
+                    now.restore.look = Some(found);
+                }
+                drop(now);
+                job.end(false, format!("{done} put back, and then it ended: {why}"), None);
+            }
+            Ok(PutBack {
+                done,
+                bare,
+                left,
+                ended: None,
+            }) => {
                 let summary = match left.len() {
                     0 => format!("{done} put back"),
                     left => format!("{done} put back, {left} not"),
