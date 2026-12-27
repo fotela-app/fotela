@@ -6,6 +6,7 @@
 use crate::common;
 use common::*;
 use fotela_store::DocScope;
+use fotela_store::s3::pretend::Pretend;
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -702,7 +703,11 @@ fn a_restored_copy_keeps_its_originals_itself_and_asks_no_storage() {
     assert_eq!(refused.code, 2, "{}", refused.stderr);
     assert!(refused.stderr.contains("has its photos on the disk"), "{}", refused.stderr);
     let human = s.restore(&s.copy("copy2"), &["--originals", "disk"]).ok();
-    assert!(human.stdout.contains("cannot be moved to a storage yet"), "{}", human.stdout);
+    assert!(
+        human.stdout.contains("restore that backup with --originals storage"),
+        "{}",
+        human.stdout
+    );
 }
 
 #[test]
@@ -875,6 +880,55 @@ fn the_command_restores_a_backup_with_copies_with_originals_disk_and_refuses_wit
         "{}",
         lacking.stdout
     );
+}
+
+#[test]
+fn a_backup_of_originals_on_the_disk_goes_to_a_storage_when_asked_and_else_to_the_disk() {
+    let Some(tool) = restic() else { return };
+    let cli = Cli::on_the_disk();
+    let repo = cli.dir.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    let s = Set { cli, tool, repo };
+    s.cli
+        .run(&["import", s.cli.src().to_str().unwrap(), "--library", "family"])
+        .ok();
+    s.cli.run(&["backup", "set", s.repo.to_str().unwrap()]).ok();
+    s.push();
+    let storage = Pretend::start();
+    let (access, key) = (storage.access("moved"), s.cli.dir.path().join("storage-key"));
+    fs::write(&key, format!("{}\n{}\n", access.key_id, *access.secret)).unwrap();
+
+    let count = s.cli.originals().len();
+    let target = s.copy("copy");
+    let from = [
+        "backup",
+        "restore",
+        "--from",
+        s.repo.to_str().unwrap(),
+        target.to_str().unwrap(),
+    ];
+    let to = ["--originals", "storage", "--endpoint", &access.endpoint];
+    let more = ["--bucket", &access.bucket, "--folder", "moved"];
+    let args = [&from[..], &to, &more, &["--key-file", key.to_str().unwrap()]].concat();
+    let tuning = "durable=0,password_memory_kib=64,password_passes=1,restore_wait_ms=1000";
+    let said = s
+        .cli
+        .run_with(&args, &[("FOTELA_DEBUG_TUNING", std::ffi::OsStr::new(tuning))])
+        .ok();
+    let sent = format!("in folder moved of bucket bucket: 0 were there, {count} were sent");
+    assert!(said.stdout.contains(&sent), "{}", said.stdout);
+    assert_eq!(storage.originals().len(), count);
+    assert_eq!(folder_files(&target.join("originals")), []);
+    on(&s.cli, &target, &["verify", "--full"]).ok();
+
+    // No terminal, and nobody said: to the disk, without a word.
+    storage.asked();
+    let disk = s.copy("copy2");
+    let said = s.restore(&disk, &[]).ok();
+    assert!(!said.stderr.contains("originals"), "{}", said.stderr);
+    assert_eq!(folder_files(&disk.join("originals")).len(), count);
+    on(&s.cli, &disk, &["verify", "--full"]).ok();
+    assert_eq!(storage.asked(), Vec::<String>::new());
 }
 
 #[test]

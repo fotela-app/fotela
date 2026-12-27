@@ -15,12 +15,13 @@
 //!
 //! Where the originals lie as copies beside restic's files, they are brought into the new data
 //! directory after restic's files, under the folder's claim ([`Busy`]), and no storage is asked.
-//! Or they go to a storage (`restore_storage.rs`), once the metadata is in place.
+//! Or they go to a storage (`restore_storage.rs`), once the metadata is in place. There they go
+//! from restic's files too, which are then brought out without them.
 //!
 //! The target is a folder this command makes (or an empty one it is given), so
 //! it is not yet a data directory and is handled here with plain file calls.
 
-use super::restore_storage::{self, Chosen, InStorage, Whose, Work};
+use super::restore_storage::{self, Chosen, InStorage, Source, Whose, Work};
 use super::{Listed, Listing, Progress, overlaps, tool_error};
 use crate::config::{originals_settings_in, with_originals};
 use crate::{Error, Instance, Result, VerifyOptions, VerifyReport, failpoint, io_err};
@@ -100,7 +101,8 @@ pub struct Asked {
     pub encrypted: bool,
     /// Its originals lie as copies beside restic's files.
     pub copies: bool,
-    /// The copies it has and their bytes; zero where its originals are in restic.
+    /// The originals it has and their bytes, whether they are copies or in restic's files; zero
+    /// for a plain one without copies.
     pub originals: u64,
     pub bytes: u64,
     /// The original kept its originals in a storage.
@@ -338,14 +340,26 @@ pub fn restore_look(env: &crate::Env, options: &RestoreOptions) -> Result<Asked>
     let stop = AtomicBool::new(false);
     let read = |name| repo.read(&cut, name, &stop).map_err(|e| tool_error(&shown, e));
     let list = list_of(&repo, &shown, &chosen.backup_id, &cut, &stop)?;
-    let (originals, bytes) = list.as_ref().map_or((0, 0), copies_of);
+    let encrypted = InstanceDoc::parse(&read(INSTANCE)?)?.mode != Mode::Plain;
+    // Without a list only the question about a storage counts them, which a plain one never gets.
+    let files = chosen.parts.iter().find(|p| p.part == "files");
+    let (originals, bytes) = match (&list, files.filter(|_| encrypted)) {
+        (Some(list), _) => copies_of(list),
+        (None, Some(files)) => {
+            let found = repo
+                .list_sizes(&files.snapshot, &["/originals".into()], &stop)
+                .map_err(|e| tool_error(&shown, e))?;
+            (found.len() as u64, found.iter().map(|(_, size)| size).sum())
+        }
+        (None, None) => (0, 0),
+    };
     let config = repo
         .list_files(&cut, &format!("/{CONFIG}"))
         .map_err(|e| tool_error(&shown, e))?;
     let had_storage = !config.is_empty() && crate::config::set_aside(&read(CONFIG)?).is_some_and(|set| set.originals);
     Ok(Asked {
         backup_id: chosen.backup_id.clone(),
-        encrypted: InstanceDoc::parse(&read(INSTANCE)?)?.mode != Mode::Plain,
+        encrypted,
         copies: list.is_some(),
         originals,
         bytes,
@@ -605,13 +619,14 @@ pub fn restore_with(env: crate::Env, options: RestoreOptions, how: &Copying<'_>)
             .sum::<u64>();
     let total = total.saturating_add(list.as_ref().map_or(0, |list| copies_of(list).1));
     let before = std::cell::Cell::new(0u64);
-    let bring = |snapshot: &str, into: &Path| {
+    // `counted`: how much of the total that snapshot is, with `only` less than all of it.
+    let bring = |snapshot: &str, into: &Path, only: Option<&[String]>, counted: u64| {
         let base = before.get();
         let done = repo.restore_with(
             snapshot,
             into,
             &Restoring {
-                only: None,
+                only,
                 progress: &|p| {
                     (how.progress)(Progress {
                         bytes_done: base + p.bytes_done,
@@ -622,7 +637,7 @@ pub fn restore_with(env: crate::Env, options: RestoreOptions, how: &Copying<'_>)
                 stop,
             },
         );
-        before.set(base + bytes_of(snapshot));
+        before.set(base + counted);
         done
     };
     let half = |e| half_way(&target, &shown, e);
@@ -644,11 +659,6 @@ pub fn restore_with(env: crate::Env, options: RestoreOptions, how: &Copying<'_>)
                     "only an encrypted data directory keeps its originals in a storage, and this backup is not encrypted".into(),
                 ));
             }
-            if list.is_none() {
-                return Err(Error::Rejected(
-                    "this backup has its originals among its other files, and fotela cannot restore such a one into a storage yet".into(),
-                ));
-            }
             let chosen = look_at_storage(&repo, &shown, &cut, to)?;
             chosen.try_out(to.take_over)?;
             Some(chosen)
@@ -664,9 +674,16 @@ pub fn restore_with(env: crate::Env, options: RestoreOptions, how: &Copying<'_>)
         None => None,
     };
 
-    // Files first: nothing there looks like a data directory.
+    // Files first: nothing there looks like a data directory. Originals that go to a storage stay
+    // in restic until they are sent, and are told as there only then.
     if let Some(files) = &files {
-        bring(files, &target).map_err(half)?;
+        if list.is_none() && storage.is_some() {
+            let meta = repo.list_sizes(files, &["/meta".into()], stop).map_err(half)?;
+            let meta_bytes = meta.iter().map(|(_, size)| size).sum();
+            bring(files, &target, Some(&["meta".into()]), meta_bytes).map_err(half)?;
+        } else {
+            bring(files, &target, None, bytes_of(files)).map_err(half)?;
+        }
     }
     // The files of external libraries, each into a folder of its own; before the
     // folder can look like a data directory.
@@ -675,7 +692,7 @@ pub fn restore_with(env: crate::Env, options: RestoreOptions, how: &Copying<'_>)
     for (slug, snapshot) in &external_parts {
         match &external_to {
             Some(dir) => {
-                bring(snapshot, &dir.join(slug.as_str())).map_err(half)?;
+                bring(snapshot, &dir.join(slug.as_str()), None, bytes_of(snapshot)).map_err(half)?;
                 external.push(slug.as_str().to_owned());
             }
             None => external_not_restored.push(slug.as_str().to_owned()),
@@ -752,18 +769,24 @@ pub fn restore_with(env: crate::Env, options: RestoreOptions, how: &Copying<'_>)
         keys.save()?;
     }
     let mut in_storage = None;
-    if let (Some(chosen), Some(keys), Some(list)) = (&storage, &keys, &list)
-        && let Some(busy) = busy.take()
-    {
+    if let (Some(chosen), Some(keys)) = (&storage, &keys) {
+        // Given back once all is sent.
+        let claim = busy.take();
+        let originals = match (&list, &claim) {
+            (Some(list), Some(busy)) => Source::Copies { from: &from, list, busy },
+            _ => Source::Restic {
+                repo: &repo,
+                snapshot: files.as_deref(),
+                scratch: &restoring,
+            },
+        };
         let sent = restore_storage::send(
             &Work {
                 target: &target,
                 env: &env,
                 keys,
-                from: &from,
                 shown: &shown,
-                list,
-                busy: &busy,
+                originals,
                 how,
                 progress: &progress,
             },

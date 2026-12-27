@@ -2,15 +2,19 @@
 //! fail when `FOTELA_TEST_BACKUP=works`).
 #![cfg(not(windows))]
 
-use crate::common::{env, list, photo};
+use crate::common::{env, init_encrypted, list, photo};
 use crate::stored_backup::{World, flipped, is_whole, options, originals_in};
-use fotela_core::backup::{self, Copying, OriginalsPlace, OriginalsTo, Progress, RestoreReport, ToStorage, Whose};
-use fotela_core::{Env, Error, OriginalsChoice, Result, StorageOptions};
-use fotela_store::backup::{Busy, Taken};
-use fotela_store::s3::pretend::Trouble;
+use fotela_core::backup::{
+    self, Copying, OriginalsPlace, OriginalsTo, Progress, RestoreOptions, RestoreReport, Setup, Step, ToStorage, Whose,
+};
+use fotela_core::{Env, Error, Instance, OriginalsChoice, Result, StorageOptions};
+use fotela_protocol::{InstanceId, Op};
+use fotela_store::backup::{BackupTool, Busy, Taken};
+use fotela_store::s3::pretend::{Pretend, Trouble};
+use serde_json::json;
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -729,4 +733,461 @@ fn a_panic_while_originals_are_sent_ends_the_restore_and_does_not_hang_it() {
     });
     let panicked = wait.recv_timeout(Duration::from_secs(180)).expect("the restore hangs");
     assert_ne!(panicked, Some(false));
+}
+
+const ALBUM: &str = "01BRZ3NDEKTSV4RRFFQ69G5FAV";
+
+/// A library that keeps its originals on the disk, backed up, so that the backup has no list; and a
+/// storage that nothing is in.
+struct DiskLibrary {
+    dir: tempfile::TempDir,
+    storage: Pretend,
+    tool_dir: Option<PathBuf>,
+}
+
+impl DiskLibrary {
+    fn new(n: u32) -> Option<DiskLibrary> {
+        DiskLibrary::made(n, true, |_| ())
+    }
+
+    /// `before`: what happens to the data directory before it is backed up.
+    fn made(n: u32, encrypted: bool, before: impl FnOnce(&Path)) -> Option<DiskLibrary> {
+        let tool_dir = std::env::var_os("FOTELA_BACKUP_TOOL_DIR").map(PathBuf::from);
+        let Some(tool) = BackupTool::find(tool_dir.as_deref()) else {
+            eprintln!("no restic found: NOT TESTED");
+            assert!(
+                std::env::var("FOTELA_TEST_BACKUP").as_deref() != Ok("works"),
+                "FOTELA_TEST_BACKUP=works but no restic was found"
+            );
+            return None;
+        };
+        eprintln!("exercised {}", tool.describe());
+        let it = DiskLibrary {
+            dir: tempfile::tempdir().unwrap(),
+            storage: Pretend::start(),
+            tool_dir,
+        };
+        let access = it.storage.access("moved");
+        fs::write(it.key_file(), format!("{}\n{}\n", access.key_id, *access.secret)).unwrap();
+        match encrypted {
+            true => init_encrypted(&it.data()),
+            false => drop(Instance::init(&it.data(), &env(0)).unwrap()),
+        }
+        it.open(&it.data()).create_library("family", Some("Family")).unwrap();
+        let src = it.dir.path().join("src");
+        fs::create_dir(&src).unwrap();
+        for i in 0..n {
+            fs::write(src.join(format!("{i}.jpg")), photo(i)).unwrap();
+        }
+        it.open(&it.data()).import("family", &src).unwrap();
+        before(&it.data());
+        it.back_up(&it.data(), &it.folder(), encrypted);
+        Some(it)
+    }
+
+    fn data(&self) -> PathBuf {
+        self.dir.path().join("data")
+    }
+
+    fn folder(&self) -> PathBuf {
+        self.dir.path().join("backup")
+    }
+
+    fn key_file(&self) -> PathBuf {
+        self.dir.path().join("storage-key")
+    }
+
+    fn open(&self, data: &Path) -> Instance {
+        static APART: AtomicUsize = AtomicUsize::new(2000);
+        let apart = APART.fetch_add(1, Ordering::SeqCst) as u128;
+        let mut env = env(apart);
+        env.storage.backup_tool = self.tool_dir.clone();
+        Instance::open(data, env).unwrap()
+    }
+
+    /// Sets up a backup of `data` into `folder`, which is made, and makes one.
+    fn back_up(&self, data: &Path, folder: &Path, encrypted: bool) {
+        fs::create_dir(folder).unwrap();
+        let inst = self.open(data);
+        let id = InstanceId::parse(&inst.status().unwrap().instance_id).unwrap();
+        let setup = Setup {
+            encrypted,
+            ..Default::default()
+        };
+        let folder = folder.canonicalize().unwrap();
+        let doc = backup::prepare_known(self.tool_dir.as_deref(), &id, &folder, setup, None).unwrap();
+        inst.backup_record(&doc).unwrap();
+        let go = AtomicBool::new(false);
+        let quietly = |_: Step, _: Progress| {};
+        let ahead = inst.backup_ahead().unwrap();
+        let copied = ahead.map(|ahead| ahead.run(&quietly, &go).unwrap());
+        inst.backup_begin().unwrap().with(copied).run(&quietly, &go).unwrap();
+    }
+
+    /// The folder `folder` of the storage.
+    fn storage_folder(&self, folder: &str) -> ToStorage {
+        let access = self.storage.access(folder);
+        ToStorage {
+            place: Some(OriginalsPlace {
+                endpoint: access.endpoint,
+                region: access.region,
+                bucket: access.bucket,
+                folder: access.folder,
+            }),
+            key_file: Some(self.key_file()),
+            take_over: false,
+        }
+    }
+
+    fn server(&self) -> Env {
+        let mut env = env(900);
+        env.storage = StorageOptions {
+            backup_tool: self.tool_dir.clone(),
+            originals: OriginalsChoice::Moved,
+            ..Default::default()
+        };
+        env.tuning.restore_wait_ms = 200;
+        env.tuning.restore_look_ms = 20;
+        env.tuning.originals_pause_ms = 50;
+        env
+    }
+
+    fn options(&self, from: &Path, target: &Path, originals: Option<OriginalsTo>) -> RestoreOptions {
+        RestoreOptions {
+            from: from.to_owned(),
+            target: target.to_owned(),
+            at: None,
+            external_to: None,
+            password: None,
+            keys: None,
+            recovery_code: false,
+            full: true,
+            originals,
+        }
+    }
+
+    fn restore_and(&self, target: &Path, storage: ToStorage, hooks: Hooks<'_>) -> Result<RestoreReport> {
+        let Hooks { progress, waiting, stop } = hooks;
+        let how = Copying { progress, waiting, stop };
+        let options = self.options(&self.folder(), target, Some(OriginalsTo::Storage(storage)));
+        backup::restore_with(self.server(), options, &how)
+    }
+
+    fn restore(&self, target: &Path, storage: ToStorage) -> Result<RestoreReport> {
+        let hooks = Hooks {
+            progress: &|_| {},
+            waiting: &|_| {},
+            stop: &AtomicBool::new(false),
+        };
+        self.restore_and(target, storage, hooks)
+    }
+
+    fn to(&self) -> PathBuf {
+        self.dir.path().join("copy")
+    }
+
+    /// The originals in the folder `folder` of the storage, by the last part of their names.
+    fn in_folder(&self, folder: &str) -> BTreeMap<String, Vec<u8>> {
+        let names = self.storage.originals().into_iter();
+        names
+            .filter(|name| name.starts_with(&format!("{folder}/")))
+            .map(|name| {
+                let bytes = self.storage.file(&name).unwrap();
+                (name.rsplit('/').next().unwrap().to_owned(), bytes)
+            })
+            .collect()
+    }
+}
+
+/// How many originals lie in the scratch folders of the restore into `target`.
+fn brought_out(target: &Path) -> usize {
+    let restoring = target.join(".restoring");
+    if !restoring.exists() {
+        return 0;
+    }
+    let all = list(&restoring).into_iter();
+    all.filter(|name| name.contains("/originals/")).count()
+}
+
+/// The asset ids an index dump has.
+fn asset_ids(dump: &str) -> Vec<String> {
+    let rows = dump.split_once("# asset (").unwrap().1.lines().skip(1);
+    rows.take_while(|line| !line.starts_with('#'))
+        .map(|line| {
+            serde_json::from_str::<Vec<serde_json::Value>>(line).unwrap()[0]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect()
+}
+
+fn found_nothing(report: &RestoreReport, n: u64) {
+    is_checked(report, n);
+    assert_eq!(report.verify.warnings.len(), 0, "{:?}", report.verify);
+}
+
+#[test]
+fn a_library_from_the_disk_moves_to_a_storage_by_a_backup_and_a_restore_and_back_again() {
+    let Some(d) = DiskLibrary::made(5, true, |_| ()) else {
+        return;
+    };
+    // Decided before the backup that moves it.
+    let inst = d.open(&d.data());
+    let ids = asset_ids(&inst.dump().unwrap());
+    assert_eq!(ids.len(), 5);
+    for (op, what) in [
+        ("tag.add", json!({"assets": ids[..2], "tag": "Harbour"})),
+        ("album.create", json!({"album_id": ALBUM, "title": "Summer"})),
+        ("album.add", json!({"album_id": ALBUM, "assets": ids[1..4]})),
+    ] {
+        inst.submit("family", Op::parse(op, &what).unwrap().unwrap(), None, "user:test")
+            .unwrap();
+    }
+    let had = inst.dump().unwrap();
+    assert!(had.contains("Harbour") && had.contains("Summer"), "{had}");
+    drop(inst);
+    fs::remove_dir_all(d.folder()).unwrap();
+    d.back_up(&d.data(), &d.folder(), true);
+    let originals = originals_in(&d.data());
+    assert_eq!(originals.len(), 5);
+
+    let bytes: usize = originals.values().map(Vec::len).sum();
+    let asked = backup::restore_look(&d.server(), &d.options(&d.folder(), &d.to(), None)).unwrap();
+    assert_eq!(
+        (asked.encrypted, asked.copies, asked.had_storage, asked.originals, asked.bytes),
+        (true, false, false, 5, bytes as u64)
+    );
+
+    let told = Mutex::new(Vec::new());
+    let hooks = Hooks {
+        progress: &|p| {
+            if p.files_total == 0 {
+                told.lock().unwrap().push((p.bytes_done, p.bytes_total));
+            }
+        },
+        waiting: &|_| {},
+        stop: &AtomicBool::new(false),
+    };
+    let report = d.restore_and(&d.to(), d.storage_folder("moved"), hooks).unwrap();
+    found_nothing(&report, 5);
+    let there = report.in_storage.unwrap();
+    assert_eq!((there.sent, there.there, there.sent_bytes), (5, 0, bytes as u64));
+    assert_eq!(d.in_folder("moved"), originals);
+    assert_eq!(originals_in(&d.to()), BTreeMap::new());
+    // No claim on copies: there are none.
+    assert!(!d.folder().join("originals").exists());
+    let told = told.into_inner().unwrap();
+    let total = told[0].1;
+    assert!(told.iter().all(|(done, of)| *of == total && done <= of), "{told:?}");
+    assert!(told.windows(2).all(|two| two[0].0 <= two[1].0), "{told:?}");
+    assert_eq!(told.last().unwrap().0, total, "{told:?}");
+    assert_eq!(d.open(&d.to()).dump().unwrap(), had);
+
+    let second = d.dir.path().join("second-backup");
+    d.back_up(&d.to(), &second, true);
+    let back = d.dir.path().join("back");
+    let how = Copying {
+        progress: &|_| {},
+        waiting: &|_| {},
+        stop: &AtomicBool::new(false),
+    };
+    let report = backup::restore_with(d.server(), d.options(&second, &back, Some(OriginalsTo::Disk)), &how).unwrap();
+    found_nothing(&report, 5);
+    assert_eq!(originals_in(&back), originals);
+    assert_eq!(d.open(&back).dump().unwrap(), had);
+}
+
+#[test]
+fn a_restore_into_a_storage_brings_out_all_of_meta_from_a_backup_without_a_list() {
+    let Some(d) = DiskLibrary::new(3) else { return };
+    let meta = |data: &Path| -> BTreeMap<String, Vec<u8>> {
+        let folder = data.join("meta");
+        let names = list(&folder).into_iter();
+        names
+            .map(|name| (name.clone(), fs::read(folder.join(name)).unwrap()))
+            .collect()
+    };
+    let whole = d.dir.path().join("whole");
+    let how = Copying {
+        progress: &|_| {},
+        waiting: &|_| {},
+        stop: &AtomicBool::new(false),
+    };
+    backup::restore_with(d.server(), d.options(&d.folder(), &whole, Some(OriginalsTo::Disk)), &how).unwrap();
+    d.restore(&d.to(), d.storage_folder("moved")).unwrap();
+    assert!(meta(&whole).len() > 3, "{:?}", meta(&whole).keys());
+    assert_eq!(meta(&d.to()), meta(&whole));
+}
+
+#[test]
+fn no_more_than_a_batch_of_originals_lies_on_the_new_disk() {
+    let Some(d) = DiskLibrary::new(70) else { return };
+    let (most, kept) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let hooks = Hooks {
+        progress: &|_| {
+            most.fetch_max(brought_out(&d.to()), Ordering::SeqCst);
+            let own = d.to().join("originals");
+            if own.exists() {
+                kept.fetch_max(list(&own).len(), Ordering::SeqCst);
+            }
+        },
+        waiting: &|_| {},
+        stop: &AtomicBool::new(false),
+    };
+    let report = d.restore_and(&d.to(), d.storage_folder("moved"), hooks).unwrap();
+    is_checked(&report, 70);
+    assert_eq!(most.load(Ordering::SeqCst), 64);
+    assert_eq!(kept.load(Ordering::SeqCst), 0);
+    assert_eq!(d.in_folder("moved").len(), 70);
+    assert!(!d.to().join(".restoring").exists());
+}
+
+#[test]
+fn a_damaged_original_in_restic_is_named_and_not_sent() {
+    let damaged = std::sync::OnceLock::new();
+    let d = DiskLibrary::made(3, true, |data| {
+        let folder = data.join("originals");
+        let file = folder.join(&list(&folder)[0]);
+        fs::write(&file, flipped(&fs::read(&file).unwrap())).unwrap();
+        damaged.set(file.file_name().unwrap().to_str().unwrap().to_owned()).unwrap();
+    });
+    let Some(d) = d else { return };
+    let damaged = damaged.get().unwrap();
+    let report = d.restore(&d.to(), d.storage_folder("moved")).unwrap();
+    assert_eq!(report.originals_damaged.len(), 1, "{report:?}");
+    assert!(report.originals_damaged[0].ends_with(damaged), "{report:?}");
+    assert_eq!(report.originals_missing, [""; 0]);
+    let mut sound = originals_in(&d.data());
+    sound.remove(damaged).unwrap();
+    assert_eq!(d.in_folder("moved"), sound);
+    assert!(!report.verify.ok());
+}
+
+#[test]
+fn a_second_try_brings_out_only_what_the_storage_lacks() {
+    let Some(d) = DiskLibrary::new(4) else { return };
+    d.restore(&d.to(), d.storage_folder("moved")).unwrap();
+    fs::remove_dir_all(d.to()).unwrap();
+    let lost = d.storage.originals().into_iter().next().unwrap();
+    d.storage.set_file(&lost, None);
+    let most = AtomicUsize::new(0);
+    let hooks = Hooks {
+        progress: &|_| {
+            most.fetch_max(brought_out(&d.to()), Ordering::SeqCst);
+        },
+        waiting: &|_| {},
+        stop: &AtomicBool::new(false),
+    };
+    let take_over = ToStorage {
+        take_over: true,
+        ..d.storage_folder("moved")
+    };
+    let report = d.restore_and(&d.to(), take_over, hooks).unwrap();
+    is_checked(&report, 4);
+    let there = report.in_storage.unwrap();
+    assert_eq!((there.sent, there.there), (1, 3));
+    assert_eq!(most.load(Ordering::SeqCst), 1);
+    assert_eq!(d.in_folder("moved"), originals_in(&d.data()));
+}
+
+#[test]
+fn an_original_of_a_disk_library_that_the_old_server_deletes_late_is_brought_out_again() {
+    let Some(d) = DiskLibrary::new(3) else { return };
+    // The first copy is the server that has the folder.
+    d.restore(&d.dir.path().join("old"), d.storage_folder("moved")).unwrap();
+    let gone = d.storage.originals().into_iter().next().unwrap();
+    let storage = &d.storage;
+    let hooks = Hooks {
+        progress: &|_| {},
+        // It was in the middle of a purge, and the listing does not show it for a while.
+        waiting: &|_| {
+            storage.trouble(Trouble {
+                old_listing: true,
+                ..Default::default()
+            });
+            storage.set_file(&gone, None);
+        },
+        stop: &AtomicBool::new(false),
+    };
+    let take_over = ToStorage {
+        take_over: true,
+        ..d.storage_folder("moved")
+    };
+    let report = d.restore_and(&d.to(), take_over, hooks).unwrap();
+    is_checked(&report, 3);
+    let there = report.in_storage.unwrap();
+    assert_eq!((there.sent, there.there), (1, 2), "the listing was wrong about one");
+    assert_eq!(d.in_folder("moved"), originals_in(&d.data()));
+}
+
+#[test]
+fn a_plain_backup_cannot_go_to_a_storage() {
+    let Some(d) = DiskLibrary::made(1, false, |_| ()) else {
+        return;
+    };
+    let refused = d.restore(&d.to(), d.storage_folder("moved")).unwrap_err();
+    assert!(matches!(refused, Error::Rejected(_)), "{refused:?}");
+    assert_eq!(
+        refused.to_string(),
+        "only an encrypted data directory keeps its originals in a storage, and this backup is not encrypted"
+    );
+    assert!(!d.to().exists());
+    assert_eq!(d.storage.names(), [""; 0]);
+}
+
+#[test]
+fn a_restore_from_restic_that_is_stopped_leaves_no_data_directory() {
+    let Some(d) = DiskLibrary::new(3) else { return };
+    let stop = AtomicBool::new(false);
+    let storage = &d.storage;
+    let hooks = Hooks {
+        progress: &|_| {
+            if !storage.originals().is_empty() {
+                stop.store(true, Ordering::SeqCst);
+            }
+        },
+        waiting: &|_| {},
+        stop: &stop,
+    };
+    let stopped = d
+        .restore_and(&d.to(), d.storage_folder("moved"), hooks)
+        .unwrap_err()
+        .to_string();
+    assert!(stop.load(Ordering::SeqCst));
+    assert!(stopped.contains("stopped") && stopped.contains("--take-over"), "{stopped}");
+    assert!(!d.to().join("instance.json").exists());
+}
+
+#[test]
+fn a_restore_that_is_stopped_while_restic_works_ends_restic_too() {
+    let Some(d) = DiskLibrary::new(3) else { return };
+    let (stop, over) = (AtomicBool::new(false), AtomicBool::new(false));
+    let (most, restoring) = (AtomicUsize::new(0), d.to().join(".restoring"));
+    let stopped = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !over.load(Ordering::SeqCst) {
+                // The scratch folder is made just before restic starts.
+                let claimed = d.storage.names().iter().any(|name| name == "moved/owner/1");
+                let mut inside = fs::read_dir(&restoring).into_iter().flatten().flatten();
+                if claimed && inside.any(|e| e.file_name().to_string_lossy().starts_with("backup-cut-")) {
+                    stop.store(true, Ordering::SeqCst);
+                }
+                most.fetch_max(brought_out(&d.to()), Ordering::SeqCst);
+            }
+        });
+        let hooks = Hooks {
+            progress: &|_| {},
+            waiting: &|_| {},
+            stop: &stop,
+        };
+        let stopped = d.restore_and(&d.to(), d.storage_folder("moved"), hooks);
+        over.store(true, Ordering::SeqCst);
+        stopped
+    });
+    assert!(stop.load(Ordering::SeqCst), "the scratch folder was not seen");
+    let stopped = stopped.unwrap_err().to_string();
+    assert!(stopped.contains("stopped") && stopped.contains("--take-over"), "{stopped}");
+    assert_eq!(most.load(Ordering::SeqCst), 0, "restic went on");
+    assert_eq!(d.in_folder("moved"), BTreeMap::new());
 }

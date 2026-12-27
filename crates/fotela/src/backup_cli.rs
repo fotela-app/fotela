@@ -160,16 +160,17 @@ const PASSWORD_MIN: usize = 8;
 /// So many are named of the originals that are damaged or missing.
 const NAMED: usize = 100;
 
-/// Asked at a terminal only, for an encrypted backup whose originals lie beside restic's files.
+/// Asked at a terminal only, for an encrypted backup.
 fn ask_originals(env: &fotela_core::Env, options: &RestoreOptions) -> Result<Option<OriginalsTo>, Failure> {
     let asked = fotela_core::backup::restore_look(env, options)?;
-    if !(asked.encrypted && asked.copies) {
+    if !asked.encrypted {
         return Ok(None);
     }
     eprintln!(
-        "This backup has {} originals, {}, beside its files.",
+        "This backup has {} originals, {}{}.",
         asked.originals,
-        human_bytes(asked.bytes)
+        human_bytes(asked.bytes),
+        if asked.copies { ", beside its files" } else { "" }
     );
     // Suggested is what the backup had, as far as this version can.
     let storage = asked.had_storage && env.storage.originals != OriginalsChoice::Refused;
@@ -627,7 +628,7 @@ fn print_restored(restored: &fotela_core::backup::RestoreReport, target: &std::p
         println!("the storage the original used is another one; its setting is in config.toml.restored");
     } else if restored.originals_set_aside {
         println!(
-            "the copy keeps its originals in its own data directory and not in the storage of the original, whose setting is in config.toml.restored; it cannot be moved to a storage yet"
+            "the copy keeps its originals in its own data directory and not in the storage of the original, whose setting is in config.toml.restored; to move it to a storage, back it up and restore that backup with --originals storage"
         );
     }
     let damaged = match restored.in_storage {

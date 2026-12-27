@@ -25,6 +25,17 @@ impl Scratch {
             dir: new_scratch(below)?,
         })
     }
+
+    /// The folder, which [`Copies::at`](super::Copies::at) reads what came out from.
+    pub fn folder(&self) -> &Path {
+        &self.dir
+    }
+
+    /// What a snapshot of the data directory calls the original that
+    /// [`Copies`](super::Copies) would call `name`: the two lay them out alike.
+    pub fn copy_place(library: &LibraryId, name: &str) -> String {
+        format!("originals/{library}/{}/{name}", &name[..2])
+    }
 }
 
 impl Drop for Scratch {

@@ -1,5 +1,6 @@
 //! Restoring a library whose originals go to a storage: they are sent there straight from their
-//! copies in the backup folder, so the new server needs no room for them.
+//! copies in the backup folder, or come out of restic a batch at a time, so the new server needs
+//! no room for them.
 //!
 //! Another server may have the folder in the storage. It is taken over before anything is sent, as
 //! nothing may be sent into a folder that somebody still deletes from. So everything that can fail
@@ -7,23 +8,27 @@
 
 use super::originals::Desk;
 use super::restore::{Copying, LOST_COPIES, OriginalsPlace, ToStorage, not_finished};
+use super::tool_error;
 use crate::config::{OriginalsSettings, checked_originals};
 use crate::instance::{open_store, storage_client};
 use crate::{Env, Error, OriginalsChoice, Result, failpoint};
 use fotela_protocol::{ContentHash, CopyState, LibraryId, Locator, OriginalsList};
-use fotela_store::backup::{Busy, Copies, CopySent, Original};
+use fotela_store::backup::{Busy, Copies, CopySent, Original, Repo, Restoring, Scratch};
 use fotela_store::{BlobStore, Fence, InFolder, Keys, Owner, Storage, StoreError, Stores};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 const SENT_AT_ONCE: usize = 4;
 const ASKED_AT_ONCE: usize = 8;
 /// So often is asked for what the server that had the folder deletes. It has stopped by then.
 const ROUNDS: usize = 3;
+/// At most this many files, or about this many bytes, come out of restic at a time.
+const BATCH_FILES: usize = 64;
+const BATCH_BYTES: u64 = 256 << 20;
 const STEP: Duration = Duration::from_millis(50);
 
 /// The originals of a data directory that was restored into a storage.
@@ -211,14 +216,33 @@ pub(super) struct Work<'a> {
     pub target: &'a Path,
     pub env: &'a Env,
     pub keys: &'a Keys,
-    /// The backup folder.
-    pub from: &'a Path,
+    /// The backup folder's name.
     pub shown: &'a str,
-    pub list: &'a OriginalsList,
-    pub busy: &'a Busy,
+    pub originals: Source<'a>,
     pub how: &'a Copying<'a>,
     /// Told the bytes that are there by now.
     pub progress: &'a (dyn Fn(u64) + Sync),
+}
+
+/// Where the originals come from.
+#[derive(Clone, Copy)]
+pub(super) enum Source<'a> {
+    /// The copies beside restic's files.
+    Copies {
+        /// The backup folder.
+        from: &'a Path,
+        list: &'a OriginalsList,
+        /// The claim on the copies, which restic's files need none of.
+        busy: &'a Busy,
+    },
+    /// Restic's snapshot of the data directory, which has them among its other files.
+    Restic {
+        repo: &'a Repo,
+        /// None: the backup has no files, and so no original.
+        snapshot: Option<&'a str>,
+        /// Where a batch comes out.
+        scratch: &'a Path,
+    },
 }
 
 pub(super) struct Sent {
@@ -241,7 +265,6 @@ pub(super) fn send(work: &Work<'_>, chosen: &Chosen) -> Result<Sent> {
         .map(|one| ((one.library.clone(), one.locator.clone()), one))
         .collect();
     let sender = Sender {
-        copies: Copies::at(work.from, work.env.tuning.durable),
         stores,
         work,
         halt: AtomicBool::new(false),
@@ -249,7 +272,7 @@ pub(super) fn send(work: &Work<'_>, chosen: &Chosen) -> Result<Sent> {
         looked: Mutex::new(Instant::now()),
         claimed: AtomicBool::new(false),
         anothers: AtomicBool::new(false),
-        done: AtomicU64::new(0),
+        done: Mutex::default(),
     };
     let taken_over = chosen.whose != Whose::Nobodys;
     if !taken_over {
@@ -300,7 +323,6 @@ type Key = (LibraryId, Locator);
 
 struct Sender<'a> {
     stores: Stores,
-    copies: Copies,
     work: &'a Work<'a>,
     /// Told to stop, or something was lost.
     halt: AtomicBool,
@@ -313,7 +335,7 @@ struct Sender<'a> {
     /// It was, and somebody else has it now.
     anothers: AtomicBool,
     /// The bytes that are there.
-    done: AtomicU64,
+    done: Mutex<u64>,
 }
 
 impl Sender<'_> {
@@ -344,7 +366,7 @@ impl Sender<'_> {
 
         let mut became = Became::default();
         let mut whole = there.clone();
-        whole.extend(self.send(&lacking, &mut became)?);
+        whole.extend(self.send(&lacking, &mut became, true)?);
         let mut there = there;
         if taken_over {
             let gone = self.ask_for_each(whole, &mut became)?;
@@ -378,7 +400,10 @@ impl Sender<'_> {
     }
 
     fn listed_damaged(&self, there: &[&Original]) -> Result<Vec<String>> {
-        let damaged: BTreeSet<String> = (self.work.list.0.iter())
+        let Source::Copies { list, .. } = self.work.originals else {
+            return Ok(Vec::new());
+        };
+        let damaged: BTreeSet<String> = (list.0.iter())
             .filter(|one| matches!(one.state, CopyState::Damaged(_)))
             .map(|one| format!("{} {}", one.library, one.name))
             .collect();
@@ -386,16 +411,73 @@ impl Sender<'_> {
         Ok(labels.into_iter().filter(|label| damaged.contains(label)).collect())
     }
 
-    /// Sends them, and gives those that are in the storage now.
-    fn send<'o>(&self, lacking: &[&'o Original], became: &mut Became) -> Result<Vec<&'o Original>> {
+    /// Sends them, and gives those that are in the storage now. `counted`: their bytes are still to
+    /// be told as there.
+    fn send<'o>(&self, lacking: &[&'o Original], became: &mut Became, counted: bool) -> Result<Vec<&'o Original>> {
+        match self.work.originals {
+            Source::Copies { from, .. } => {
+                let copies = Copies::at(from, self.work.env.tuning.durable);
+                self.send_from(&copies, lacking, became, counted)
+            }
+            Source::Restic { repo, snapshot, scratch } => {
+                let (mut whole, mut rest) = (Vec::new(), lacking);
+                while !rest.is_empty() {
+                    let mut bytes = 0;
+                    let fits = rest.iter().take(BATCH_FILES).take_while(|one| {
+                        bytes += one.sealed;
+                        bytes <= BATCH_BYTES
+                    });
+                    // One that is larger than that is a batch of its own.
+                    let (batch, after) = rest.split_at(fits.count().max(1));
+                    rest = after;
+                    let room = Scratch::new(scratch)?;
+                    if let Some(snapshot) = snapshot {
+                        self.bring_out(repo, snapshot, batch, &room)?;
+                    }
+                    // Nothing here has to outlast a crash.
+                    let copies = Copies::at(room.folder(), false);
+                    whole.extend(self.send_from(&copies, batch, became, counted)?);
+                }
+                Ok(whole)
+            }
+        }
+    }
+
+    /// Brings originals out of restic into `room`. One the snapshot lacks is no error.
+    fn bring_out(&self, repo: &Repo, snapshot: &str, batch: &[&Original], room: &Scratch) -> Result<()> {
+        let names = (batch.iter())
+            .map(|one| Ok(Scratch::copy_place(&one.library, &self.stores.copy_name(&one.locator)?)))
+            .collect::<Result<Vec<_>>>()?;
+        // One worker, so that what stops the sending ends restic too.
+        let mut ran = self.at_once(&[()], 1, |()| {
+            Ok(Some(repo.restore_with(
+                snapshot,
+                room.folder(),
+                &Restoring {
+                    only: Some(&names),
+                    progress: &|_| {},
+                    stop: &self.halt,
+                },
+            )))
+        })?;
+        ran.remove(0).map_err(|e| tool_error(self.work.shown, e))
+    }
+
+    fn send_from<'o>(
+        &self,
+        copies: &Copies,
+        lacking: &[&'o Original],
+        became: &mut Became,
+        counted: bool,
+    ) -> Result<Vec<&'o Original>> {
         let sent = self.at_once(lacking, SENT_AT_ONCE, |one| {
             let hash: &ContentHash = &one.hash;
-            let sent = self
-                .stores
-                .send_copy(&self.copies, &one.library, &one.locator, hash, &self.halt)?;
+            let sent = self.stores.send_copy(copies, &one.library, &one.locator, hash, &self.halt)?;
             if matches!(sent, Some(CopySent::Sent { .. })) {
                 failpoint::hit("restore.original_sent");
-                self.count(one.sealed);
+                if counted {
+                    self.count(one.sealed);
+                }
             }
             Ok(sent)
         })?;
@@ -441,7 +523,8 @@ impl Sender<'_> {
                 return Ok(were_gone);
             }
             were_gone.extend(gone.iter().map(|one| (&one.library, &one.locator)));
-            whole = self.send(&gone, became)?;
+            // Counted when they were first there.
+            whole = self.send(&gone, became, false)?;
         }
         Err(Error::Environment(
             "originals that were sent are gone from the storage again: something else deletes from the folder".into(),
@@ -449,8 +532,10 @@ impl Sender<'_> {
     }
 
     fn count(&self, bytes: u64) {
-        let before = self.done.fetch_add(bytes, Ordering::SeqCst);
-        (self.work.progress)(before + bytes);
+        // Told in the order it is added up, so that it never goes backwards.
+        let mut done = self.done.lock().unwrap_or_else(PoisonError::into_inner);
+        *done += bytes;
+        (self.work.progress)(*done);
     }
 
     /// The server that had the folder looks once a minute whose it is.
@@ -476,7 +561,9 @@ impl Sender<'_> {
         }
         *looked = Instant::now();
         drop(looked);
-        if !self.work.busy.is_ours()? {
+        if let Source::Copies { busy, .. } = self.work.originals
+            && !busy.is_ours()?
+        {
             return Err(Error::Environment(LOST_COPIES.into()));
         }
         if !self.claimed.load(Ordering::SeqCst) {
