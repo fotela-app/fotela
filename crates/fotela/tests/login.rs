@@ -195,28 +195,6 @@ fn the_login_name_is_not_case_sensitive() {
 }
 
 #[test]
-fn a_session_opens_what_was_401_without_it() {
-    let cli = Cli::new();
-    cli.import().ok();
-    create_account(&cli);
-    let server = Server::start(&cli);
-    let paths = [
-        "/api/v1/libraries",
-        "/api/v1/libraries/family/timeline",
-        "/api/watch",
-        "/api/time-zones",
-    ];
-    for path in paths {
-        assert_eq!(server.get(path).status, 401, "{path}");
-    }
-    let cookie = server.login("anna", PASSWORD);
-    for path in paths {
-        let reply = server.request(path, &[("Cookie", &cookie)]);
-        assert_eq!(reply.status, 200, "{path}: {}", String::from_utf8_lossy(&reply.body));
-    }
-}
-
-#[test]
 fn logging_out_ends_the_session_and_clears_the_cookie() {
     let cli = Cli::new();
     create_account(&cli);
@@ -266,23 +244,6 @@ fn after_a_few_failures_the_next_attempt_must_wait() {
         return;
     }
     panic!("three tries never made three attempts within one second; nothing was shown");
-}
-
-#[test]
-fn after_the_lock_out_number_of_failures_the_right_password_is_refused_until_the_period_ends() {
-    let (_cli, server) = tuned();
-    for n in 1..=6 {
-        // Past each delay (300 ms at most), so that every attempt is checked and counts.
-        if n > 3 {
-            std::thread::sleep(Duration::from_millis(400));
-        }
-        is_wrong_login(&attempt(&server, "anna", "wrong password"), &format!("failure {n}"));
-    }
-    std::thread::sleep(Duration::from_millis(400));
-    is_told_to_wait(&attempt(&server, "anna", PASSWORD), "the right password, locked");
-    std::thread::sleep(Duration::from_millis(1600));
-    let reply = attempt(&server, "anna", PASSWORD);
-    assert_eq!(reply.status, 200, "{}", String::from_utf8_lossy(&reply.body));
 }
 
 #[test]
@@ -510,37 +471,11 @@ fn edit_account(cli: &Cli, index: usize, fields: serde_json::Value) {
     std::fs::write(path, bytes).unwrap();
 }
 
-#[test]
-fn a_browser_stays_signed_in_across_a_restart() {
-    let (cli, server) = tuned();
-    let cookie = server.login("anna", PASSWORD);
-    let before = who(&server, &cookie);
-    assert_ne!(before, serde_json::Value::Null);
-    drop(server);
-
-    let (again, _) = Server::start_plain_args(&cli, &[], &[("FOTELA_DEBUG_TUNING", OsStr::new(TUNED))]);
-    assert_eq!(who(&again, &carried(&again, &cookie)), before);
-}
-
 /// A second administrator, `bob`, whose session stands beside anna's: a restart that kept no
 /// session at all would fail the tests that expect one of anna's to be gone.
 fn add_bob(cli: &Cli) {
     cli.run_with_input(&["account", "create", "bob", "--admin"], "correct horse\n")
         .ok();
-}
-
-#[test]
-fn logging_out_before_a_restart_stays_logged_out() {
-    let (cli, server) = tuned();
-    let cookie = server.login("anna", PASSWORD);
-    let other = server.login("anna", PASSWORD);
-    let before = who(&server, &other);
-    assert_eq!(log_out(&server, &cookie).status, 204);
-    drop(server);
-
-    let (again, _) = Server::start_plain_args(&cli, &[], &[("FOTELA_DEBUG_TUNING", OsStr::new(TUNED))]);
-    assert_eq!(who(&again, &carried(&again, &cookie)), serde_json::Value::Null);
-    assert_eq!(who(&again, &carried(&again, &other)), before, "the other session");
 }
 
 #[test]

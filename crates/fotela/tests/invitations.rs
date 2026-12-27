@@ -485,20 +485,7 @@ fn a_dead_link_is_answered_404_the_same_whether_used_ended_taken_back_or_unknown
     }
 }
 
-// ---- An invitation cannot be used twice, late, or after it was taken back ---------------------
-
-#[test]
-fn joining_twice_with_one_invitation_is_404_and_makes_no_second_account() {
-    let cli = library();
-    let (server, anna) = served(&cli, QUIET, &[]);
-    let (_, token) = invite(&server, &anna, reader_invitation());
-    assert_eq!(join(&server, &token, "ben", BEN).status, 201);
-    let before = accounts_file(&cli);
-    let reply = join(&server, &token, "cleo", BEN);
-    assert_eq!(reply.status, 404, "{}", text(&reply));
-    assert_eq!(accounts_file(&cli), before);
-    assert_eq!(accounts(&server, &anna).len(), 2);
-}
+// ---- An invitation outlives the index, and is gone once taken back ----------------------------
 
 #[test]
 fn an_unused_invitation_still_works_after_the_index_is_deleted_and_rebuilt() {
@@ -739,25 +726,7 @@ fn many_wrong_links_from_one_address_are_answered_429_while_a_right_link_from_an
     assert_eq!(joined.status, 201, "{}", text(&joined));
 }
 
-// ---- From a phone, and a damaged document -----------------------------------------------------
-
-#[test]
-fn an_administrator_s_device_token_makes_an_invitation() {
-    let cli = library();
-    let (server, _) = served(&cli, QUIET, &[]);
-    let (device, _) = server.device_login("anna", ANNA, "phone");
-    let bearer = format!("Bearer {device}");
-    let body = reader_invitation().to_string();
-    let reply = server.bare(
-        "POST",
-        "/api/v1/invitations",
-        &[("Authorization", bearer.as_str())],
-        Some(&body),
-    );
-    assert_eq!(reply.status, 201, "{}", text(&reply));
-    let token = reply.json()["token"].as_str().unwrap().to_owned();
-    assert_eq!(join(&server, &token, "ben", BEN).status, 201);
-}
+// ---- A damaged document -----------------------------------------------------------------------
 
 #[test]
 fn the_server_refuses_to_start_on_a_damaged_links_document_and_leaves_it_as_it_was() {

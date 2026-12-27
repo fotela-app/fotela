@@ -410,64 +410,55 @@ fn a_writer_cannot_hand_a_level_on() {
 }
 
 #[test]
-fn an_album_shown_to_an_outside_account_is_seen_as_a_member_sees_it() {
+fn an_outside_account_sees_an_album_shown_to_it_as_a_member_does_and_nothing_else_and_changes_nothing() {
     let cli = world();
     let server = Server::start(&cli);
     let people = people(&server);
-    let ids = shown_to(&server, &people, &[&people.eve]);
-    done(
-        &server,
-        &people.cleo,
-        "favorite.set",
-        json!({ "assets": [ids[0]], "value": true }),
-    );
-    let mine = albums(&server, &people.cleo)["albums"][0].clone();
-    let listed = shared(&server, &people.eve);
+    let (cleo, eve) = (&people.cleo, &people.eve);
+    let ids = shown_to(&server, &people, &[eve]);
+    done(&server, cleo, "favorite.set", json!({ "assets": [ids[0]], "value": true }));
+
+    // The album, its cover and its pictures, without what the members marked.
+    let mine = albums(&server, cleo)["albums"][0].clone();
+    let listed = shared(&server, eve);
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0]["album_id"], ALBUM);
     assert_eq!(listed[0]["count"], mine["count"]);
     assert_eq!(listed[0]["cover"]["id"], mine["cover"]["id"]);
-    assert!(!favourite(&listed[0]["cover"]));
-    let one = get(&server, &people.eve, &format!("/api/v1/albums/{ALBUM}"));
+    assert!(!favourite(&listed[0]["cover"]), "the cover in the list");
+    let one = get(&server, eve, &format!("/api/v1/albums/{ALBUM}"));
     assert_eq!(one.status, 200, "{}", text(&one));
-    assert!(!favourite(&one.json()["cover"]));
-    let outside = album_ids(&server, &people.eve, &format!("/api/v1/albums/{ALBUM}/assets"));
-    let inside = album_ids(
-        &server,
-        &people.cleo,
-        &format!("/api/v1/libraries/family/assets?album={ALBUM}"),
-    );
+    assert!(!favourite(&one.json()["cover"]), "the cover of the album");
+    let outside = album_ids(&server, eve, &format!("/api/v1/albums/{ALBUM}/assets"));
+    let inside = album_ids(&server, cleo, &format!("/api/v1/libraries/family/assets?album={ALBUM}"));
     assert_eq!(outside.len(), 3);
     assert_eq!(outside, inside);
-    let page = get(&server, &people.eve, &format!("/api/v1/albums/{ALBUM}/assets")).json();
+    let page = get(&server, eve, &format!("/api/v1/albums/{ALBUM}/assets")).json();
     for item in page["items"].as_array().unwrap() {
         assert!(!favourite(item), "{item}");
     }
-}
 
-#[test]
-fn the_rest_of_the_library_is_not_found_for_an_outside_account() {
-    let cli = world();
-    let server = Server::start(&cli);
-    let people = people(&server);
-    let ids = shown_to(&server, &people, &[&people.eve]);
-    let other = named(&server, &people.cleo, "family", "pic4.jpg");
+    // The bytes of an original are those a member saves.
+    let source = std::fs::read(cli.src().join("pics/pic1.jpg")).unwrap();
+    assert_eq!(ids[0], named(&server, cleo, "family", "pic1.jpg"));
+    let outside = get(&server, eve, &format!("/o/{}", ids[0]));
+    let inside = get(&server, cleo, &format!("/o/{}", ids[0]));
+    assert_eq!((outside.status, inside.status), (200, 200), "the original");
+    assert_eq!(outside.body, inside.body, "the original");
+    assert_eq!(outside.body, source, "the original");
+
+    // The rest of the library, and another library, are not found.
+    let other = named(&server, cleo, "family", "pic4.jpg");
     done(
         &server,
-        &people.cleo,
+        cleo,
         "album.create",
         json!({ "album_id": "other", "title": "Other" }),
     );
-    done(
-        &server,
-        &people.cleo,
-        "album.add",
-        json!({ "album_id": "other", "assets": [other] }),
-    );
+    done(&server, cleo, "album.add", json!({ "album_id": "other", "assets": [other] }));
     let trip = named(&server, &people.anna, "trips", "trip.jpg");
     let trips_op = op("album.create", json!({ "album_id": "trips-album", "title": "Trips" }));
     assert_eq!(send(&server, &people.anna, "trips", &trips_op).status, 200);
-    let eve = &people.eve;
     let libraries = get(&server, eve, "/api/v1/libraries").json();
     assert!(!libraries.to_string().contains("family"), "{libraries}");
     for path in [
@@ -496,179 +487,99 @@ fn the_rest_of_the_library_is_not_found_for_an_outside_account() {
         assert_eq!(get(&server, eve, &path).status, 404, "{path}");
     }
     assert_eq!(three_routes(&server, eve, &ids[0]), [200, 200, 200]);
-}
 
-#[test]
-fn a_change_through_an_album_grant_is_not_found_and_writes_nothing() {
-    let cli = world();
-    let server = Server::start(&cli);
-    let people = people(&server);
-    let ids = shown_to(&server, &people, &[&people.eve]);
+    // A change is not found, and writes nothing.
     let before = journal(&cli);
     let rename = op("album.rename", json!({ "album_id": ALBUM, "title": "Mine now" }));
-    assert_eq!(send(&server, &people.eve, "family", &rename).status, 404);
+    assert_eq!(send(&server, eve, "family", &rename).status, 404, "renaming the album");
     let trash = op("asset.trash", json!({ "assets": [ids[0]] }));
-    assert_eq!(send(&server, &people.eve, "family", &trash).status, 404);
-    assert_eq!(journal(&cli), before);
+    assert_eq!(send(&server, eve, "family", &trash).status, 404, "trashing a picture");
+    assert_eq!(journal(&cli), before, "a refused change was recorded");
+
+    // The detail of a picture that is in another album too, and has a tag, names only the
+    // album shown and no tag.
+    done(&server, cleo, "album.add", json!({ "album_id": "other", "assets": [ids[0]] }));
+    done(&server, cleo, "tag.add", json!({ "assets": [ids[0]], "tag": "holiday" }));
+    let mine = get(&server, cleo, &format!("/api/v1/assets/{}", ids[0])).json();
+    assert_eq!(mine["albums"].as_array().unwrap().len(), 2, "{mine}");
+    assert_eq!(mine["tags"].as_array().unwrap().len(), 1, "{mine}");
+    assert!(favourite(&mine), "{mine}");
+    let detail = get(&server, eve, &format!("/api/v1/assets/{}", ids[0])).json();
+    assert_eq!(detail["albums"], json!([ALBUM]), "{detail}");
+    assert_eq!(detail["tags"], json!([]), "{detail}");
+    assert!(!favourite(&detail), "{detail}");
 }
 
 #[test]
-fn an_asset_taken_out_of_the_album_is_not_found_on_the_next_request() {
+fn an_album_stops_being_shown_on_the_next_request_after_a_removal_a_revoke_a_switch_off_or_a_deletion() {
     let cli = world();
     let server = Server::start(&cli);
     let people = people(&server);
-    let ids = shown_to(&server, &people, &[&people.eve]);
-    assert_eq!(three_routes(&server, &people.eve, &ids[0]), [200, 200, 200]);
+    let (cleo, eve, gus) = (&people.cleo, &people.eve, &people.gus);
+    let ids = shown_to(&server, &people, &[eve, gus]);
+    let path = format!("/api/v1/albums/{ALBUM}");
+
+    // A picture taken out of the album; the others stay.
+    assert_eq!(three_routes(&server, eve, &ids[0]), [200, 200, 200]);
     done(
         &server,
-        &people.cleo,
+        cleo,
         "album.remove",
         json!({ "album_id": ALBUM, "assets": [ids[0]] }),
     );
-    assert_eq!(three_routes(&server, &people.eve, &ids[0]), [404, 404, 404]);
+    assert_eq!(three_routes(&server, eve, &ids[0]), [404, 404, 404], "taken out");
     for id in &ids[1..] {
-        assert_eq!(three_routes(&server, &people.eve, id), [200, 200, 200]);
+        assert_eq!(three_routes(&server, eve, id), [200, 200, 200], "left in");
     }
-}
 
-#[test]
-fn removing_one_person_leaves_the_other() {
-    let cli = world();
-    let server = Server::start(&cli);
-    let people = people(&server);
-    shown_to(&server, &people, &[&people.eve, &people.gus]);
+    // One person removed leaves the other.
+    assert_eq!(get(&server, gus, &path).status, 200, "gus, before he is removed");
     done(
         &server,
-        &people.cleo,
+        cleo,
         "album.revoke",
-        json!({ "album_id": ALBUM, "account_id": people.gus.id }),
+        json!({ "album_id": ALBUM, "account_id": gus.id }),
     );
-    let path = format!("/api/v1/albums/{ALBUM}");
-    assert_eq!(get(&server, &people.gus, &path).status, 404);
-    assert_eq!(get(&server, &people.eve, &path).status, 200);
-    assert!(shared(&server, &people.gus).is_empty());
-    assert_eq!(shared(&server, &people.eve).len(), 1);
-}
+    assert_eq!(get(&server, gus, &path).status, 404, "the one removed");
+    assert_eq!(get(&server, eve, &path).status, 200, "the one left");
+    assert!(shared(&server, gus).is_empty(), "the one removed");
+    assert_eq!(shared(&server, eve).len(), 1, "the one left");
 
-#[test]
-fn switching_sharing_off_refuses_everyone_and_on_restores_exactly_them() {
-    let cli = world();
-    let server = Server::start(&cli);
-    let people = people(&server);
-    shown_to(&server, &people, &[&people.eve, &people.gus]);
-    let path = format!("/api/v1/albums/{ALBUM}");
-    done(
-        &server,
-        &people.cleo,
-        "album.share",
-        json!({ "album_id": ALBUM, "shared": false }),
-    );
-    for who in [&people.eve, &people.gus] {
-        assert_eq!(get(&server, who, &path).status, 404);
-        assert!(shared(&server, who).is_empty());
+    // Sharing switched off refuses everyone, and on again restores exactly them.
+    grant(&server, cleo, ALBUM, gus);
+    for who in [eve, gus] {
+        assert_eq!(get(&server, who, &path).status, 200, "{}, before the switch", who.name);
     }
-    let mine = albums(&server, &people.cleo)["albums"][0].clone();
-    assert_eq!(mine["shared"], false);
+    done(&server, cleo, "album.share", json!({ "album_id": ALBUM, "shared": false }));
+    for who in [eve, gus] {
+        assert_eq!(get(&server, who, &path).status, 404, "{}, switched off", who.name);
+        assert!(shared(&server, who).is_empty(), "{}, switched off", who.name);
+    }
+    let mine = albums(&server, cleo)["albums"][0].clone();
+    assert_eq!(mine["shared"], false, "{mine}");
     let named: Vec<&str> = mine["people"]
         .as_array()
         .unwrap()
         .iter()
         .map(|p| p["name"].as_str().unwrap())
         .collect();
-    assert_eq!(named.len(), 2);
+    assert_eq!(named.len(), 2, "{named:?}");
     assert!(named.contains(&"eve") && named.contains(&"gus"), "{named:?}");
-    done(
-        &server,
-        &people.cleo,
-        "album.share",
-        json!({ "album_id": ALBUM, "shared": true }),
-    );
-    for who in [&people.eve, &people.gus] {
-        assert_eq!(get(&server, who, &path).status, 200);
+    done(&server, cleo, "album.share", json!({ "album_id": ALBUM, "shared": true }));
+    for who in [eve, gus] {
+        assert_eq!(get(&server, who, &path).status, 200, "{}, switched on again", who.name);
     }
-}
 
-#[test]
-fn a_deleted_album_leaves_no_grant_even_if_its_id_is_used_again() {
-    let cli = world();
-    let server = Server::start(&cli);
-    let people = people(&server);
-    let ids = shown_to(&server, &people, &[&people.eve]);
-    done(&server, &people.cleo, "album.delete", json!({ "album_id": ALBUM }));
-    assert_eq!(get(&server, &people.eve, &format!("/o/{}", ids[0])).status, 404);
-    done(
-        &server,
-        &people.cleo,
-        "album.create",
-        json!({ "album_id": ALBUM, "title": "Again" }),
-    );
-    done(
-        &server,
-        &people.cleo,
-        "album.add",
-        json!({ "album_id": ALBUM, "assets": [ids[0]] }),
-    );
-    done(
-        &server,
-        &people.cleo,
-        "album.share",
-        json!({ "album_id": ALBUM, "shared": true }),
-    );
-    assert_eq!(get(&server, &people.eve, &format!("/api/v1/albums/{ALBUM}")).status, 404);
-    assert!(shared(&server, &people.eve).is_empty());
-}
-
-#[test]
-fn an_outside_account_saves_the_same_bytes_as_a_member() {
-    let cli = world();
-    let server = Server::start(&cli);
-    let people = people(&server);
-    let ids = shown_to(&server, &people, &[&people.eve]);
-    let source = std::fs::read(cli.src().join("pics/pic1.jpg")).unwrap();
-    assert_eq!(ids[0], named(&server, &people.cleo, "family", "pic1.jpg"));
-    let outside = get(&server, &people.eve, &format!("/o/{}", ids[0]));
-    let inside = get(&server, &people.cleo, &format!("/o/{}", ids[0]));
-    assert_eq!((outside.status, inside.status), (200, 200));
-    assert_eq!(outside.body, inside.body);
-    assert_eq!(outside.body, source);
-}
-
-#[test]
-fn the_asset_detail_through_an_album_grant_names_only_that_album_and_no_tags() {
-    let cli = world();
-    let server = Server::start(&cli);
-    let people = people(&server);
-    let ids = shown_to(&server, &people, &[&people.eve]);
-    done(
-        &server,
-        &people.cleo,
-        "album.create",
-        json!({ "album_id": "other", "title": "Other" }),
-    );
-    done(
-        &server,
-        &people.cleo,
-        "album.add",
-        json!({ "album_id": "other", "assets": [ids[0]] }),
-    );
-    done(
-        &server,
-        &people.cleo,
-        "tag.add",
-        json!({ "assets": [ids[0]], "tag": "holiday" }),
-    );
-    done(
-        &server,
-        &people.cleo,
-        "favorite.set",
-        json!({ "assets": [ids[0]], "value": true }),
-    );
-    let mine = get(&server, &people.cleo, &format!("/api/v1/assets/{}", ids[0])).json();
-    assert_eq!(mine["albums"].as_array().unwrap().len(), 2, "{mine}");
-    let detail = get(&server, &people.eve, &format!("/api/v1/assets/{}", ids[0])).json();
-    assert_eq!(detail["albums"], json!([ALBUM]));
-    assert_eq!(detail["tags"], json!([]));
-    assert!(!favourite(&detail));
+    // A deleted album leaves no grant, even if its id is used again.
+    let original = format!("/o/{}", ids[1]);
+    assert_eq!(get(&server, eve, &original).status, 200, "before the deletion");
+    done(&server, cleo, "album.delete", json!({ "album_id": ALBUM }));
+    assert_eq!(get(&server, eve, &original).status, 404, "after the deletion");
+    done(&server, cleo, "album.create", json!({ "album_id": ALBUM, "title": "Again" }));
+    done(&server, cleo, "album.add", json!({ "album_id": ALBUM, "assets": [ids[1]] }));
+    done(&server, cleo, "album.share", json!({ "album_id": ALBUM, "shared": true }));
+    assert_eq!(get(&server, eve, &path).status, 404, "the id used again");
+    assert!(shared(&server, eve).is_empty(), "the id used again");
 }
 
 #[test]
@@ -697,7 +608,7 @@ fn a_grant_to_an_account_that_does_not_exist_or_is_disabled_is_refused() {
 }
 
 #[test]
-fn two_members_see_the_same_albums_counts_and_covers() {
+fn members_see_the_same_albums_and_the_names_of_the_other_accounts_without_logins() {
     let cli = world();
     let server = Server::start(&cli);
     let people = people(&server);
@@ -712,14 +623,8 @@ fn two_members_see_the_same_albums_counts_and_covers() {
     let cleo = albums(&server, &people.cleo);
     assert_eq!(ben.as_object().unwrap().len(), cleo.as_object().unwrap().len());
     assert_eq!(ben, cleo);
-    assert_eq!(cleo["albums"].as_array().unwrap().len(), 2);
-}
+    assert_eq!(cleo["albums"].as_array().unwrap().len(), 2, "{cleo}");
 
-#[test]
-fn people_lists_names_of_enabled_accounts_without_logins() {
-    let cli = world();
-    let server = Server::start(&cli);
-    let people = people(&server);
     let reply = get(&server, &people.cleo, "/api/v1/people");
     assert_eq!(reply.status, 200, "{}", text(&reply));
     let body = reply.json();
@@ -735,7 +640,6 @@ fn people_lists_names_of_enabled_accounts_without_logins() {
     for key in ["login", "role", "grants", "password"] {
         assert!(!raw.contains(&format!("\"{key}\"")), "{key} in the answer");
     }
-    let _ = people.anna.name;
 }
 
 #[test]

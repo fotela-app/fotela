@@ -32,59 +32,59 @@ fn refused_with_code_2(run: &Run) {
 }
 
 #[test]
-fn without_the_flag_the_server_answers_as_before() {
-    let cli = Cli::new();
-    let server = Server::start(&cli);
-    let host = server.addr.clone();
-    assert_eq!(server.request("/", &[("Host", &host)]).status, 200);
-    let reply = server.request("/", &[("Host", "photos.example")]);
-    assert_eq!(reply.status, 403);
-    assert_eq!(reply.json()["error"], "this server only answers on localhost");
-}
-
-#[test]
-fn a_named_origin_is_answered_by_its_host() {
-    let (_cli, server) = named();
-    assert_eq!(server.request("/", &[("Host", "photos.example")]).status, 200);
-}
-
-#[test]
-fn a_name_that_was_not_given_is_refused() {
-    let (_cli, server) = named();
-    let reply = server.request("/", &[("Host", "evil.example")]);
-    assert_eq!(reply.status, 403);
-    assert_eq!(reply.json()["error"], "this server is not reached by that name");
-}
-
-#[test]
-fn a_loopback_name_is_still_answered_while_listening_elsewhere() {
+fn a_named_origin_and_loopback_are_answered_no_other_is_and_the_cookie_is_secure_only_over_https() {
     let (_cli, server) = named();
     let port = server.addr.rsplit(':').next().unwrap().to_owned();
     for host in [
+        "photos.example".to_owned(),
         format!("127.0.0.1:{port}"),
         format!("localhost:{port}"),
         format!("[::1]:{port}"),
     ] {
         assert_eq!(server.request("/", &[("Host", &host)]).status, 200, "{host}");
     }
-}
+    let reply = server.request("/", &[("Host", "evil.example")]);
+    assert_eq!(reply.status, 403, "a name that was not given");
+    assert_eq!(
+        reply.json()["error"],
+        "this server is not reached by that name",
+        "a name that was not given"
+    );
 
-#[test]
-fn a_change_is_taken_from_a_named_origin_and_from_no_other() {
-    let (_cli, server) = named();
     let body = login_body();
-    let reply = server.post(
-        "/api/v1/session",
-        &body,
-        &[("Host", "photos.example"), ("Origin", "https://photos.example")],
+    let foreign = [("Host", "photos.example"), ("Origin", "https://evil.example")];
+    let reply = server.post("/api/v1/session", &body, &foreign);
+    assert_eq!(reply.status, 403, "a change from an origin that was not named");
+
+    let https = [("Host", "photos.example"), ("Origin", "https://photos.example")];
+    let reply = server.post("/api/v1/session", &body, &https);
+    assert_eq!(
+        reply.status,
+        200,
+        "a login from the named origin: {}",
+        String::from_utf8_lossy(&reply.body)
     );
-    assert_eq!(reply.status, 200, "{}", String::from_utf8_lossy(&reply.body));
-    let reply = server.post(
-        "/api/v1/session",
-        &body,
-        &[("Host", "photos.example"), ("Origin", "https://evil.example")],
-    );
-    assert_eq!(reply.status, 403);
+    let set = reply.header("set-cookie").unwrap().to_owned();
+    assert!(set.ends_with("; Secure"), "a login over https: {set}");
+    let cookie = set.split(';').next().unwrap().to_owned();
+
+    let reply = server.post("/api/v1/session", &body, &[]);
+    assert_eq!(reply.status, 200, "a login over plain http on loopback");
+    let plain = reply.header("set-cookie").unwrap().to_owned();
+    assert!(!plain.contains("Secure"), "a login over plain http: {plain}");
+    let plain_cookie = plain.split(';').next().unwrap().to_owned();
+
+    let mut out = vec![("Cookie", cookie.as_str())];
+    out.extend_from_slice(&https);
+    let reply = server.change("DELETE", "/api/v1/session", "", &out);
+    assert_eq!(reply.status, 204, "logging out over https");
+    let cleared = reply.header("set-cookie").unwrap();
+    assert!(cleared.ends_with("Max-Age=0; Secure"), "logging out over https: {cleared}");
+
+    let reply = server.change("DELETE", "/api/v1/session", "", &[("Cookie", plain_cookie.as_str())]);
+    assert_eq!(reply.status, 204, "logging out over plain http");
+    let cleared = reply.header("set-cookie").unwrap();
+    assert!(cleared.ends_with("Max-Age=0"), "logging out over plain http: {cleared}");
 }
 
 #[test]
@@ -164,37 +164,6 @@ fn a_loopback_listener_with_no_origin_needs_no_account() {
     let reply = server.request("/", &[("Host", "photos.example")]);
     assert_eq!(reply.status, 403);
     assert_eq!(reply.json()["error"], "this server only answers on localhost");
-}
-
-#[test]
-fn the_cookie_is_secure_when_the_login_came_from_https_and_not_otherwise() {
-    let (_cli, server) = named();
-    let body = login_body();
-    let https = [("Host", "photos.example"), ("Origin", "https://photos.example")];
-
-    let reply = server.post("/api/v1/session", &body, &https);
-    assert_eq!(reply.status, 200);
-    let set = reply.header("set-cookie").unwrap().to_owned();
-    assert!(set.ends_with("; Secure"), "{set}");
-    let cookie = set.split(';').next().unwrap().to_owned();
-
-    let reply = server.post("/api/v1/session", &body, &[]);
-    assert_eq!(reply.status, 200);
-    let plain = reply.header("set-cookie").unwrap().to_owned();
-    assert!(!plain.contains("Secure"), "{plain}");
-    let plain_cookie = plain.split(';').next().unwrap().to_owned();
-
-    let mut out = vec![("Cookie", cookie.as_str())];
-    out.extend_from_slice(&https);
-    let reply = server.change("DELETE", "/api/v1/session", "", &out);
-    assert_eq!(reply.status, 204);
-    let cleared = reply.header("set-cookie").unwrap();
-    assert!(cleared.ends_with("Max-Age=0; Secure"), "{cleared}");
-
-    let reply = server.change("DELETE", "/api/v1/session", "", &[("Cookie", plain_cookie.as_str())]);
-    assert_eq!(reply.status, 204);
-    let cleared = reply.header("set-cookie").unwrap();
-    assert!(cleared.ends_with("Max-Age=0"), "{cleared}");
 }
 
 #[test]

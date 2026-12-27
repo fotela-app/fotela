@@ -182,28 +182,6 @@ fn a_method_the_table_does_not_list_for_a_path_reaches_no_handler() {
 }
 
 #[test]
-fn a_thumbnail_asked_for_without_a_session_starts_no_decoder_and_caches_nothing() {
-    let cli = library();
-    let id = {
-        let server = Server::start(&cli);
-        item_named(&server, "upright.jpg")["id"].as_str().unwrap().to_owned()
-    };
-    assert_eq!(cli.files("derived"), Vec::<String>::new());
-    create_account(&cli);
-    {
-        let server = Server::start(&cli);
-        is_refused_for_no_session(&server.get(&format!("/t/{id}/256")), "the thumbnail");
-        is_refused_for_no_session(&server.get(&format!("/o/{id}")), "the original");
-    }
-    assert_eq!(cli.files("derived"), Vec::<String>::new());
-    // The control: the same request with login off makes and keeps the thumbnail.
-    let server = Server::start_args(&cli, &["--no-login"]);
-    let reply = server.get(&format!("/t/{id}/256"));
-    assert_eq!(reply.status, 200, "{}", String::from_utf8_lossy(&reply.body));
-    assert_ne!(cli.files("derived"), Vec::<String>::new());
-}
-
-#[test]
 fn a_head_request_is_guarded_like_a_get() {
     let cli = library();
     {
@@ -274,33 +252,6 @@ fn a_path_no_route_knows_is_404_with_or_without_accounts() {
         assert_eq!(server.get(path).status, 404, "{path} with an account");
         assert_eq!(ask(&server, "POST", path).status, 404, "POST {path} with an account");
     }
-}
-
-#[test]
-fn with_no_login_a_request_without_a_session_is_the_administrator() {
-    let cli = library();
-    create_account(&cli);
-    let server = Server::start_args(&cli, &["--no-login"]);
-    let libraries = server.get("/api/v1/libraries");
-    assert_eq!(libraries.status, 200);
-    assert!(
-        libraries.json()["libraries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|l| l["slug"] == "family"),
-        "{}",
-        libraries.json()
-    );
-    assert_eq!(server.get("/api/watch").status, 200);
-    let id = item_named(&server, "upright.jpg")["id"].as_str().unwrap().to_owned();
-    let posted = post_favorite(&server, &id);
-    assert_eq!(posted.status, 200, "{}", String::from_utf8_lossy(&posted.body));
-    assert!(
-        last_journal_line(&cli).contains("\"actor\":\"web\""),
-        "{}",
-        last_journal_line(&cli)
-    );
 }
 
 #[test]

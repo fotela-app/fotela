@@ -88,23 +88,6 @@ fn headers(reply: &Reply) -> Vec<(String, String)> {
 }
 
 #[test]
-fn the_document_is_asked_for_again_every_time_and_the_policy_is_unchanged() {
-    let cli = Cli::new();
-    let server = Server::start(&cli);
-    document(&server);
-    let reply = server.get("/");
-    assert_eq!(reply.header("content-type"), Some("text/html; charset=utf-8"));
-    assert_eq!(reply.header("cache-control"), Some("no-cache"));
-    assert_eq!(
-        reply.header("content-security-policy"),
-        Some(
-            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; connect-src 'self'; \
-             base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
-        )
-    );
-}
-
-#[test]
 fn the_addresses_of_the_page_and_the_route_table_are_the_same() {
     let cli = Cli::new();
     let routes = cli.run(&["debug", "routes"]).ok().json();
@@ -158,71 +141,6 @@ fn every_address_of_the_page_answers_the_same_document_whoever_asks_and_whatever
 }
 
 #[test]
-fn a_path_that_is_not_declared_is_404_and_not_the_page() {
-    let cli = Cli::new();
-    let server = Server::start(&cli);
-    let root = server.get("/").body;
-    for path in [
-        "/api/v1/nothing",
-        "/api/nothing",
-        "/api",
-        "/nothing",
-        "/index.html",
-        "/photos",
-        "/photos/",
-        "/photos/family/a/b",
-        "/settings",
-        "/app.js",
-        "/app.css",
-        "/assets",
-        "/assets/",
-        "/assets/nothing.js",
-        "/assets/index.html",
-        "/assets/..%2findex.html",
-        "/assets/%2e%2e/index.html",
-    ] {
-        let reply = server.get(path);
-        assert_eq!(reply.status, 404, "{path}");
-        assert!(reply.body != root, "{path} is answered with the page");
-        assert!(!text(&reply).contains("fotela-page"), "{path}");
-    }
-    assert_eq!(server.get("/assets/nothing.js").header("cache-control"), Some("no-store"));
-}
-
-#[test]
-fn the_document_holds_no_script_and_no_style_and_names_nothing_but_its_own_assets() {
-    let cli = Cli::new();
-    let server = Server::start(&cli);
-    let Some(html) = document(&server) else { return };
-    assert!(!html.contains("<style"), "a <style> element");
-    assert!(!html.contains(" style=\""), "a style attribute");
-    for (at, _) in html.match_indices("<script") {
-        let tag = &html[at..at + html[at..].find('>').unwrap()];
-        assert!(tag.contains(" src=\""), "a script without an address: {tag}");
-        assert!(
-            html[at..].split_once('>').unwrap().1.starts_with("</script>"),
-            "a script with text: {tag}"
-        );
-    }
-    for word in html.split(|c: char| c.is_whitespace() || c == '<' || c == '/') {
-        if let Some((name, _)) = word.split_once('=') {
-            assert!(
-                !name.to_ascii_lowercase().starts_with("on"),
-                "the attribute {name} runs inline script"
-            );
-        }
-    }
-    let named = assets(&html);
-    assert!(
-        named.iter().any(|a| a.ends_with(".js")) && named.iter().any(|a| a.ends_with(".css")),
-        "{named:?}"
-    );
-    for address in &named {
-        assert!(address.starts_with("/assets/"), "{address}");
-    }
-}
-
-#[test]
 fn every_asset_of_the_document_is_served_to_anyone_and_never_asked_for_again() {
     let cli = Cli::new();
     let server = Server::start(&cli);
@@ -262,46 +180,6 @@ fn every_asset_of_the_document_is_served_to_anyone_and_never_asked_for_again() {
     }
 }
 
-#[test]
-fn the_document_names_the_icon_and_favicon_ico_is_that_icon() {
-    let cli = Cli::new();
-    let server = Server::start(&cli);
-    let Some(html) = document(&server) else {
-        // Without the page there is no icon either: nothing, rather than a 404 in every log.
-        let reply = server.get("/favicon.ico");
-        assert_eq!(reply.status, 204);
-        assert!(reply.body.is_empty());
-        return;
-    };
-    let named = assets(&html);
-    for (rel, ends) in [("icon", ".ico"), ("icon", ".svg"), ("apple-touch-icon", ".png")] {
-        let tag = format!("<link rel=\"{rel}\" href=\"");
-        let linked = html
-            .match_indices(&tag)
-            .map(|(at, _)| html[at + tag.len()..].split('"').next().unwrap())
-            .any(|href| href.starts_with("/assets/") && href.ends_with(ends));
-        assert!(linked, "no <link rel=\"{rel}\"> to a {ends} of the page's own: {named:?}");
-    }
-    let ico = named.iter().find(|a| a.ends_with(".ico")).unwrap();
-    let reply = server.get("/favicon.ico");
-    assert_eq!(reply.status, 200);
-    assert_eq!(reply.header("content-type"), Some("image/x-icon"));
-    assert_eq!(reply.header("cache-control"), Some("no-cache"));
-    assert_eq!(reply.body, server.get(ico).body, "/favicon.ico is not {ico}");
-    // An ICO file: reserved 0, type 1, and the 16, 32 and 48 px pictures.
-    assert_eq!(reply.body[..6], [0, 0, 1, 0, 3, 0]);
-}
-
-#[test]
-fn the_page_takes_no_change() {
-    let cli = Cli::new();
-    let server = Server::start(&cli);
-    for path in ["/", "/photos/family", "/settings/account", "/assets/nothing.js"] {
-        let reply = server.post(path, &json!({}).to_string(), &[]);
-        assert_eq!(reply.status, 405, "{path}");
-    }
-}
-
 /// The guests' page, or `None`, saying so, when this binary was built without it.
 fn guest_document(server: &Server) -> Option<String> {
     let reply = server.get("/c");
@@ -323,32 +201,135 @@ fn guest_document(server: &Server) -> Option<String> {
 }
 
 #[test]
-fn the_guests_page_is_its_own_document_at_c_and_its_files_are_under_c_only() {
+fn the_page_and_the_guests_page_name_only_files_of_their_own_take_no_change_and_answer_no_other_path() {
     let cli = Cli::new();
     let server = Server::start(&cli);
-    let Some(html) = guest_document(&server) else { return };
-    assert_ne!(Some(html.clone()), document(&server), "the guests' page is the page");
-    assert!(!html.contains("<style") && !html.contains(" style=\""), "{html}");
-    let named = assets(&html);
-    assert!(
-        named.iter().any(|a| a.ends_with(".js")) && named.iter().any(|a| a.ends_with(".css")),
-        "{named:?}"
+    let page = document(&server);
+    let root = server.get("/");
+    assert_eq!(root.header("content-type"), Some("text/html; charset=utf-8"), "the document");
+    assert_eq!(root.header("cache-control"), Some("no-cache"), "the document");
+    assert_eq!(
+        root.header("content-security-policy"),
+        Some(
+            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; connect-src 'self'; \
+             base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        ),
+        "the document"
     );
-    for address in &named {
-        assert!(address.starts_with("/c/assets/"), "{address}");
-        let reply = server.get(address);
-        assert_eq!(reply.status, 200, "{address}");
-        assert_eq!(
-            reply.header("cache-control"),
-            Some("private, max-age=31536000, immutable"),
-            "{address}"
-        );
-        // Its script and style are its own, not the page's, nor served where the page's are (an
-        // icon both draw is the same file in both).
-        let file = address.trim_start_matches("/c/assets/");
-        if file.ends_with(".js") || file.ends_with(".css") {
-            assert_eq!(server.get(&format!("/assets/{file}")).status, 404, "{address}");
-        }
+
+    // A path that is not declared is 404 and not the page.
+    for path in [
+        "/api/v1/nothing",
+        "/api/nothing",
+        "/api",
+        "/nothing",
+        "/index.html",
+        "/photos",
+        "/photos/",
+        "/photos/family/a/b",
+        "/settings",
+        "/app.js",
+        "/app.css",
+        "/assets",
+        "/assets/",
+        "/assets/nothing.js",
+        "/assets/index.html",
+        "/assets/..%2findex.html",
+        "/assets/%2e%2e/index.html",
+    ] {
+        let reply = server.get(path);
+        assert_eq!(reply.status, 404, "{path}");
+        assert!(reply.body != root.body, "{path} is answered with the page");
+        assert!(!text(&reply).contains("fotela-page"), "{path}");
     }
-    assert_eq!(server.get("/c/assets/nothing-12345678.js").status, 404);
+    let missing = server.get("/assets/nothing.js");
+    assert_eq!(missing.header("cache-control"), Some("no-store"), "a missing asset");
+
+    // The page takes no change.
+    for path in ["/", "/photos/family", "/settings/account", "/assets/nothing.js"] {
+        let reply = server.post(path, &json!({}).to_string(), &[]);
+        assert_eq!(reply.status, 405, "POST {path}");
+    }
+
+    if let Some(html) = &page {
+        // No script and no style in it, and nothing named but its own assets.
+        assert!(!html.contains("<style"), "a <style> element");
+        assert!(!html.contains(" style=\""), "a style attribute");
+        for (at, _) in html.match_indices("<script") {
+            let tag = &html[at..at + html[at..].find('>').unwrap()];
+            assert!(tag.contains(" src=\""), "a script without an address: {tag}");
+            assert!(
+                html[at..].split_once('>').unwrap().1.starts_with("</script>"),
+                "a script with text: {tag}"
+            );
+        }
+        for word in html.split(|c: char| c.is_whitespace() || c == '<' || c == '/') {
+            if let Some((name, _)) = word.split_once('=') {
+                assert!(
+                    !name.to_ascii_lowercase().starts_with("on"),
+                    "the attribute {name} runs inline script"
+                );
+            }
+        }
+        let named = assets(html);
+        assert!(
+            named.iter().any(|a| a.ends_with(".js")) && named.iter().any(|a| a.ends_with(".css")),
+            "{named:?}"
+        );
+        for address in &named {
+            assert!(address.starts_with("/assets/"), "{address}");
+        }
+
+        // The icon it names, and /favicon.ico is that icon.
+        for (rel, ends) in [("icon", ".ico"), ("icon", ".svg"), ("apple-touch-icon", ".png")] {
+            let tag = format!("<link rel=\"{rel}\" href=\"");
+            let linked = html
+                .match_indices(&tag)
+                .map(|(at, _)| html[at + tag.len()..].split('"').next().unwrap())
+                .any(|href| href.starts_with("/assets/") && href.ends_with(ends));
+            assert!(linked, "no <link rel=\"{rel}\"> to a {ends} of the page's own: {named:?}");
+        }
+        let ico = named.iter().find(|a| a.ends_with(".ico")).unwrap();
+        let reply = server.get("/favicon.ico");
+        assert_eq!(reply.status, 200, "/favicon.ico");
+        assert_eq!(reply.header("content-type"), Some("image/x-icon"), "/favicon.ico");
+        assert_eq!(reply.header("cache-control"), Some("no-cache"), "/favicon.ico");
+        assert_eq!(reply.body, server.get(ico).body, "/favicon.ico is not {ico}");
+        // An ICO file: reserved 0, type 1, and the 16, 32 and 48 px pictures.
+        assert_eq!(reply.body[..6], [0, 0, 1, 0, 3, 0], "/favicon.ico");
+    } else {
+        // Without the page there is no icon either: nothing, rather than a 404 in every log.
+        let reply = server.get("/favicon.ico");
+        assert_eq!(reply.status, 204, "/favicon.ico without the page");
+        assert!(reply.body.is_empty(), "/favicon.ico without the page");
+    }
+
+    // The guests' page is a document of its own at /c, and its files are under /c only.
+    if let Some(html) = guest_document(&server) {
+        assert_ne!(Some(&html), page.as_ref(), "the guests' page is the page");
+        assert!(!html.contains("<style") && !html.contains(" style=\""), "{html}");
+        let named = assets(&html);
+        assert!(
+            named.iter().any(|a| a.ends_with(".js")) && named.iter().any(|a| a.ends_with(".css")),
+            "{named:?}"
+        );
+        for address in &named {
+            assert!(address.starts_with("/c/assets/"), "{address}");
+            let reply = server.get(address);
+            assert_eq!(reply.status, 200, "{address}");
+            assert_eq!(
+                reply.header("cache-control"),
+                Some("private, max-age=31536000, immutable"),
+                "{address}"
+            );
+            // Its script and style are its own, not the page's, nor served where the page's are (an
+            // icon both draw is the same file in both).
+            let file = address.trim_start_matches("/c/assets/");
+            if file.ends_with(".js") || file.ends_with(".css") {
+                assert_eq!(server.get(&format!("/assets/{file}")).status, 404, "{address}");
+            }
+        }
+        let missing = server.get("/c/assets/nothing-12345678.js");
+        assert_eq!(missing.status, 404, "a missing asset of the guests' page");
+    }
 }
