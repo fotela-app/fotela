@@ -209,6 +209,27 @@ fn a_reload_that_cannot_read_watch_json_says_why_and_the_folders_and_the_writer_
 }
 
 #[test]
+fn a_library_document_that_cannot_be_read_holds_the_import_back_and_the_writer_goes_on() {
+    // Each batch has stores of its own, and an encrypted data directory's read this document.
+    let sb = Sandbox::with(true);
+    let (writer, handle, phone) = start(&sb, 53);
+    wait_for_quiet(&handle);
+    let document = sb.data().join("meta").join(sb.family_folder()).join("library.json");
+    let kept = fs::read(&document).unwrap();
+    fs::write(&document, b"{ not json").unwrap();
+    put(&phone, "a.jpg", &photo(1));
+    wait_until(
+        "the reason in the status",
+        || writer.stopped() || handle.status()[0].problem.is_some(),
+        || format!("{:?}", handle.status()),
+    );
+    assert!(!writer.stopped(), "a damaged library.json stopped the writer");
+
+    fs::write(&document, kept).unwrap();
+    wait_for_assets(&sb, &handle, 1);
+}
+
+#[test]
 fn with_no_folder_a_reload_that_cannot_read_watch_json_is_said_on_the_handle() {
     let sb = Sandbox::new();
     let (inst, _) = open(&sb, 52, false);

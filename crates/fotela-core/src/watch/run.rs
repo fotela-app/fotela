@@ -372,7 +372,7 @@ fn pass(writer: &Writer, state: &mut State, stop: &AtomicBool, progress: &dyn Fn
             let cfg = folder.cfg.clone();
             let (lib, bytes) = (cfg.library_id.clone(), chunk.iter().flatten().map(|e| e.size).sum());
             // Kept until these wait themselves.
-            let applied = unchanged(writer, read, |inst| inst.stores_beside())
+            let applied = unchanged(writer, read, |inst| inst.stores_beside().map_err(refused))
                 .and_then(|stores| {
                     let Some(stores) = stores else { return Ok(None) };
                     let _promised = stores.promise(&lib, bytes)?.ok_or(Error::StorageBehind)?;
