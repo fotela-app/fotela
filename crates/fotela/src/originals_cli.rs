@@ -22,8 +22,8 @@ pub enum OriginalsCommand {
     /// server. While `fotela serve` runs, the page and `fotela operator state` say it.
     Status,
     /// Makes the folder in the storage this data directory's, on its new server or after it was
-    /// restored from a backup. A server that had it stops within a minute or so, and only the one
-    /// that has it deletes there. Stop the other server first where you can.
+    /// restored from a backup. A server that had it ends within a minute, or when the file it is
+    /// sending has gone, and deletes nothing there any more. Stop it first where you can.
     TakeOver,
 }
 
