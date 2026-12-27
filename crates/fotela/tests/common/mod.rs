@@ -167,7 +167,7 @@ impl Cli {
             // the waits the login tests measure.
             .env(
                 "FOTELA_DEBUG_TUNING",
-                "batch_files=4,durable=0,segment_max_records=3,password_memory_kib=64,password_passes=1",
+                "batch_files=4,durable=0,segment_max_records=3,password_memory_kib=64,password_passes=1,keyring_costs_nothing=1",
             )
             .env("FOTELA_DEBUG_ORIGINALS", "at_once")
             .env_remove("FOTELA_FAILPOINT");

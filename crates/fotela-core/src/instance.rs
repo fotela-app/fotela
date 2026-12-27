@@ -11,7 +11,7 @@ use fotela_protocol::{FORMAT_VERSION, InstanceDoc, InstanceId, LibraryDoc, Libra
 use fotela_store::lock_state::{cache_epoch_path, data_epoch_path, lease_epoch_path, read_epoch, record_epoch};
 use fotela_store::s3::{Access, Client, Patience};
 use fotela_store::{
-    BlobStore, DocScope, Durability, Fence, FsFamily, FsKind, Keys, Known, MetaStore, Passphrase, RealOps, RecoveryCode,
+    BlobStore, Cost, DocScope, Durability, Fence, FsFamily, FsKind, Keys, Known, MetaStore, Passphrase, RealOps, RecoveryCode,
     SealedStore, Storage, StoreError, Stores, Typed, Waits, fs_kind,
 };
 use std::cell::RefCell;
@@ -527,7 +527,12 @@ impl Instance {
             originals_elsewhere: false,
         };
         let Placement { cache_dir, .. } = place(root, &doc.instance_id, env, true)?;
-        let keys = encrypted.map(|(p, r)| Keys::create(root, p, r)).transpose()?;
+        // Never in a build that ships, whatever its environment says.
+        let cost = match cfg!(debug_assertions) && env.tuning.keyring_costs_nothing {
+            true => Cost::NONE,
+            false => Cost::REAL,
+        };
+        let keys = encrypted.map(|(p, r)| Keys::create(root, p, r, cost)).transpose()?;
         let store = open_store(root, &cache_dir, env, Fence::new(), keys)?;
         for dir in ["db", "derived"] {
             let p = cache_dir.join(dir);

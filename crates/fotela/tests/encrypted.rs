@@ -27,7 +27,10 @@ impl Bare {
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_fotela"))
             .args(args)
             .env("FOTELA_DATA", self.data())
-            .env("FOTELA_DEBUG_TUNING", "durable=0,password_memory_kib=64,password_passes=1")
+            .env(
+                "FOTELA_DEBUG_TUNING",
+                "durable=0,password_memory_kib=64,password_passes=1,keyring_costs_nothing=1",
+            )
             .stdin(std::fs::File::open(typed).unwrap())
             .output()
             .unwrap();
