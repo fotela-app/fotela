@@ -209,6 +209,10 @@ impl Job {
         let Some(target) = now.target.clone() else {
             return Err(Box::new(conflict("no backup folder is set")));
         };
+        // It holds no job yet, and says of itself what the desk would.
+        if now.copying_ahead() {
+            return Err(Box::new(conflict("a backup is running")));
+        }
         let ticket = desk.jobs.begin(kind, None).map_err(|running| Box::new(conflict(running)))?;
         now.restore.busy = Some(busy);
         let generation = now.generation;

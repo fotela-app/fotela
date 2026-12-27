@@ -12,9 +12,11 @@
 //! page once when an administrator asks (with the password again) and
 //! every day under `serve --empty-trash`, through the same round: each
 //! library in writer jobs of its own ([`trash::begin`], `step`, `finish`),
-//! after any backup that runs has ended ([`BackupDesk::purging`]), and not
-//! at all while a backup folder is set up and its newest backup is not known
-//! to be complete ([`BackupDesk::purge_refusal`]). Both take the desk, so no
+//! after any backup that takes its cut and pushes has ended
+//! ([`BackupDesk::purging`]), and not at all while a backup folder is set up
+//! and its newest backup is not known to be complete
+//! ([`BackupDesk::purge_refusal`]) or lacks a copy it lists
+//! ([`BackupDesk::copies_refusal`]). Both take the desk, so no
 //! two jobs overlap; the daily round, finding it taken, tries again within a
 //! minute, and kept from emptying by a backup, within the hour, recording
 //! a round again only when the reason has changed. No other route purges:
@@ -23,6 +25,7 @@
 //! [`trash::begin`]: fotela_core::trash::begin
 //! [`BackupDesk::purging`]: crate::backup::BackupDesk::purging
 //! [`BackupDesk::purge_refusal`]: crate::backup::BackupDesk::purge_refusal
+//! [`BackupDesk::copies_refusal`]: crate::backup::BackupDesk::copies_refusal
 
 use crate::auth::Identity;
 use crate::console::{Kind, MAX_FINDINGS, Ticket};
@@ -38,7 +41,7 @@ use fotela_core::trash::{self, EmptyReport};
 use fotela_core::{Error, Instance, VerifyOptions, VerifyReport, Writer};
 use fotela_protocol::Leftover;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn accepted() -> Response {
     (
@@ -314,17 +317,25 @@ impl Round {
 
 /// Empty the trash of every library of the list as it is now, holding the
 /// desk with `ticket`: what has been in it [`App::trash_retention_s`] or
-/// longer. Each library waits for a backup that runs (`purging`), and is not
-/// emptied while a backup keeps it from it (U6), or once the server is look only.
+/// longer. Each library waits for a backup that takes its cut and pushes
+/// (`purging`), and is not emptied while a backup keeps it from it (U6), or
+/// once the server is look only.
 async fn empty_all(app: &App, ticket: &Ticket) -> Round {
     let libraries = app.libraries.now();
     let total = libraries.len() as u64;
     let mut round = Round::default();
+    // When the newest backup's copies were last looked for: it runs restic and reads the folder.
+    let mut looked: Option<Instant> = None;
     for (n, lib) in libraries.iter().enumerate() {
         ticket.progress(n as u64, total);
         let slug = lib.slug.as_str();
         let _purging = app.backup.purging.lock().await;
-        if let Some(why) = kept_from_emptying(app) {
+        let mut kept = kept_from_emptying(app);
+        if kept.is_none() && looked.is_none_or(|at| at.elapsed() > Duration::from_secs(60)) {
+            looked = Some(Instant::now());
+            kept = app.backup.copies_refusal().await;
+        }
+        if let Some(why) = kept {
             let line = format!("trash: nothing more was emptied: {why}");
             app.backup.log(&line, "trash: nothing more was emptied");
             round.refused = Some(why);
@@ -428,7 +439,12 @@ async fn daily(app: &Arc<App>, refused: Option<&str>) -> Daily {
         Ok(true) => {}
         Err(_) => return Daily::Stopped,
     }
-    if let Some(why) = app.backup.purge_refusal().filter(|why| Some(why.as_str()) == refused) {
+    let mut kept = app.backup.purge_refusal();
+    if kept.is_none() && refused.is_some() {
+        // It may have been a copy that is missing, which only a look at the backup folder tells.
+        kept = app.backup.copies_refusal().await;
+    }
+    if let Some(why) = kept.filter(|why| Some(why.as_str()) == refused) {
         return Daily::Refused(why);
     }
     let ticket = match app.jobs.begin(Kind::Trash, None) {

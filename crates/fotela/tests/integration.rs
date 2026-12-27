@@ -15,6 +15,7 @@ mod backup_restore;
 mod backup_restore_routes;
 mod backup_routes;
 mod backup_serve;
+mod backup_storage;
 mod batch;
 mod case;
 mod cli;
