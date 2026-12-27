@@ -458,11 +458,8 @@ fn a_photo_that_could_not_be_put_back_is_tried_again_when_the_rest_had_to_wait()
     let (quiet, go) = (|_, _| {}, AtomicBool::new(false));
     let mut look = backup::look(&writer, &target, false, &quiet, &go).unwrap();
     // A file where the folder of the first one has to be.
-    let folder =
-        w.sb.data()
-            .join("originals")
-            .join(w.sb.family_folder())
-            .join(&last(&names[0])[..2]);
+    let first = w.sb.data().join(&look.lost()[0].file);
+    let folder = first.parent().unwrap().to_owned();
     let _ = fs::remove_dir(&folder);
     fs::write(&folder, b"").unwrap();
     let report = look.put_back(&target, &writer, &quiet, &go).unwrap();
@@ -511,4 +508,37 @@ fn damage_that_restic_has_is_passed_over_for_an_older_backup_with_copies() {
     all_done(&put_back(&w, &mut look), 1);
     assert_eq!(fs::read(&original).unwrap().len(), sound.len());
     verified(&w);
+}
+
+#[test]
+fn what_else_comes_in_has_room_while_a_library_is_put_back_and_goes_first_when_it_had_none() {
+    let Some((w, names, two)) = six_large() else { return };
+    for name in &names {
+        w.storage().set_file(name, None);
+    }
+    // Nobody moves them here, so what is let in stays.
+    let inst = w.open_with(|env| {
+        env.storage.originals = OriginalsChoice::Moved;
+        env.tuning.originals_pause_ms = 5;
+        env.tuning.originals_waiting_bytes = Some(2 * two);
+    });
+    let (target, stores) = (inst.backup_target().unwrap().unwrap(), inst.stores_beside().unwrap());
+    let lib = stores.libraries().unwrap()[0].library_id.clone();
+    let writer = Writer::start(inst);
+    let (quiet, go) = (|_, _| {}, AtomicBool::new(false));
+    let mut look = backup::look(&writer, &target, false, &quiet, &go).unwrap();
+    let report = look.put_back(&target, &writer, &quiet, &go).unwrap();
+    assert_eq!((report.done, report.ended.is_some()), (2, true), "{report:?}");
+    // The other half is an upload's.
+    let upload = stores.promise(&lib, two / 2).unwrap().expect("there is room for an upload");
+    assert!(stores.promise(&lib, two).unwrap().is_none(), "and none for a larger one");
+    drop(upload);
+
+    for one in stores.waiting(&lib).unwrap() {
+        stores.move_original(&lib, &one.original).unwrap();
+    }
+    let report = look.put_back(&target, &writer, &quiet, &go).unwrap();
+    assert_eq!((report.done, report.ended.is_some()), (0, true), "{report:?}");
+    assert!(stores.promise(&lib, two).unwrap().is_some(), "the larger one goes first");
+    writer.shutdown();
 }

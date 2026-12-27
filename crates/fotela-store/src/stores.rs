@@ -10,7 +10,7 @@ use crate::vectors::Tables;
 use crate::{
     BlobRead, BlobStat, BlobStore, Capabilities, Committed, DerivedStore, DocScope, Durability, ExternalStore, Fence,
     JournalEntry, JournalInfo, Keys, Known, MetaStore, Moved, NameHint, Owner, PlainStore, Promised, Result, SealedStore,
-    SearchFolder, SegmentText, SessionsFile, Staged, StoreError, UploadArea, UploadId, Waiting, Waits,
+    SearchFolder, SegmentText, SessionsFile, Staged, StoreError, Turn, UploadArea, UploadId, Waiting, Waits,
 };
 use crate::{FsChecks, ProbeOps, probe_dir};
 use fotela_protocol::{AssetId, ContentHash, LibraryDoc, LibraryId, Locator, SidecarKey};
@@ -373,8 +373,17 @@ impl Stores {
     /// Room for `bytes` more in `lib` among the originals that wait for the storage; none while too
     /// many wait. Where originals stay in the data directory there is always room.
     pub fn promise(&self, lib: &LibraryId, bytes: u64) -> Result<Option<Promised>> {
+        self.promise_in(lib, bytes, Turn::Usual)
+    }
+
+    /// The same for one that lets what else comes in go first ([`Turn::Last`]).
+    pub fn promise_last(&self, lib: &LibraryId, bytes: u64) -> Result<Option<Promised>> {
+        self.promise_in(lib, bytes, Turn::Last)
+    }
+
+    fn promise_in(&self, lib: &LibraryId, bytes: u64, turn: Turn) -> Result<Option<Promised>> {
         match self.stored() {
-            Some(store) if self.has_storage(lib) => store.promise(bytes),
+            Some(store) if self.has_storage(lib) => store.promise(bytes, turn),
             _ => Ok(Some(Promised::default())),
         }
     }

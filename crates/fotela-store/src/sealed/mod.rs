@@ -35,7 +35,7 @@ use crate::{
 };
 use folder::Folder;
 pub use keys::{KEYRING, Keys};
-pub use originals::{Known, Moved, Promised, Storage};
+pub use originals::{Known, Moved, Promised, Storage, Turn};
 pub use owner::{InFolder, Owner};
 
 /// What the storage has yet to do.
@@ -268,12 +268,13 @@ impl SealedStore {
     }
 
     /// See [`Storage::promise`].
-    pub fn promise(&self, bytes: u64) -> Result<Option<Promised>> {
+    pub fn promise(&self, bytes: u64, turn: Turn) -> Result<Option<Promised>> {
         let Some(storage) = &self.storage else {
             return Ok(Some(Promised::default()));
         };
         storage.promise(
             bytes,
+            turn,
             || self.waits().map(|w| w.bytes + w.sent_bytes),
             || Ok(space_at(&self.root)?.map(|(free, _)| free)),
         )

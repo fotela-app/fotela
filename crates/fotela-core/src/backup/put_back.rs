@@ -1061,7 +1061,7 @@ fn batch(source: &PutBackSource, wanted: &mut VecDeque<Wanted>) -> Result<Option
             break;
         }
         if w.is_original() {
-            let Some(promised) = source.stores().promise(&w.library, size)? else {
+            let Some(promised) = source.stores().promise_last(&w.library, size)? else {
                 break;
             };
             room.push(promised);

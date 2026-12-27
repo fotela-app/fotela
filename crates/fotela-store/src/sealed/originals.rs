@@ -48,6 +48,8 @@ pub struct Storage {
     promised: AtomicU64,
     /// Held while it is judged whether one more is let in.
     judging: Mutex<()>,
+    /// When somebody was last told to come later. Who puts files back lets them go first.
+    turned_away: Mutex<Option<Instant>>,
     at_once: bool,
 }
 
@@ -57,6 +59,20 @@ fn usual_limit(room: Option<u64>) -> u64 {
     const MOST: u64 = 10_000_000_000;
     room.map_or(MOST, |room| MOST.min(room / 5))
 }
+
+/// Whose file is to wait for the storage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Turn {
+    /// A person's, a watched folder's, another service's.
+    Usual,
+    /// One that is put back from a backup. There may be a whole library of them, for days, and what
+    /// else comes in goes first: they fill no more than half of what may wait, and nothing for as long
+    /// as [`GIVES_WAY`] after another was told to come later.
+    Last,
+}
+
+/// Longer than an upload that was told to come later stays away (30 seconds).
+const GIVES_WAY: Duration = Duration::from_secs(90);
 
 /// Room for a file among those that wait for the storage, kept until this is dropped. By then the
 /// file waits, or does not come.
@@ -87,6 +103,7 @@ impl Storage {
             limit: None,
             promised: AtomicU64::new(0),
             judging: Mutex::default(),
+            turned_away: Mutex::default(),
             at_once: false,
         })
     }
@@ -174,6 +191,7 @@ impl Storage {
     pub fn promise(
         self: &Arc<Self>,
         bytes: u64,
+        turn: Turn,
         waiting: impl FnOnce() -> Result<u64>,
         free: impl FnOnce() -> Result<Option<u64>>,
     ) -> Result<Option<Promised>> {
@@ -183,7 +201,16 @@ impl Storage {
         let waiting = waiting()?;
         let limit = self.limit_now(waiting, free)?;
         let before = waiting.saturating_add(promised);
+        let mut turned_away = self.turned_away.lock().unwrap();
+        let limit = match turn {
+            Turn::Usual => limit,
+            Turn::Last if turned_away.is_some_and(|at| at.elapsed() < GIVES_WAY) => return Ok(None),
+            Turn::Last => limit / 2,
+        };
         if before > 0 && before.saturating_add(bytes) > limit {
+            if turn == Turn::Usual {
+                *turned_away = Some(Instant::now());
+            }
             return Ok(None);
         }
         self.promised.fetch_add(bytes, Ordering::SeqCst);
