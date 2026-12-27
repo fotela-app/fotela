@@ -151,6 +151,7 @@ impl LibraryFaces {
         match &looked {
             Ok(Looked::Stored(_) | Looked::Gone) => {}
             Ok(Looked::Unreadable(_)) => self.pass_over(&c),
+            Err(e) if e.is_storage_away() => self.put_last(c),
             Ok(Looked::Helper(_) | Looked::Nothing) | Err(_) => self.give_back(c),
         }
         looked
@@ -238,6 +239,14 @@ impl LibraryFaces {
         self.found.insert(c.content_hash.clone(), entry);
         self.let_go(c);
         Ok(Looked::Stored(count))
+    }
+
+    /// The original of a photo that is out cannot be had now. It is tried again after the others,
+    /// so that one the storage never gives does not hold them up.
+    fn put_last(&mut self, c: FaceCandidate) {
+        if self.no_longer_out(&c) {
+            self.todo.push_back(c);
+        }
     }
 
     /// Nothing came of a photo that is out: it is the next one again.

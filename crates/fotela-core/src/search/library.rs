@@ -165,6 +165,7 @@ impl LibraryVectors {
         match &embedded {
             Ok(Embedded::Stored | Embedded::Gone) => {}
             Ok(Embedded::Unreadable(_)) => self.pass_over(&c),
+            Err(e) if e.is_storage_away() => self.put_last(c),
             Ok(Embedded::Helper(_) | Embedded::Nothing) | Err(_) => self.give_back(c),
         }
         embedded
@@ -263,6 +264,14 @@ impl LibraryVectors {
             self.done += 1;
         }
         Ok(Embedded::Stored)
+    }
+
+    /// The original of a photo that is out cannot be had now. It is tried again after the others,
+    /// so that one the storage never gives does not hold them up.
+    fn put_last(&mut self, c: SearchCandidate) {
+        if self.no_longer_out(&c) {
+            self.todo.push_back(c);
+        }
     }
 
     /// Nothing came of a photo that is out: it is the next one again.

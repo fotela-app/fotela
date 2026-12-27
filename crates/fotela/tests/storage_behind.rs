@@ -179,13 +179,10 @@ fn while_the_storage_is_away_an_original_is_to_be_asked_for_later_and_the_rest_g
     drop(server);
     let on = [("FOTELA_DEBUG_ORIGINALS", OsStr::new("on"))];
     let status = || cli.run_with(&["--json", "originals", "status"], &on);
-    let unknown = status();
-    assert_eq!((unknown.code, &unknown.json()["waiting"]), (1, &json!(1)));
-    assert!(unknown.json()["problem"].is_string());
+    assert_eq!(status().code, 2);
     storage.trouble(Trouble::default());
     let known = status();
     assert_eq!((known.code, &known.json()["waiting"]), (1, &json!(1)));
-    assert_eq!(known.json().get("problem"), None);
     let server = start(&cli);
     moved(&cli, 2);
     drop(server);

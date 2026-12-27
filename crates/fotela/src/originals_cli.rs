@@ -70,30 +70,29 @@ struct Status {
     waiting_bytes: u64,
     /// Files in the storage that are still to be deleted.
     to_delete: u64,
-    /// Why the storage could not be asked. Some that wait may be there.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    problem: Option<String>,
 }
 
-/// `false`: something is not in the storage yet, or nobody can say.
+/// `false`: something is not in the storage yet.
 pub fn status(inst: &Instance, json: bool) -> Result<bool, Failure> {
     let found = inst.originals_waiting()?;
     let storage = found.is_some();
     let (waits, problem) = found.unwrap_or_default();
+    if let Some(why) = problem {
+        let most = waits.originals;
+        return Err(Failure::Usage(format!(
+            "the storage cannot be asked: {why}; {most} originals lie here, and some of them may be there too"
+        )));
+    }
     let status = Status {
         storage,
         waiting: waits.originals,
         waiting_bytes: waits.bytes,
         to_delete: waits.leaving,
-        problem,
     };
     print(json, &status, || {
         if !storage {
             println!("Originals stay in the data directory.");
             return;
-        }
-        if let Some(why) = &status.problem {
-            println!("the storage cannot be asked: {why}");
         }
         match status.waiting {
             0 => println!("Every original is in the storage."),
@@ -103,7 +102,7 @@ pub fn status(inst: &Instance, json: bool) -> Result<bool, Failure> {
             println!("{} files are still to be deleted in the storage.", status.to_delete);
         }
     });
-    Ok(status.waiting == 0 && status.problem.is_none())
+    Ok(status.waiting == 0)
 }
 
 /// `false`: originals cannot be kept there.

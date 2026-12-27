@@ -21,7 +21,11 @@ const PATIENCE: Patience = Patience {
 };
 
 fn open(disk: &Disk, access: Access) -> Stores {
-    let client = Client::new(access, PATIENCE).unwrap();
+    open_with(disk, access, PATIENCE)
+}
+
+fn open_with(disk: &Disk, access: Access, patience: Patience) -> Stores {
+    let client = Client::new(access, patience).unwrap();
     SealedStore::open(disk.root(), disk.root(), Durability::Flush, Fence::new(), disk.keys.clone())
         .and_then(|store| store.with_storage(Some(Storage::new(client))))
         .and_then(Stores::sealed)
@@ -358,7 +362,11 @@ fn a_thread_that_may_not_wait_for_a_storage_panics_when_it_asks() {
 
 #[test]
 fn a_silent_storage_holds_up_one_reader_at_a_time_and_is_used_again_once_it_answers() {
-    let (storage, disk, stores) = begin();
+    let (storage, disk, _) = begin();
+    // Long enough that all those below come before it is tried again.
+    let piece = Duration::from_secs(3);
+    let patience = Patience { piece, ..PATIENCE };
+    let stores = open_with(&disk, storage.access("photos"), patience);
     let loc = put(&stores, &disk.lib, b"a photo", 0).locator;
     stores.move_original(&disk.lib, &loc).unwrap();
     storage.trouble(Trouble {
@@ -375,7 +383,7 @@ fn a_silent_storage_holds_up_one_reader_at_a_time_and_is_used_again_once_it_answ
     }
     assert_eq!(storage.connections(), asked, "they were told at once");
     storage.trouble(Trouble::default());
-    std::thread::sleep(PATIENCE.piece / 3);
+    std::thread::sleep(piece / 3);
     assert_eq!(read(&stores, &disk.lib, &loc).unwrap(), b"a photo");
 }
 

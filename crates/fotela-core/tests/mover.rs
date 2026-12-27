@@ -504,3 +504,21 @@ fn a_picture_that_breaks_off_on_the_way_is_the_storages_fault_and_not_the_photos
     storage(&sb).trouble(Trouble::default());
     assert!(viewer.thumbnail(&asset, ThumbSize::Tile).unwrap().is_some());
 }
+
+#[test]
+fn a_picture_that_comes_in_scraps_over_many_connections_is_still_made() {
+    let sb = Sandbox::stored();
+    sb.write("a.jpg", &photo_jpeg(&JpegSpec::default(), 480, 360));
+    let inst = open(&sb, 200);
+    inst.import("family", &sb.src()).unwrap();
+    let viewer = Viewer::beside(&inst).unwrap();
+    let writer = Writer::start(inst);
+    let _mover = start(&writer).unwrap();
+    wait_for("it to leave", || here(&sb) == 0);
+    storage(&sb).trouble(Trouble {
+        cut_reads: Some(100),
+        ..Default::default()
+    });
+    let made = viewer.thumbnail(&sb.asset_ids()[0], ThumbSize::Tile).unwrap();
+    assert!(made.is_some());
+}

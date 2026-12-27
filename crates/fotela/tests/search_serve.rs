@@ -11,6 +11,7 @@
 
 use crate::common::*;
 use fotela_media::search::KNOWN;
+use fotela_store::s3::pretend::Trouble;
 use serde_json::{Value, json};
 use std::ffi::OsStr;
 use std::time::{Duration, Instant};
@@ -213,6 +214,49 @@ fn a_photo_is_found_by_its_description_once_the_server_has_given_it_a_vector() {
     let limited = get_ok(&server, "/api/v1/libraries/family/search?q=three%20men&limit=1", &admin);
     assert_eq!(names(&limited), whole[..1]);
     assert_eq!(limited["more"], false, "the limit bounds the whole search");
+}
+
+#[test]
+fn photos_whose_storage_is_away_are_not_passed_over_and_get_their_vectors_when_it_is_back() {
+    let cli = Cli::with_storage();
+    let storage = cli.storage.as_ref().unwrap();
+    for known in &KNOWN {
+        cli.write(&format!("known/{}", known.file), known.jpeg);
+    }
+    cli.import().ok();
+    let away = Trouble {
+        away: true,
+        ..Default::default()
+    };
+    storage.trouble(away);
+    let helper = stand_in();
+    let env = [
+        ("FOTELA_SEARCH_DIR", helper.path().as_os_str()),
+        ("FOTELA_DEBUG_TUNING", OsStr::new(crate::storage_behind::TUNED)),
+        ("FOTELA_DEBUG_ORIGINALS", OsStr::new("on")),
+    ];
+    let (server, captured) = Server::start_captured(&cli, &[], &env);
+    let admin = server.setup("anna", "Anna", "anna-password-1");
+    // More often than a photo may fail on the helper.
+    std::thread::sleep(Duration::from_secs(4));
+    let state = get_ok(&server, "/api/v1/libraries/family/search/state", &admin);
+    let progress = &state["progress"];
+    assert_eq!(
+        (&progress["done"], &progress["passed_over"]),
+        (&json!(0), &json!(0)),
+        "{state}"
+    );
+    storage.trouble(Trouble::default());
+    let state = indexed(&server, &admin);
+    let progress = &state["progress"];
+    assert_eq!(
+        progress["done"].as_u64().unwrap() + progress["passed_over"].as_u64().unwrap(),
+        progress["total"]
+    );
+    assert!(progress["done"].as_u64() >= Some(KNOWN.len() as u64), "{state}");
+    drop(server);
+    let said = String::from_utf8(captured.finish()).unwrap();
+    assert!(said.matches("trying again later").count() >= 3, "{said}");
 }
 
 #[test]

@@ -45,6 +45,7 @@ pub struct MoverHandle {
     stop: Arc<AtomicBool>,
     problem: Arc<Mutex<Option<String>>>,
     stores: Arc<Stores>,
+    pause: Duration,
     thread: JoinHandle<()>,
 }
 
@@ -82,6 +83,7 @@ impl MoverHandle {
             stop,
             problem,
             stores,
+            pause,
             thread,
         }))
     }
@@ -96,6 +98,11 @@ impl MoverHandle {
             waits: self.stores.waits()?,
             problem,
         })
+    }
+
+    /// How long anybody waits before trying a storage again that is away.
+    pub fn pause(&self) -> Duration {
+        self.pause
     }
 
     /// Has it look again now: some originals may be used up.

@@ -1504,6 +1504,11 @@ impl Worker {
                         library.errors = 0;
                         embedded
                     }
+                    Err(e) if e.is_storage_away() => {
+                        eprintln!("search: {e}; trying again later");
+                        let pause = app.mover.as_ref().map_or(REFRESH, |mover| mover.pause());
+                        return Ok(Some(pause));
+                    }
                     Err(e) => {
                         // The photo is passed over; after a few in a row, the library's vectors
                         // cannot be written: everything is read again a minute later.
