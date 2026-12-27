@@ -666,6 +666,7 @@ fn a_copy_is_a_library_of_its_own_with_its_index_in_it() {
             &to,
             Some(&theirs),
             &Copying {
+                waiting: &|_| {},
                 progress: &|p| *last.lock().unwrap() = p,
                 stop: &AtomicBool::new(false),
             },
@@ -686,6 +687,7 @@ fn a_copy_that_is_stopped_says_so_and_leaves_no_library_behind() {
     let at = w.push();
     let to = w.sb.dir.path().join("copy");
     let how = Copying {
+        waiting: &|_| {},
         progress: &|_| {},
         stop: &AtomicBool::new(true),
     };

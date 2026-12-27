@@ -456,6 +456,45 @@ fn originals_of(table: &toml::Table) -> Result<Option<OriginalsSettings>> {
     }))
 }
 
+/// The `[originals]` table that says `settings`.
+fn originals_table(settings: &OriginalsSettings) -> Result<toml::Value> {
+    let key_file = (settings.key_file.to_str())
+        .ok_or_else(|| Error::Rejected(format!("{}: the name is not UTF-8", settings.key_file.display())))?;
+    let texts = [
+        ("endpoint", settings.endpoint.as_str()),
+        ("region", &settings.region),
+        ("bucket", &settings.bucket),
+        ("folder", &settings.folder),
+        ("key_file", key_file),
+    ];
+    let mut table: toml::Table = texts.into_iter().map(|(key, text)| (key.to_owned(), text.into())).collect();
+    if let Some(gb) = settings.waiting_gb {
+        table.insert("waiting_gb".into(), toml::Value::Integer(gb as i64));
+    }
+    Ok(table.into())
+}
+
+/// `settings` as they are read once they were written.
+pub(crate) fn checked_originals(settings: &OriginalsSettings) -> Result<OriginalsSettings> {
+    let table = toml::Table::from_iter([(ORIGINALS.to_owned(), originals_table(settings)?)]);
+    originals_of(&table)?.ok_or_else(|| damaged("[originals] was not written"))
+}
+
+/// The `[originals]` table of a `config.toml` that is in no data directory yet.
+pub(crate) fn originals_settings_in(bytes: &[u8]) -> Result<Option<OriginalsSettings>> {
+    found_in(bytes, ORIGINALS, originals_of)
+}
+
+/// The file `bytes` with the `[originals]` table `settings`, or without one.
+pub(crate) fn with_originals(bytes: &[u8], settings: Option<&OriginalsSettings>) -> Result<Vec<u8>> {
+    let (head, mut table) = parse(bytes)?;
+    table.remove(ORIGINALS);
+    if let Some(settings) = settings {
+        table.insert(ORIGINALS.to_owned(), originals_table(settings)?);
+    }
+    render(&head, &table)
+}
+
 /// What `table` fixes: its `[fixed]` table, and with `[operator]` also where `serve` listens. That is
 /// the only thing `serve` saves in this file, which is then its operator's alone to write.
 fn fixed_of(table: &toml::Table) -> Result<FixedSettings> {

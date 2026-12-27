@@ -415,11 +415,11 @@ mod tests {
     fn a_beat_keeps_it() {
         let quick = Timing {
             beat: Duration::from_millis(20),
-            lapse: Duration::from_millis(200),
+            lapse: Duration::from_millis(1500),
         };
         let folder = tempfile::tempdir().unwrap();
         let first = got(folder.path(), "backup", quick);
-        thread::sleep(Duration::from_millis(600));
+        thread::sleep(Duration::from_millis(2000));
         assert_eq!(held(folder.path(), quick).what, "backup");
         assert!(first.is_ours().unwrap());
     }

@@ -383,11 +383,7 @@ impl Copied {
                 });
             }
         });
-        let state = desk.state.into_inner().unwrap();
-        match state.fatal {
-            Some(e) => Err(e),
-            None => Ok(state.got),
-        }
+        desk.end()
     }
 
     /// An error is one that ends the backup.
@@ -397,7 +393,7 @@ impl Copied {
         one: &Named,
         mut needs_storage: bool,
         what: Work,
-        desk: &Desk,
+        desk: &Desk<Got>,
         stop: &AtomicBool,
     ) -> Result<Got> {
         let Original {
@@ -455,30 +451,55 @@ impl Copied {
 }
 
 /// What those who copy share.
-struct Desk {
+pub(super) struct Desk<T> {
     pause: Duration,
     /// So many at the beginning need no storage.
     here: usize,
-    state: Mutex<State>,
+    state: Mutex<State<T>>,
 }
 
-struct State {
+pub(super) struct State<T> {
     next: usize,
-    away: bool,
+    pub away: bool,
     failures: u32,
     /// Nobody asks the storage before then.
     until: Option<Instant>,
-    fatal: Option<Error>,
-    got: Vec<Got>,
+    pub fatal: Option<Error>,
+    pub got: Vec<T>,
     progress: Progress,
 }
 
-impl Desk {
-    fn lock(&self) -> MutexGuard<'_, State> {
+impl<T> Desk<T> {
+    /// For work that all needs the storage. `got`: what stands for each until it is done.
+    pub fn new(pause: Duration, got: Vec<T>) -> Self {
+        Desk {
+            pause,
+            here: 0,
+            state: Mutex::new(State {
+                next: 0,
+                away: false,
+                failures: 0,
+                until: None,
+                fatal: None,
+                got,
+                progress: Progress::default(),
+            }),
+        }
+    }
+
+    pub fn end(self) -> Result<Vec<T>> {
+        let state = self.state.into_inner().unwrap();
+        match state.fatal {
+            Some(e) => Err(e),
+            None => Ok(state.got),
+        }
+    }
+
+    pub fn lock(&self) -> MutexGuard<'_, State<T>> {
         self.state.lock().unwrap()
     }
 
-    fn next(&self) -> Option<usize> {
+    pub fn next(&self) -> Option<usize> {
         let mut state = self.lock();
         if state.fatal.is_some() || state.next == state.got.len() || (state.away && state.next >= self.here) {
             return None;
@@ -488,18 +509,18 @@ impl Desk {
     }
 
     /// Nothing more is done, or nothing for which the storage is needed.
-    fn is_over(&self, needs_storage: bool) -> bool {
+    pub fn is_over(&self, needs_storage: bool) -> bool {
         let state = self.lock();
         state.fatal.is_some() || (state.away && needs_storage)
     }
 
-    fn worked(&self) {
+    pub fn worked(&self) {
         let mut state = self.lock();
         (state.failures, state.until) = (0, None);
     }
 
     /// Several that fail at the same time are one failure.
-    fn failed(&self) {
+    pub fn failed(&self) {
         let mut state = self.lock();
         let now = Instant::now();
         if state.until.is_none_or(|until| now >= until) {
@@ -510,7 +531,7 @@ impl Desk {
     }
 
     /// Until the storage may be asked again; whether that took any time.
-    fn wait(&self, stop: &AtomicBool) -> bool {
+    pub fn wait(&self, stop: &AtomicBool) -> bool {
         let mut waited = false;
         loop {
             let left = {

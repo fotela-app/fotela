@@ -20,16 +20,16 @@ fn go() -> AtomicBool {
     AtomicBool::new(false)
 }
 
-struct World {
-    sb: Sandbox,
+pub struct World {
+    pub sb: Sandbox,
     tool: BackupTool,
-    tool_dir: Option<PathBuf>,
+    pub tool_dir: Option<PathBuf>,
     opens: std::cell::Cell<u128>,
 }
 
 impl World {
     /// `n` photos in a storage, and a backup folder.
-    fn new(n: u32) -> Option<World> {
+    pub fn new(n: u32) -> Option<World> {
         World::with(n, OriginalsChoice::AtOnce)
     }
 
@@ -75,19 +75,19 @@ impl World {
         inst.backup_record(&doc).unwrap();
     }
 
-    fn folder(&self) -> PathBuf {
+    pub fn folder(&self) -> PathBuf {
         self.sb.dir.path().join("backup")
     }
 
-    fn open(&self) -> Instance {
+    pub fn open(&self) -> Instance {
         self.open_with(|_| ())
     }
 
-    fn open_with(&self, change: impl FnOnce(&mut Env)) -> Instance {
+    pub fn open_with(&self, change: impl FnOnce(&mut Env)) -> Instance {
         self.open_at(&self.sb.data(), change)
     }
 
-    fn open_at(&self, data: &Path, change: impl FnOnce(&mut Env)) -> Instance {
+    pub fn open_at(&self, data: &Path, change: impl FnOnce(&mut Env)) -> Instance {
         self.opens.set(self.opens.get() + 1);
         let plain = env(self.opens.get());
         let mut env = Env {
@@ -105,12 +105,12 @@ impl World {
         Instance::open(data, env).unwrap()
     }
 
-    fn storage(&self) -> &Pretend {
+    pub fn storage(&self) -> &Pretend {
         self.sb.storage.as_ref().unwrap()
     }
 
     /// The storage's name of the original called `name`.
-    fn there(&self, name: &str) -> String {
+    pub fn there(&self, name: &str) -> String {
         let names = self.storage().originals();
         names.into_iter().find(|n| n.ends_with(name)).unwrap()
     }
@@ -129,13 +129,13 @@ impl World {
             .collect()
     }
 
-    fn copy(&self, name: &str) -> PathBuf {
+    pub fn copy(&self, name: &str) -> PathBuf {
         let folder = self.folder().join("originals");
         folder.join(list(&folder).into_iter().find(|n| n.ends_with(name)).unwrap())
     }
 
     /// What the storage has, named as the copies are.
-    fn stored(&self) -> BTreeMap<String, Vec<u8>> {
+    pub fn stored(&self) -> BTreeMap<String, Vec<u8>> {
         let names = self.storage().originals().into_iter();
         names
             .map(|name| {
@@ -167,7 +167,7 @@ impl World {
         list
     }
 
-    fn push(&self) -> Report {
+    pub fn push(&self) -> Report {
         push(&self.open(), &quietly).unwrap()
     }
 }
@@ -182,7 +182,7 @@ fn push(inst: &Instance, progress: &(dyn Fn(Step, Progress) + Sync)) -> Result<R
     inst.backup_begin()?.with(copied).run(progress, &go())
 }
 
-fn is_whole(report: &Report) {
+pub fn is_whole(report: &Report) {
     assert!(report.complete, "{report:?}");
     assert_eq!(report.problems, []);
 }
@@ -192,7 +192,7 @@ fn wrongs(report: &Report) -> Vec<&str> {
     report.problems.iter().map(|p| p.wrong.as_str()).collect()
 }
 
-fn flipped(bytes: &[u8]) -> Vec<u8> {
+pub fn flipped(bytes: &[u8]) -> Vec<u8> {
     let mut bytes = bytes.to_vec();
     let middle = bytes.len() / 2;
     bytes[middle] ^= 1;
@@ -1060,7 +1060,11 @@ fn restore_and(
     originals: Option<OriginalsTo>,
     progress: &(dyn Fn(Progress) + Sync),
 ) -> Result<RestoreReport> {
-    let how = Copying { progress, stop: &go() };
+    let how = Copying {
+        progress,
+        waiting: &|_| {},
+        stop: &go(),
+    };
     backup::restore_with(another_computer(w), options(w, to, originals), &how)
 }
 
@@ -1074,7 +1078,7 @@ fn another_computer(w: &World) -> Env {
     }
 }
 
-fn options(w: &World, to: &Path, originals: Option<OriginalsTo>) -> RestoreOptions {
+pub fn options(w: &World, to: &Path, originals: Option<OriginalsTo>) -> RestoreOptions {
     RestoreOptions {
         from: w.folder(),
         target: to.to_owned(),
@@ -1099,7 +1103,7 @@ fn lose_the_storage(w: &World) {
 }
 
 /// The originals of a data directory, by the last part of their names.
-fn originals_in(data: &Path) -> BTreeMap<String, Vec<u8>> {
+pub fn originals_in(data: &Path) -> BTreeMap<String, Vec<u8>> {
     let folder = data.join("originals");
     list(&folder)
         .into_iter()

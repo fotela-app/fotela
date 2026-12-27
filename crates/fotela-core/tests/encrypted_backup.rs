@@ -262,6 +262,7 @@ fn a_copy_made_by_the_server_opens_with_the_passphrase_of_today() {
     let keyring = w.sb.data().join("keys/keyring");
     let before = fs::read(&keyring).unwrap();
     let how = Copying {
+        waiting: &|_| {},
         progress: &|_| {},
         stop: &AtomicBool::new(false),
     };

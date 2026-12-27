@@ -119,7 +119,10 @@ impl World {
     }
 
     fn ended(&self, kind: &str) -> Value {
-        until("the job did not end", || self.get("/api/admin/jobs").get("running").is_none());
+        // A backup that copies originals ahead is in the list of jobs only after that.
+        until("the job did not end", || {
+            self.get("/api/backup").get("running").is_none() && self.get("/api/admin/jobs").get("running").is_none()
+        });
         self.get("/api/admin/jobs")["last"][kind].clone()
     }
 

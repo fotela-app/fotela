@@ -14,6 +14,7 @@ mod originals;
 mod push;
 mod put_back;
 mod restore;
+mod restore_storage;
 
 use crate::{Error, Instance, Result, io_err};
 use fotela_protocol::backup::{BACKUP_DOC, BACKUP_VERSION, BackupTags, Part};
@@ -25,7 +26,11 @@ pub use keep::{Backup, Figures, Kept, Listed, ListedPart, Listing, Plan, Pruned,
 pub use originals::{Ahead, Copied, ToFetch};
 pub use push::{Begun, Problem, Report, Step};
 pub use put_back::{Look, Lost, PutBack, look};
-pub use restore::{Asked, Copying, OriginalsTo, RestoreOptions, RestoreReport, Watched, restore, restore_look, restore_with};
+pub use restore::{
+    Asked, Copying, OriginalsPlace, OriginalsTo, RestoreOptions, RestoreReport, ToStorage, Watched, restore, restore_look,
+    restore_storage_look, restore_with,
+};
+pub use restore_storage::{InStorage, Whose};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 

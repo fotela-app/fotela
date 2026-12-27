@@ -706,6 +706,72 @@ fn a_restored_copy_keeps_its_originals_itself_and_asks_no_storage() {
 }
 
 #[test]
+fn the_command_restores_into_the_storage_of_the_backup_and_into_another_folder() {
+    let Some(tool) = restic() else { return };
+    let cli = Cli::with_storage();
+    let repo = cli.dir.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    let s = Set { cli, tool, repo };
+    s.cli
+        .run(&["import", s.cli.src().to_str().unwrap(), "--library", "family"])
+        .ok();
+    s.cli.run(&["backup", "set", s.repo.to_str().unwrap()]).ok();
+    s.push();
+    let storage = s.cli.storage.as_ref().unwrap();
+    let (there, access) = (storage.originals(), storage.access("elsewhere"));
+    let restore = |name: &str, extra: &[&str]| {
+        let target = s.copy(name);
+        let from = [
+            "backup",
+            "restore",
+            "--from",
+            s.repo.to_str().unwrap(),
+            target.to_str().unwrap(),
+        ];
+        let tuning = "durable=0,password_memory_kib=64,password_passes=1,restore_wait_ms=1000";
+        let args = [&from[..], &["--originals", "storage"], extra].concat();
+        let run = s
+            .cli
+            .run_with(&args, &[("FOTELA_DEBUG_TUNING", std::ffi::OsStr::new(tuning))]);
+        (target.clone(), run.ok())
+    };
+    let key = s.cli.dir.path().join("storage-key");
+    let elsewhere = [
+        "--endpoint",
+        &access.endpoint,
+        "--bucket",
+        &access.bucket,
+        "--folder",
+        "elsewhere",
+    ];
+    let (copy, said) = restore(
+        "copy",
+        &[&elsewhere[..], &["--key-file", key.to_str().unwrap(), "--full"]].concat(),
+    );
+    let count = there.len();
+    let sent = format!("in folder elsewhere of bucket bucket: 0 were there, {count} were sent");
+    assert!(said.stdout.contains(&sent), "{}", said.stdout);
+    assert!(said.stdout.contains("config.toml.restored"), "{}", said.stdout);
+    assert!(
+        said.stderr.contains(&format!("--full: at the end {count} originals")),
+        "{}",
+        said.stderr
+    );
+    assert!(!said.stderr.contains("waiting"), "nobody had it: {}", said.stderr);
+    on(&s.cli, &copy, &["verify", "--full"]).ok();
+    assert_eq!(storage.originals().len(), 2 * count);
+
+    let (_, said) = restore("copy2", &["--take-over"]);
+    let sent = format!("in folder photos of bucket bucket: {count} were there, 0 were sent");
+    assert!(said.stdout.contains(&sent), "{}", said.stdout);
+    assert!(said.stderr.contains("waiting 1 seconds"), "{}", said.stderr);
+    assert!(!said.stdout.contains("config.toml.restored"), "{}", said.stdout);
+    for text in [&said.stdout, &said.stderr] {
+        assert!(!text.contains(&access.key_id) && !text.contains(&*access.secret), "{text}");
+    }
+}
+
+#[test]
 fn the_command_restores_a_backup_with_copies_with_originals_disk_and_refuses_without_it() {
     let Some(tool) = restic() else { return };
     let cli = Cli::with_storage();
@@ -721,9 +787,13 @@ fn the_command_restores_a_backup_with_copies_with_originals_disk_and_refuses_wit
 
     for (extra, why) in [
         (&[][..], "--originals disk or --originals storage"),
+        (&["--originals", "storage"][..], "--take-over"),
+        (&["--originals", "disk", "--take-over"][..], "are for --originals storage"),
+        (&["--key-file", "key"][..], "are for --originals storage"),
+        (&["--originals", "storage", "--bucket", "b"][..], "--endpoint"),
         (
-            &["--originals", "storage"][..],
-            "this version of fotela cannot restore into a storage yet",
+            &["--originals", "storage", "--endpoint", "https://s3.example", "--bucket", "b"][..],
+            "--key-file",
         ),
     ] {
         let refused = s.restore(&target, extra);
@@ -731,6 +801,28 @@ fn the_command_restores_a_backup_with_copies_with_originals_disk_and_refuses_wit
         assert!(refused.stderr.contains(why), "{}", refused.stderr);
         assert!(!target.exists());
     }
+
+    // As long as a data directory may have no storage without this.
+    let from = [
+        "backup",
+        "restore",
+        "--from",
+        s.repo.to_str().unwrap(),
+        target.to_str().unwrap(),
+    ];
+    let refused = s.cli.run_with(
+        &[&from[..], &["--originals", "storage"]].concat(),
+        &[("FOTELA_DEBUG_ORIGINALS", std::ffi::OsStr::new(""))],
+    );
+    assert_eq!(refused.code, 2);
+    assert!(
+        refused
+            .stderr
+            .contains("this version of fotela cannot restore into a storage yet"),
+        "{}",
+        refused.stderr
+    );
+    assert!(!target.exists());
 
     let report = s.restore(&target, &["--originals", "disk", "--full", "--json"]).ok().json();
     no_nulls(&report);

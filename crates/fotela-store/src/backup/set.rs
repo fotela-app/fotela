@@ -116,6 +116,7 @@ pub struct Original {
     pub asset_id: String,
     pub locator: Locator,
     pub hash: ContentHash,
+    pub size: u64,
     /// How long its sealed file has to be.
     pub sealed: u64,
 }
@@ -370,6 +371,7 @@ fn beside_of(library: &LibraryId, sidecar: &Sidecar) -> Vec<Original> {
         asset_id: sidecar.asset_id.to_string(),
         locator: blob.locator.clone(),
         hash: blob.content_hash.clone(),
+        size: blob.size,
         sealed: sealed_len(blob.size),
     };
     sidecar.blobs.iter().map(one).collect()

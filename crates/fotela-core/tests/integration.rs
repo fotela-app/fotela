@@ -41,6 +41,7 @@ mod moving_from_takeout;
 mod pair;
 mod reextract;
 mod rescan;
+mod restore_to_storage;
 mod scan;
 mod search;
 mod sharing;

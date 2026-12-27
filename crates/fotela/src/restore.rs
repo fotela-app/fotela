@@ -540,6 +540,7 @@ async fn start_copy(app: Arc<App>, job: Job, asked: Asked) -> Response {
             &dir,
             external_dir.as_deref(),
             &Copying {
+                waiting: &|_| {},
                 progress: &|p: Progress| {
                     if p.files_total > 0 {
                         job.ticket().step("check", p.files_done, p.files_total);

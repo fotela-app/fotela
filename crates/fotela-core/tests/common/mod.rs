@@ -40,7 +40,7 @@ pub fn encrypted() -> bool {
 }
 
 /// With `FOTELA_TEST_ORIGINALS=1` too, all originals of such a [`Sandbox`] are in a storage.
-fn stored() -> bool {
+pub fn stored() -> bool {
     std::env::var_os("FOTELA_TEST_ORIGINALS").is_some_and(|v| v == "1")
 }
 

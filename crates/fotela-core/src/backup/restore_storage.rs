@@ -1,0 +1,544 @@
+//! Restoring a library whose originals go to a storage: they are sent there straight from their
+//! copies in the backup folder, so the new server needs no room for them.
+//!
+//! Another server may have the folder in the storage. It is taken over before anything is sent, as
+//! nothing may be sent into a folder that somebody still deletes from. So everything that can fail
+//! without that is tried first ([`prepare`]).
+
+use super::originals::Desk;
+use super::restore::{Copying, LOST_COPIES, OriginalsPlace, ToStorage, not_finished};
+use crate::config::{OriginalsSettings, checked_originals};
+use crate::instance::{open_store, storage_client};
+use crate::{Env, Error, OriginalsChoice, Result, failpoint};
+use fotela_protocol::{ContentHash, CopyState, LibraryId, Locator, OriginalsList};
+use fotela_store::backup::{Busy, Copies, CopySent, Original};
+use fotela_store::{BlobStore, Fence, InFolder, Keys, Owner, Storage, StoreError, Stores};
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+const SENT_AT_ONCE: usize = 4;
+const ASKED_AT_ONCE: usize = 8;
+/// So often is asked for what the server that had the folder deletes. It has stopped by then.
+const ROUNDS: usize = 3;
+const STEP: Duration = Duration::from_millis(50);
+
+/// The originals of a data directory that was restored into a storage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InStorage {
+    pub endpoint: String,
+    pub bucket: String,
+    pub folder: String,
+    pub sent: u64,
+    pub sent_bytes: u64,
+    /// Those that were there before.
+    pub there: u64,
+    /// Originals there that no photo of the backup has: most are newer than it.
+    pub newer: u64,
+    /// Another server had the folder, or an earlier restore.
+    pub taken_over: bool,
+}
+
+/// Whose the folder in the storage is, as far as a restore may use it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Whose {
+    Nobodys,
+    /// A server has it, or a restore that stopped early. How many libraries are there, and how many
+    /// of them the backup does not have.
+    Somebodys {
+        libraries: usize,
+        unknown: usize,
+    },
+}
+
+/// The storage that was chosen, and what was found out about it. Nothing there has changed.
+pub(super) struct Chosen {
+    pub settings: OriginalsSettings,
+    /// It is the one the backup's `config.toml` names.
+    pub same: bool,
+    whose: Whose,
+}
+
+fn shown(settings: &OriginalsSettings) -> String {
+    format!("folder {} in bucket {}", settings.folder, settings.bucket)
+}
+
+fn counted(libraries: usize) -> String {
+    match libraries {
+        1 => "one library".into(),
+        n => format!("{n} libraries"),
+    }
+}
+
+/// Before anything else is asked, by the person or by the storage.
+pub(super) fn may_have_a_storage(env: &Env) -> Result<()> {
+    match env.storage.originals {
+        OriginalsChoice::Refused => Err(Error::Environment(
+            "this version of fotela cannot restore into a storage yet".into(),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The settings that were asked for. `had`: those in the backup.
+fn settle(to: &ToStorage, had: Option<OriginalsSettings>) -> Result<(OriginalsSettings, bool)> {
+    let rejected = |why: String| Err(Error::Rejected(why));
+    let key_file = match (&to.key_file, &to.place, &had) {
+        (Some(file), ..) => std::path::absolute(file).map_err(crate::io_err(file))?,
+        (None, Some(_), _) => return rejected("name the file with the storage's key: --key-file".into()),
+        (None, None, Some(had)) if had.key_file.is_file() => had.key_file.clone(),
+        (None, None, Some(had)) => {
+            return rejected(format!(
+                "the key of the storage is not in the backup, and {} is not here: name the file that has it with --key-file",
+                had.key_file.display()
+            ));
+        }
+        (None, None, None) => PathBuf::new(),
+    };
+    let settings = match (&to.place, &had) {
+        (
+            Some(OriginalsPlace {
+                endpoint,
+                region,
+                bucket,
+                folder,
+            }),
+            _,
+        ) => OriginalsSettings {
+            endpoint: endpoint.clone(),
+            region: region.clone(),
+            bucket: bucket.clone(),
+            folder: folder.clone(),
+            key_file,
+            waiting_gb: None,
+        },
+        (None, Some(had)) => OriginalsSettings { key_file, ..had.clone() },
+        (None, None) => {
+            return rejected(
+                "this backup names no storage: say which one with --endpoint, --bucket, --folder and --key-file".into(),
+            );
+        }
+    };
+    let place = |s: &OriginalsSettings| {
+        (
+            s.endpoint.trim_end_matches('/').to_owned(),
+            s.bucket.clone(),
+            s.folder.clone(),
+        )
+    };
+    let same = had.as_ref().filter(|had| place(had) == place(&settings));
+    let waiting_gb = same.and_then(|had| had.waiting_gb);
+    let same = same.is_some();
+    // As it will be read from `config.toml`: what cannot be is refused now.
+    let settings = checked_originals(&OriginalsSettings { waiting_gb, ..settings })?;
+    Ok((settings, same))
+}
+
+/// `ours`: the libraries of the backup.
+fn whose(found: &InFolder, ours: &BTreeSet<LibraryId>, shown: &str) -> Result<Whose> {
+    let unknown = found.libraries.iter().filter(|id| !ours.contains(id)).count();
+    let libraries = found.libraries.len();
+    if libraries > 0 && unknown == libraries {
+        return Err(Error::Rejected(format!(
+            "the {shown} has the originals of {}, and none of it is in this backup: it belongs to another data directory, or the name is mistyped. Nothing is restored there",
+            counted(libraries)
+        )));
+    }
+    match &found.strange {
+        _ if libraries > 0 || found.has_owner => Ok(Whose::Somebodys { libraries, unknown }),
+        Some(name) => Err(Error::Rejected(format!(
+            "the {shown} has files that are not fotela's ({name}): name an empty folder, or one of this backup's libraries"
+        ))),
+        None => Ok(Whose::Nobodys),
+    }
+}
+
+/// Settles which storage it is and looks whose the folder there is. Changes nothing.
+pub(super) fn look(to: &ToStorage, had: Option<OriginalsSettings>, ours: &BTreeSet<LibraryId>) -> Result<Chosen> {
+    let (settings, same) = settle(to, had)?;
+    let found = Storage::new(storage_client(&settings)?).look()?;
+    let whose = whose(&found, ours, &shown(&settings))?;
+    Ok(Chosen { settings, same, whose })
+}
+
+impl Chosen {
+    pub fn whose(&self) -> &Whose {
+        &self.whose
+    }
+
+    /// The last that is asked of the storage before anything is made: whether the folder may be
+    /// taken, and whether the storage replaces files. The files for that are removed again.
+    pub fn try_out(&self, take_over: bool) -> Result<()> {
+        let shown = shown(&self.settings);
+        if let Whose::Somebodys { libraries, unknown } = self.whose
+            && !take_over
+        {
+            let what = match (libraries, unknown) {
+                (0, _) => "has no originals, but a server that was just set up or a restore that stopped early has it".into(),
+                (n, 0) => format!(
+                    "has the originals of {} of this backup, and another server may use it",
+                    counted(n)
+                ),
+                (n, more) => format!(
+                    "has the originals of {}, {more} of them not in this backup, and another server may use it",
+                    counted(n)
+                ),
+            };
+            return Err(Error::Rejected(format!(
+                "the {shown} {what}. With --take-over it is used all the same, and that server stops"
+            )));
+        }
+        match fotela_store::s3::check_that_none_is_replaced(&storage_client(&self.settings)?) {
+            Ok(None) => {
+                failpoint::hit("restore.storage_tried");
+                Ok(())
+            }
+            Ok(Some(found)) => Err(Error::Environment(format!(
+                "the storage cannot keep originals: {} {}",
+                found.what, found.detail
+            ))),
+            Err(fault) => Err(Error::Environment(fault.to_string())),
+        }
+    }
+}
+
+/// What a restore into a storage works with, once the metadata is in the new data directory.
+pub(super) struct Work<'a> {
+    /// The new data directory.
+    pub target: &'a Path,
+    pub env: &'a Env,
+    pub keys: &'a Keys,
+    /// The backup folder.
+    pub from: &'a Path,
+    pub shown: &'a str,
+    pub list: &'a OriginalsList,
+    pub busy: &'a Busy,
+    pub how: &'a Copying<'a>,
+    /// Told the bytes that are there by now.
+    pub progress: &'a (dyn Fn(u64) + Sync),
+}
+
+pub(super) struct Sent {
+    pub report: InStorage,
+    pub damaged: Vec<String>,
+    pub missing: Vec<String>,
+}
+
+/// Takes the folder over and has every original of the restored sidecars there.
+pub(super) fn send(work: &Work<'_>, chosen: &Chosen) -> Result<Sent> {
+    let failed = |e: Error| not_finished(work.target, work.shown, &e);
+    let opened = || -> Result<_> {
+        let stores = open_store(work.target, work.target, work.env, Fence::new(), Some(work.keys.clone()))?;
+        let all = stores.backup_source()?.originals_beside()?;
+        Ok((stores, all))
+    };
+    let (stores, all) = opened().map_err(failed)?;
+    // Two photos may share an original.
+    let all: BTreeMap<_, _> = (all.into_iter())
+        .map(|one| ((one.library.clone(), one.locator.clone()), one))
+        .collect();
+    let sender = Sender {
+        copies: Copies::at(work.from, work.env.tuning.durable),
+        stores,
+        work,
+        halt: AtomicBool::new(false),
+        lost: Mutex::default(),
+        looked: Mutex::new(Instant::now()),
+        done: AtomicU64::new(0),
+    };
+    let taken_over = chosen.whose != Whose::Nobodys;
+    if !taken_over {
+        // Makes it this one's, unless somebody was faster since it was looked at.
+        sender.still_ours(true).map_err(failed)?;
+    }
+    sender.all(all, chosen, taken_over).map_err(|why| {
+        let old = match taken_over {
+            true => ", or give the folder back to the server that had it, which has stopped, with `fotela originals take-over` there",
+            false => "",
+        };
+        Error::Environment(format!(
+            "{why}; the restore stopped half way, so {} is not a data directory, and the {} is that one's now. What was sent stays there: restore again into an empty folder with the same options and --take-over{old}",
+            work.target.display(),
+            shown(&chosen.settings)
+        ))
+    })
+}
+
+type Key = (LibraryId, Locator);
+
+struct Sender<'a> {
+    stores: Stores,
+    copies: Copies,
+    work: &'a Work<'a>,
+    /// Told to stop, or something was lost.
+    halt: AtomicBool,
+    lost: Mutex<Option<Error>>,
+    /// When it was last asked whether the folders are still this restore's.
+    looked: Mutex<Instant>,
+    /// The bytes that are there.
+    done: AtomicU64,
+}
+
+impl Sender<'_> {
+    fn all(&self, all: BTreeMap<Key, Original>, chosen: &Chosen, taken_over: bool) -> Result<Sent> {
+        if taken_over {
+            self.patiently(|| self.stores.take_over())?;
+            failpoint::hit("restore.taken_over");
+            self.let_the_other_see()?;
+            self.still_ours(true)?;
+        }
+
+        let mut lengths = BTreeMap::new();
+        for library in self.stores.libraries()?.iter().map(|lib| &lib.library_id) {
+            if self.stores.has_storage(library) {
+                let listed = self.patiently(|| self.stores.lengths(library))?;
+                lengths.extend(listed.into_iter().map(|(loc, len)| ((library.clone(), loc), len)));
+            }
+        }
+        let newer = lengths.keys().filter(|key| !all.contains_key(key)).count() as u64;
+        let is_there = |key: &Key, one: &Original| lengths.get(key) == Some(&Some(one.size));
+        let (there, lacking): (Vec<_>, Vec<_>) = all.iter().partition(|(key, one)| is_there(key, one));
+        let (there, lacking): (Vec<&Original>, Vec<&Original>) = (
+            there.into_iter().map(|e| e.1).collect(),
+            lacking.into_iter().map(|e| e.1).collect(),
+        );
+        self.count(there.iter().map(|one| one.sealed).sum());
+
+        let mut became = Became::default();
+        let mut whole = there.clone();
+        whole.extend(self.send(&lacking, &mut became)?);
+        if taken_over {
+            self.ask_for_each(whole, &mut became)?;
+        }
+        failpoint::hit("restore.originals_sent");
+        self.still_ours(false)?;
+
+        // The storage may have had it from there: only reading it would tell, as `--full` does.
+        let mut damaged = became.damaged;
+        damaged.extend(self.listed_damaged(&there)?);
+        Ok(Sent {
+            report: InStorage {
+                endpoint: chosen.settings.endpoint.clone(),
+                bucket: chosen.settings.bucket.clone(),
+                folder: chosen.settings.folder.clone(),
+                sent: became.sent,
+                sent_bytes: became.sent_bytes,
+                there: there.len() as u64,
+                newer,
+                taken_over,
+            },
+            damaged: damaged.into_iter().collect(),
+            missing: became.missing.into_iter().collect(),
+        })
+    }
+
+    fn label(&self, one: &Original) -> Result<String> {
+        Ok(format!("{} {}", one.library, self.stores.copy_name(&one.locator)?))
+    }
+
+    fn listed_damaged(&self, there: &[&Original]) -> Result<Vec<String>> {
+        let damaged: BTreeSet<String> = (self.work.list.0.iter())
+            .filter(|one| matches!(one.state, CopyState::Damaged(_)))
+            .map(|one| format!("{} {}", one.library, one.name))
+            .collect();
+        let labels = there.iter().map(|one| self.label(one)).collect::<Result<Vec<_>>>()?;
+        Ok(labels.into_iter().filter(|label| damaged.contains(label)).collect())
+    }
+
+    /// Sends them, and gives those that are in the storage now.
+    fn send<'o>(&self, lacking: &[&'o Original], became: &mut Became) -> Result<Vec<&'o Original>> {
+        let sent = self.at_once(lacking, SENT_AT_ONCE, |one| {
+            let hash: &ContentHash = &one.hash;
+            let sent = self
+                .stores
+                .send_copy(&self.copies, &one.library, &one.locator, hash, &self.halt)?;
+            if matches!(sent, Some(CopySent::Sent { .. })) {
+                failpoint::hit("restore.original_sent");
+                self.count(one.sealed);
+            }
+            Ok(sent)
+        })?;
+        let mut whole = Vec::new();
+        for (one, sent) in lacking.iter().zip(sent) {
+            match sent {
+                CopySent::Sent { len } => {
+                    became.sent += 1;
+                    became.sent_bytes += len;
+                    whole.push(*one);
+                }
+                CopySent::Damaged => drop(became.damaged.insert(self.label(one)?)),
+                CopySent::Missing => drop(became.missing.insert(self.label(one)?)),
+            }
+        }
+        Ok(whole)
+    }
+
+    /// A listing may still name what the server that had the folder has just deleted, so each is
+    /// asked for by itself, and sent when it is not there.
+    fn ask_for_each(&self, mut whole: Vec<&Original>, became: &mut Became) -> Result<()> {
+        for _ in 0..ROUNDS {
+            let found = self.at_once(&whole, ASKED_AT_ONCE, |one| {
+                let there = match self.stores.stat(&one.library, &one.locator) {
+                    Err(e) if e.is_damage() => None,
+                    there => there?,
+                };
+                Ok(Some(there.is_some_and(|there| there.len == one.size)))
+            })?;
+            let gone: Vec<_> = whole
+                .iter()
+                .zip(found)
+                .filter(|(_, there)| !there)
+                .map(|(one, _)| *one)
+                .collect();
+            if gone.is_empty() {
+                return Ok(());
+            }
+            whole = self.send(&gone, became)?;
+        }
+        Err(Error::Environment(
+            "originals that were sent are gone from the storage again: something else deletes from the folder".into(),
+        ))
+    }
+
+    fn count(&self, bytes: u64) {
+        let before = self.done.fetch_add(bytes, Ordering::SeqCst);
+        (self.work.progress)(before + bytes);
+    }
+
+    /// The server that had the folder looks once a minute whose it is.
+    fn let_the_other_see(&self) -> Result<()> {
+        let wait = Duration::from_millis(self.work.env.tuning.restore_wait_ms);
+        (self.work.how.waiting)(wait);
+        let until = Instant::now() + wait;
+        while Instant::now() < until {
+            self.look()?;
+            std::thread::sleep(STEP.min(until.saturating_duration_since(Instant::now())));
+        }
+        Ok(())
+    }
+
+    /// Whether to go on. Asks once a minute whether the folders are still this restore's.
+    fn look(&self) -> Result<()> {
+        if self.work.how.stop.load(Ordering::SeqCst) {
+            return Err(Error::Environment("stopped".into()));
+        }
+        let mut looked = self.looked.lock().unwrap();
+        if looked.elapsed() < Duration::from_millis(self.work.env.tuning.restore_look_ms) {
+            return Ok(());
+        }
+        *looked = Instant::now();
+        drop(looked);
+        if !self.work.busy.is_ours()? {
+            return Err(Error::Environment(LOST_COPIES.into()));
+        }
+        match self.still_ours(false) {
+            // Those who send meet that too, and wait.
+            Err(Error::Store(StoreError::Unreachable(_))) => Ok(()),
+            other => other,
+        }
+    }
+
+    fn still_ours(&self, patiently: bool) -> Result<()> {
+        let owner = match patiently {
+            true => self.patiently(|| self.stores.owner())?,
+            false => self.stores.owner()?,
+        };
+        match owner {
+            Owner::This => Ok(()),
+            Owner::Another => Err(Error::Environment(
+                "another server has taken over the folder in the storage".into(),
+            )),
+        }
+    }
+
+    /// Asks again when the storage does not answer.
+    fn patiently<T: Send>(&self, ask: impl Fn() -> fotela_store::Result<T> + Sync) -> Result<T> {
+        let mut got = self.at_once(&[()], 1, |()| ask().map(Some))?;
+        Ok(got.remove(0))
+    }
+
+    /// Does `each` of `all`, several at a time, and gives what became of them, in order. `None`: it
+    /// was stopped. A storage that does not answer is asked again, a few times with a pause.
+    fn at_once<A: Copy + Sync, T: Send>(
+        &self,
+        all: &[A],
+        most: usize,
+        each: impl Fn(A) -> fotela_store::Result<Option<T>> + Sync,
+    ) -> Result<Vec<T>> {
+        let pause = Duration::from_millis(self.work.env.tuning.originals_pause_ms);
+        let desk = Desk::new(pause, all.iter().map(|_| None).collect());
+        let over = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            // Beside those who work: one large original may take longer than the minute.
+            let watcher = scope.spawn(|| {
+                while !over.load(Ordering::SeqCst) {
+                    if let Err(e) = self.look() {
+                        self.lost.lock().unwrap().get_or_insert(e);
+                        self.halt.store(true, Ordering::SeqCst);
+                        return;
+                    }
+                    std::thread::sleep(STEP);
+                }
+            });
+            let workers: Vec<_> = (0..most.min(all.len()))
+                .map(|_| scope.spawn(|| self.worker(all, &each, &desk)))
+                .collect();
+            for worker in workers {
+                worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            }
+            over.store(true, Ordering::SeqCst);
+            let _ = watcher.join();
+        });
+        if let Some(lost) = self.lost.lock().unwrap().take() {
+            return Err(lost);
+        }
+        let got = desk.end()?;
+        (got.into_iter().collect::<Option<Vec<T>>>()).ok_or_else(|| Error::Environment("stopped".into()))
+    }
+
+    fn worker<A: Copy, T>(
+        &self,
+        all: &[A],
+        each: &(impl Fn(A) -> fotela_store::Result<Option<T>> + Sync),
+        desk: &Desk<Option<T>>,
+    ) {
+        while let Some(n) = desk.next() {
+            loop {
+                desk.wait(&self.halt);
+                if self.halt.load(Ordering::SeqCst) || desk.is_over(true) {
+                    return;
+                }
+                match each(all[n]) {
+                    Ok(done) => {
+                        desk.worked();
+                        desk.lock().got[n] = done;
+                        break;
+                    }
+                    Err(e @ StoreError::Unreachable(_)) => {
+                        desk.failed();
+                        let mut state = desk.lock();
+                        if state.away {
+                            state.fatal.get_or_insert(e.into());
+                            return;
+                        }
+                    }
+                    Err(e) => {
+                        desk.lock().fatal.get_or_insert(e.into());
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct Became {
+    sent: u64,
+    sent_bytes: u64,
+    damaged: BTreeSet<String>,
+    missing: BTreeSet<String>,
+}

@@ -1,6 +1,6 @@
 //! Opening a data directory, and the recovery that happens on the way.
 
-use crate::config::{CONFIG, DEFAULT_CONFIG, originals_settings_at};
+use crate::config::{CONFIG, DEFAULT_CONFIG, OriginalsSettings, originals_settings_at};
 use crate::dirlock::{DirLock, LockMode};
 use crate::env::OriginalsChoice;
 use crate::lease::PreviousIndex;
@@ -302,7 +302,7 @@ fn decode_in_memory(env: &Env) -> Result<()> {
     fotela_media::decode_in(dir.clone()).map_err(|e| refused(format!("cannot be written in ({e})")))
 }
 
-fn open_store(root: &Path, cache_dir: &Path, env: &Env, fence: Fence, keys: Option<Keys>) -> Result<Stores> {
+pub(crate) fn open_store(root: &Path, cache_dir: &Path, env: &Env, fence: Fence, keys: Option<Keys>) -> Result<Stores> {
     let durability = if env.tuning.durable {
         Durability::Flush
     } else {
@@ -345,6 +345,21 @@ fn has_photos(store: &Stores) -> Result<bool> {
     Ok(false)
 }
 
+/// Who asks the storage of `settings`, with the key from its file. Nothing is asked of it here.
+pub(crate) fn storage_client(settings: &OriginalsSettings) -> Result<Client> {
+    let refused = |why: String| Error::Environment(format!("[originals] in {CONFIG}: {why}"));
+    let (key_id, secret) = Access::read_key(&settings.key_file).map_err(refused)?;
+    let access = Access {
+        endpoint: settings.endpoint.clone(),
+        region: settings.region.clone(),
+        bucket: settings.bucket.clone(),
+        folder: settings.folder.clone(),
+        key_id,
+        secret,
+    };
+    Client::new(access, Patience::default()).map_err(refused)
+}
+
 /// The storage `[originals]` names. Nothing is asked of it here.
 fn open_storage(root: &Path, encrypted: bool, env: &Env) -> Result<Option<Arc<Storage>>> {
     let Some(settings) = originals_settings_at(root)? else {
@@ -361,16 +376,7 @@ fn open_storage(root: &Path, encrypted: bool, env: &Env) -> Result<Option<Arc<St
             "this version of fotela cannot keep originals in a storage yet".into(),
         ));
     }
-    let (key_id, secret) = Access::read_key(&settings.key_file).map_err(refused)?;
-    let access = Access {
-        endpoint: settings.endpoint,
-        region: settings.region,
-        bucket: settings.bucket,
-        folder: settings.folder,
-        key_id,
-        secret,
-    };
-    let client = Client::new(access, Patience::default()).map_err(refused)?;
+    let client = storage_client(&settings)?;
     let storage = match env.storage.originals {
         OriginalsChoice::AtOnce => Storage::moving_at_once(client),
         _ => Storage::new(client),

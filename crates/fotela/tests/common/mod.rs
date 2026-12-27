@@ -159,8 +159,12 @@ impl Cli {
     }
     fn command(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_fotela"));
-        cmd.args(args)
-            .env("FOTELA_DATA", self.data())
+        cmd.args(args);
+        // With every original in a storage a backup has a list, and nobody is there to be asked.
+        if stored() && args.starts_with(&["backup", "restore"]) && !args.contains(&"--originals") {
+            cmd.args(["--originals", "disk"]);
+        }
+        cmd.env("FOTELA_DATA", self.data())
             // Small batches so that a crash can fall between them; no
             // flushing, since a killed process says nothing about fsync.
             // A password hash at its real cost takes long enough to outlast
