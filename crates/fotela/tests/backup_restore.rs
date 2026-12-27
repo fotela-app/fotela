@@ -693,8 +693,16 @@ fn a_restored_copy_keeps_its_originals_itself_and_asks_no_storage() {
     let verified = s.cli.run(&["--data", data, "verify", "--full"]);
     assert_eq!(verified.code, 0, "{}{}", verified.stdout, verified.stderr);
     assert_eq!(storage.asked(), Vec::<String>::new());
+    let table = &aside[aside.find("[originals]").unwrap()..];
+    fs::write(target.join("config.toml"), format!("{kept}\n{table}")).unwrap();
+    let refused = s.cli.run_with(
+        &["--data", data, "verify"],
+        &[("FOTELA_DEBUG_ORIGINALS", std::ffi::OsStr::new("on"))],
+    );
+    assert_eq!(refused.code, 2, "{}", refused.stderr);
+    assert!(refused.stderr.contains("has its photos on the disk"), "{}", refused.stderr);
     let human = s.restore(&s.copy("copy2"), &[]).ok();
-    assert!(human.stdout.contains("fotela originals take-over"), "{}", human.stdout);
+    assert!(human.stdout.contains("cannot be moved to a storage yet"), "{}", human.stdout);
 }
 
 #[test]

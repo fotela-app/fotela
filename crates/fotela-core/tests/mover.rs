@@ -264,6 +264,24 @@ fn a_key_that_may_not_delete_or_store_is_told_and_the_storage_is_not_away() {
 }
 
 #[test]
+fn a_storage_that_does_not_say_whose_the_folder_is_gets_nothing_and_that_is_told() {
+    let (sb, inst) = with_photos(1);
+    storage(&sb).trouble(Trouble {
+        hides_the_owner: true,
+        ..Default::default()
+    });
+    let writer = Writer::start(inst);
+    let mover = start(&writer).unwrap();
+    let status = wait_until(&mover, "a problem", |s| s.problem.is_some());
+    assert_eq!(status.problem.unwrap().trouble, mover::Trouble::OwnerUnknown);
+    assert!(!mover.is_away());
+    assert_eq!((here(&sb), storage(&sb).names()), (1, Vec::new()));
+    storage(&sb).trouble(Trouble::default());
+    wait_for("the photo to leave", || here(&sb) == 0);
+    wait_until(&mover, "nothing to say", |s| *s == MoverStatus::default());
+}
+
+#[test]
 fn an_original_damaged_both_here_and_in_the_storage_is_counted() {
     let (sb, inst) = with_photos(1);
     let file = sb.original_files().remove(0);

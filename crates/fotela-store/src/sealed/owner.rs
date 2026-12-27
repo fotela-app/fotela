@@ -1,9 +1,9 @@
 //! Which data directory may delete from the folder in the storage.
 //!
-//! A data directory that was restored from a backup still knows the storage its originals are in.
-//! Emptying its trash would delete the photos of the library it was made from. So the folder has
-//! records, `owner/1`, `owner/2` and so on, each made only where none is and naming a data
-//! directory by a word made at random, which no backup has. The newest one says whose it is.
+//! A copy of a data directory still knows the storage its originals are in. Emptying its trash
+//! would delete the photos of the library it was made from. So the folder has records, `owner/1`,
+//! `owner/2` and so on, each made only where none is and naming a data directory by a word made at
+//! random, which no backup has. The newest one says whose it is.
 
 use super::Storage;
 use crate::fsutil::{atomic_write, read_optional};

@@ -21,8 +21,7 @@ pub enum OriginalsCommand {
     /// How many originals are not in the storage yet, before the data directory goes to another
     /// server. While `fotela serve` runs, the page and `fotela operator state` say it.
     Status,
-    /// Makes the folder in the storage this data directory's, on its new server or after it was
-    /// restored from a backup. A server that had it ends within a minute, or when the file it is
+    /// Makes the folder in the storage this data directory's, on its new server. A server that had it ends within a minute, or when the file it is
     /// sending has gone, and deletes nothing there any more. Stop it first where you can.
     TakeOver,
 }

@@ -27,6 +27,8 @@ pub struct Trouble {
     pub refuse: Option<(u32, u16)>,
     /// Requests with this method, or all with "", are answered with this status and code.
     pub deny: Option<(&'static str, u16, &'static str)>,
+    /// Whose a folder is may not be asked, and everything else goes on.
+    pub hides_the_owner: bool,
     /// Every connection is closed at once.
     pub away: bool,
     /// It answers so many more requests and is away then.
@@ -438,6 +440,9 @@ fn before(asked: &Asked, state: &mut State) -> Option<Answer> {
         && asked.method.starts_with(method)
     {
         return Some(refusal(status, code));
+    }
+    if state.trouble.hides_the_owner && key.contains("/owner/") {
+        return Some(refusal(403, "AccessDenied"));
     }
     let last_step = asked.method == "POST" && asked.parameter("uploadId").is_some();
     let replaces = match last_step {

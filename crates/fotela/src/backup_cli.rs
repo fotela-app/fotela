@@ -419,7 +419,7 @@ fn print_restored(restored: &fotela_core::backup::RestoreReport, target: &std::p
     }
     if restored.originals_set_aside {
         println!(
-            "the copy keeps its originals in its own data directory and not in the storage of the original, whose setting is in config.toml.restored; to have it take the original's place there, put that back and run `fotela originals take-over`"
+            "the copy keeps its originals in its own data directory and not in the storage of the original, whose setting is in config.toml.restored; it cannot be moved to a storage yet"
         );
     }
     for slug in &restored.external {

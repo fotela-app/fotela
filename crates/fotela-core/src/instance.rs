@@ -315,15 +315,34 @@ fn open_store(root: &Path, cache_dir: &Path, env: &Env, fence: Fence, keys: Opti
     })
 }
 
-/// Refuses where the originals are in a storage that `config.toml` no longer names: every photo
-/// would look lost.
+/// Refuses where the originals are in a storage that `config.toml` no longer names, as every photo
+/// would look lost, and where it names one for photos that are on the disk: moving them could not
+/// be undone.
 fn knows_its_storage(doc: &InstanceDoc, store: &Stores) -> Result<()> {
     if doc.originals_elsewhere && !store.is_storing() {
         return Err(Error::Environment(format!(
-            "the originals of this data directory are in a storage, and {CONFIG} does not say which: its [originals] is missing, or the file cannot be read"
+            "the originals of this data directory are in a storage, and {CONFIG} does not say which: its [originals] is missing, or the file cannot be read. Put [originals] back to open it"
+        )));
+    }
+    if store.is_storing() && !doc.originals_elsewhere && has_photos(store)? {
+        return Err(Error::Environment(format!(
+            "this data directory has its photos on the disk, and [originals] in {CONFIG} would move them to a storage, which only a data directory without photos can be given. Take [originals] out to open it"
         )));
     }
     Ok(())
+}
+
+/// Whether a library of fotela's own has a photo. The sidecars say it, as the index may be gone.
+fn has_photos(store: &Stores) -> Result<bool> {
+    for lib in store.libraries()? {
+        if lib.external_root.is_none()
+            && let Some(first) = store.list_sidecars(&lib.library_id)?.next()
+        {
+            first?;
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The storage `[originals]` names. Nothing is asked of it here.

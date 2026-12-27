@@ -1,7 +1,7 @@
 //! Two data directories that know the same storage: only one of them deletes there.
 
 use crate::common::*;
-use crate::storage_behind::{TUNED, UPLOADS, moved, start, wait_for};
+use crate::storage_behind::{UPLOADS, moved, start, wait_for};
 use fotela_store::s3::pretend::Trouble;
 use std::ffi::OsStr;
 use std::path::Path;
@@ -20,8 +20,8 @@ fn copy_folder(from: &Path, to: &Path) {
     }
 }
 
-/// Another data directory with what a backup of `cli`'s has in it.
-fn restored(cli: &Cli) -> Cli {
+/// Another data directory with all of `cli`'s but `.fotela-lock/`.
+fn copied(cli: &Cli) -> Cli {
     let copy = Cli::with(true);
     std::fs::remove_dir_all(copy.data()).unwrap();
     copy_folder(&cli.data(), &copy.data());
@@ -40,7 +40,7 @@ fn send(server: &Server, name: &str) {
 }
 
 #[test]
-fn a_restored_copy_deletes_nothing_in_the_storage_until_it_took_the_folder_over_and_then_the_first_stops() {
+fn a_copy_deletes_nothing_in_the_storage_until_it_took_the_folder_over_and_then_the_first_stops() {
     let cli = Cli::with_storage();
     let storage = cli.storage.as_ref().unwrap();
     let mut first = start(&cli);
@@ -49,7 +49,7 @@ fn a_restored_copy_deletes_nothing_in_the_storage_until_it_took_the_folder_over_
     moved(&cli, 2);
     let id = item_named(&first, "one.jpg")["id"].as_str().unwrap().to_owned();
 
-    let copy = restored(&cli);
+    let copy = copied(&cli);
     on(&copy, &["trash", "add", &id, "--library", "family"]).ok();
     on(
         &copy,
@@ -76,25 +76,57 @@ fn a_restored_copy_deletes_nothing_in_the_storage_until_it_took_the_folder_over_
 }
 
 #[test]
-fn a_server_that_cannot_ask_whose_the_folder_is_serves_and_sends_nothing_until_it_can() {
+fn a_copy_that_cannot_ask_whose_the_folder_is_serves_and_touches_nothing_there_and_ends_once_it_can() {
     let cli = Cli::with_storage();
     let storage = cli.storage.as_ref().unwrap();
-    drop(start(&cli));
-    let copy = restored(&cli);
+    let first = start(&cli);
+    send(&first, "one.jpg");
+    moved(&cli, 1);
+    let id = item_named(&first, "one.jpg")["id"].as_str().unwrap().to_owned();
+    drop(first);
+    let there = storage.names();
+
+    let copy = copied(&cli);
+    on(&copy, &["trash", "add", &id, "--library", "family"]).ok();
+    let empty = ["trash", "empty", "--library", "family", "--older-than", "0d", "--apply"];
+    on(&copy, &empty).ok();
+    storage.asked();
     storage.trouble(Trouble {
         away: true,
         ..Default::default()
     });
-    let env = [("FOTELA_DEBUG_TUNING", OsStr::new(TUNED)), (ON.0, OsStr::new(ON.1))];
-    let (mut server, _) = Server::start_plain(&copy, &env);
-    send(&server, "one.jpg");
+    let mut server = start(&copy);
+    send(&server, "two.jpg");
+    let shown = || server.get("/api/admin/server").json()["originals"].clone();
+    wait_for("the page to say that the storage is away", || shown()["away"] == true);
+    assert_eq!((&shown()["waiting"], &shown()["to_delete"]), (&1.into(), &1.into()));
+
     storage.trouble(Trouble::default());
-    assert_eq!(
-        server.child.wait().unwrap().code(),
-        Some(1),
-        "it learns that the folder is another's"
-    );
-    assert_eq!(storage.originals(), Vec::<String>::new());
+    let ended = server.child.wait().unwrap();
+    assert_eq!(ended.code(), Some(1), "it learns that the folder is another's");
+    assert_eq!(storage.names(), there);
+    let asked = storage.asked();
+    let changes = asked.iter().filter(|line| !line.starts_with("GET ")).collect::<Vec<_>>();
+    assert_eq!(changes, Vec::<&String>::new());
+}
+
+#[test]
+fn photos_on_the_disk_are_not_moved_to_a_storage_because_a_setting_was_added() {
+    let mut cli = Cli::on_the_disk();
+    on(&cli, &["import", cli.src().to_str().unwrap(), "--library", "family"]).ok();
+    let config = cli.data().join("config.toml");
+    let before = std::fs::read_to_string(&config).unwrap();
+    let was = std::fs::read(cli.data().join("instance.json")).unwrap();
+    cli.store_originals();
+    for args in [&["verify"][..], &["repair"], &["serve", "--port", "0"]] {
+        let refused = on(&cli, args);
+        assert_eq!(refused.code, 2, "{args:?}: {}", refused.stderr);
+        assert!(refused.stderr.contains("has its photos on the disk"), "{}", refused.stderr);
+    }
+    assert_eq!(std::fs::read(cli.data().join("instance.json")).unwrap(), was);
+    assert_eq!(cli.storage.as_ref().unwrap().asked(), Vec::<String>::new());
+    std::fs::write(&config, before).unwrap();
+    on(&cli, &["verify", "--full"]).ok();
 }
 
 #[test]
