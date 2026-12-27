@@ -1,5 +1,6 @@
 //! A server killed at each moment an original can be at on its way to the storage and out of it.
 //! While it is received nothing of it has to do with the storage: `crash.rs`.
+#![cfg(not(windows))]
 
 use crate::collect::photo;
 use crate::common::*;

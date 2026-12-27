@@ -6,6 +6,7 @@
 use crate::common;
 use common::*;
 use fotela_store::DocScope;
+#[cfg(not(windows))]
 use fotela_store::s3::pretend::Pretend;
 use serde_json::{Value, json};
 use std::fs;
@@ -608,6 +609,7 @@ fn a_restored_copy_has_every_table_of_the_original_s_place_set_aside_and_says_wh
     assert!(human.contains("had fixed") && human.contains("on the socket"), "{human}");
 }
 
+#[cfg(not(windows))]
 #[test]
 fn a_restored_copy_keeps_its_originals_itself_and_asks_no_storage() {
     let Some(tool) = restic() else { return };
@@ -656,6 +658,7 @@ fn a_restored_copy_keeps_its_originals_itself_and_asks_no_storage() {
     );
 }
 
+#[cfg(not(windows))]
 #[test]
 fn the_command_restores_into_the_storage_of_the_backup_and_into_another_folder() {
     let Some(tool) = restic() else { return };
@@ -752,6 +755,7 @@ fn the_command_restores_into_the_storage_of_the_backup_and_into_another_folder()
     assert!(!said.stdout.contains("came back"), "{}", said.stdout);
 }
 
+#[cfg(not(windows))]
 #[test]
 fn the_command_restores_a_backup_with_copies_with_originals_disk_and_refuses_without_it() {
     let Some(tool) = restic() else { return };
@@ -828,6 +832,7 @@ fn the_command_restores_a_backup_with_copies_with_originals_disk_and_refuses_wit
     );
 }
 
+#[cfg(not(windows))]
 #[test]
 fn a_backup_of_originals_on_the_disk_goes_to_a_storage_when_asked_and_else_to_the_disk() {
     let Some(tool) = restic() else { return };

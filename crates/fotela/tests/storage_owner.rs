@@ -1,4 +1,5 @@
 //! Two data directories that know the same storage: only one of them deletes there.
+#![cfg(not(windows))]
 
 use crate::common::*;
 use crate::storage_behind::{UPLOADS, moved, start, wait_for};

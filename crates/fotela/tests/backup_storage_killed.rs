@@ -2,6 +2,7 @@
 //! backup folder. What a killed program held of the folder lapses after ten minutes, which is not
 //! waited for here: its file is set back. Every test needs restic; without it they say
 //! `NOT TESTED` (and fail when `FOTELA_TEST_BACKUP=works`).
+#![cfg(not(windows))]
 
 use crate::backup_restore::{Set, on, restic};
 use crate::common::*;

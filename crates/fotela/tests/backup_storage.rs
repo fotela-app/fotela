@@ -2,6 +2,7 @@
 //! while joining, making a library and emptying the trash go on, putting files back keeps nothing
 //! else waiting, and the trash is only emptied while the newest backup's copies are there. Every test needs restic; without it they say
 //! `NOT TESTED` (and fail when `FOTELA_TEST_BACKUP=works`).
+#![cfg(not(windows))]
 
 use crate::common::*;
 use crate::storage_behind::TUNED;

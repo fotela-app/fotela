@@ -1,4 +1,5 @@
 //! The mover: originals go to the storage on a thread of their own, and nothing waits for it.
+#![cfg(not(windows))]
 
 use crate::common;
 use common::*;

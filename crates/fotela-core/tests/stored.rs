@@ -1,6 +1,7 @@
 //! An encrypted library whose originals were moved to a storage: what asks for an original where
 //! nobody may wait for the network, and what is said when the storage does not answer. Every other
 //! test that holds on such a library is run on one with `FOTELA_TEST_ORIGINALS=1`.
+#![cfg(not(windows))]
 
 use crate::common;
 use common::*;

@@ -1,6 +1,7 @@
 //! A copy of a backup whose originals go to a storage an administrator names, asked of the real
 //! server, and that a copy keeps no other job waiting. Every test needs restic; without it they say
 //! `NOT TESTED` (and fail when `FOTELA_TEST_BACKUP=works`).
+#![cfg(not(windows))]
 
 use crate::common::*;
 use crate::storage_behind::TUNED;

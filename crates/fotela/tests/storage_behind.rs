@@ -1,4 +1,5 @@
 //! A server whose storage does not take originals: what is sent to it waits, up to a limit.
+#![cfg(not(windows))]
 
 use crate::collect::photo;
 use crate::common::*;

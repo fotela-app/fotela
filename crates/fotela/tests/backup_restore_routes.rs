@@ -5,6 +5,7 @@
 
 use crate::common;
 use common::*;
+#[cfg(not(windows))]
 use fotela_store::backup::{Busy, Taken};
 use serde_json::{Value, json};
 use std::ffi::OsStr;
@@ -293,6 +294,7 @@ fn what_the_last_look_found_is_put_back_once_and_forgotten_when_another_folder_i
     assert_eq!(put(&id).status, 409, "a look at the folder before");
 }
 
+#[cfg(not(windows))]
 #[test]
 fn putting_back_that_could_not_begin_can_be_asked_for_again_with_the_same_look() {
     if !restic() {

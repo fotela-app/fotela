@@ -1066,18 +1066,19 @@ mod tests {
     #[test]
     fn originals_are_read_whole_and_what_is_not_known_or_missing_is_an_error() {
         let read = |text: &str| found_in(text.as_bytes(), ORIGINALS, originals_of);
-        let whole = "[originals]\nendpoint = \"https://s3.example\"\nbucket = \"photos\"\nkey_file = \"/etc/key\"\n";
+        let key = if cfg!(windows) { "C:/etc/key" } else { "/etc/key" };
+        let whole = &format!("[originals]\nendpoint = \"https://s3.example\"\nbucket = \"photos\"\nkey_file = \"{key}\"\n");
         assert_eq!(read("").unwrap(), None);
         let found = read(whole).unwrap().unwrap();
         assert_eq!((found.region.as_str(), found.folder.as_str()), ("auto", "fotela"));
         assert!(!found.has_key_inside());
-        let inside = whole.replace("/etc/key", "originals-key");
+        let inside = whole.replace(key, "originals-key");
         assert!(read(&inside).unwrap().unwrap().has_key_inside());
         for (text, why) in [
             (format!("{whole}buckets = \"x\"\n"), "buckets"),
             (whole.replace("bucket = \"photos\"\n", ""), "has no bucket"),
-            (whole.replace("/etc/key", "key"), "not an absolute path"),
-            (whole.replace("/etc/key", "./originals-key"), "not an absolute path"),
+            (whole.replace(key, "key"), "not an absolute path"),
+            (whole.replace(key, "./originals-key"), "not an absolute path"),
             (whole.replace("\"photos\"", "7"), "bucket is not a string"),
             (whole.replace("[originals]", "[originals"), "cannot be read"),
         ] {
