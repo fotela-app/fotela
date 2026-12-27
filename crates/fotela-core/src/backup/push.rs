@@ -1,9 +1,10 @@
 //! Making one backup: the cut (quick, where nothing else writes) and the push
 //! (slow, anywhere). Brief 05.
 
+use super::originals::{self, Copied, How};
 use super::{Progress, no_restic, own_snapshots, tool_error};
 use crate::{Error, Instance, Result, failpoint};
-use fotela_protocol::{BackupDoc, BackupTags, ContentHash, InstanceId, LibraryId, Part, Slug};
+use fotela_protocol::{BackupDoc, BackupTags, ContentHash, InstanceId, LibraryId, ORIGINALS_LIST, Part, Slug};
 use fotela_store::backup::{BackupSource, BackupTool, Cut, Repo, Run, ToolError, Wrong};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -36,11 +37,16 @@ pub struct Report {
     /// Files of external libraries that are missing, changed or unreadable:
     /// the person's doing, they do not make the backup incomplete.
     pub external: Vec<Problem>,
+    /// The originals of a library with a storage that were copied for this backup.
+    pub copied: u64,
+    pub copied_bytes: u64,
 }
 
 /// What a push is doing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
+    /// Copying those that are in a storage.
+    Originals,
     Files,
     External,
     Cut,
@@ -49,6 +55,7 @@ pub enum Step {
 impl Step {
     pub fn name(self) -> &'static str {
         match self {
+            Step::Originals => "originals",
             Step::Files => "files",
             Step::External => "external",
             Step::Cut => "cut",
@@ -69,6 +76,8 @@ pub struct Begun {
     slugs: BTreeMap<LibraryId, String>,
     external: Vec<External>,
     accept_gone: bool,
+    how: How,
+    copied: Option<Copied>,
 }
 
 /// An external library whose files may go into the backup.
@@ -129,6 +138,8 @@ impl Instance {
             slugs,
             external,
             accept_gone: false,
+            how: How::of(&self.env.tuning),
+            copied: None,
         })
     }
 }
@@ -141,6 +152,12 @@ impl Begun {
         self
     }
 
+    /// With what was copied before the cut was taken.
+    pub fn with(mut self, copied: Option<Copied>) -> Begun {
+        self.copied = copied;
+        self
+    }
+
     pub fn backup_id(&self) -> &str {
         &self.backup_id
     }
@@ -150,7 +167,7 @@ impl Begun {
     pub fn run(self, progress: &(dyn Fn(Step, Progress) + Sync), stop: &AtomicBool) -> Result<Report> {
         let started = Instant::now();
         let Begun {
-            cut,
+            mut cut,
             source,
             tool_dir,
             doc,
@@ -160,40 +177,58 @@ impl Begun {
             slugs,
             external,
             accept_gone,
+            how,
+            copied,
         } = self;
         let dir = doc.dir.clone();
         let failed = |e: ToolError| tool_error(&dir, e);
-        let tool = BackupTool::find(tool_dir.as_deref()).ok_or_else(no_restic)?;
-        let repo = Repo::new(tool, Path::new(&doc.dir), doc.password.as_deref());
-
-        let id = repo.id().map_err(failed)?;
-        if id != doc.repo_id {
-            return Err(Error::Environment(format!(
-                "backup folder {dir}: it holds another repository than the one fotela set up; nothing was written"
-            )));
-        }
+        let repo = repository(tool_dir.as_deref(), &doc)?;
         repo.unlock().map_err(failed)?;
         let earlier = own_snapshots(&repo, &dir, &instance)?;
         let newest_of = |part: &Part| earlier.iter().rev().find(|(_, t)| &t.part == part).map(|(s, _)| s.id.clone());
-        let tags = |part: Part, complete: Option<bool>| {
+        let tags = |part: Part, complete: Option<bool>, copies: Option<u64>| {
             BackupTags {
                 instance: instance.clone(),
                 backup: backup_id.clone(),
                 part,
                 complete,
-                copies: None,
+                copies,
             }
             .to_tags()
         };
 
         let set = source.files(&cut)?;
+        let mut beside = match source.stores().is_storing() {
+            true => {
+                let copied = match copied {
+                    Some(copied) => copied,
+                    None => Copied::take(&source, &dir, how)?,
+                };
+                let lists: Vec<&str> = (earlier.iter().rev())
+                    .filter(|(_, t)| t.part == Part::Cut && t.copies.is_some())
+                    .map(|(s, _)| s.id.as_str())
+                    .collect();
+                Some(originals::Beside::copy(
+                    copied,
+                    &source,
+                    &repo,
+                    &lists,
+                    set.beside(),
+                    progress,
+                    stop,
+                )?)
+            }
+            false => None,
+        };
         let files_parent = newest_of(&Part::Files);
         let files_run = Run {
-            tags: tags(Part::Files, None),
+            tags: tags(Part::Files, None, None),
             parent: files_parent.as_deref(),
             progress: &|p| progress(Step::Files, p),
             stop,
         };
+        // restic says nothing before it has listed what there is, and nothing at all of a small one.
+        progress(Step::Files, Progress::default());
         let pushed = source.push_files(&repo, &set, &files_run).map_err(failed)?;
         failpoint::hit("backup.files_pushed");
 
@@ -240,11 +275,12 @@ impl Begun {
             let part = Part::External(part.clone());
             let parent = newest_of(&part);
             let run = Run {
-                tags: tags(part, None),
+                tags: tags(part, None, None),
                 parent: parent.as_deref(),
                 progress: &|p| progress(Step::External, p),
                 stop,
             };
+            progress(Step::External, Progress::default());
             match source.push_external(&repo, lib, &set, &run).map_err(failed)? {
                 None => not_covered.push(slug.as_str().to_owned()),
                 // Not one of its files is there: an empty mount point, most likely.
@@ -264,15 +300,36 @@ impl Begun {
             failpoint::hit("backup.external_pushed");
         }
 
+        let mut copies = None;
+        if let Some(beside) = &mut beside {
+            let (list, wrong) = beside.last_look(&source, progress, stop)?;
+            problems.extend(wrong.into_iter().map(|p| Problem {
+                library: show(&p.library),
+                asset_id: p.asset_id,
+                file: p.file,
+                wrong: p.wrong.name().to_owned(),
+            }));
+            copies = Some(list.whole_bytes());
+            cut.add(ORIGINALS_LIST, &list.to_bytes())?;
+            beside.copied().still_ours()?;
+        }
         let complete = problems.is_empty();
         let cut_parent = newest_of(&Part::Cut);
         let cut_run = Run {
-            tags: tags(Part::Cut, Some(complete)),
+            tags: tags(Part::Cut, Some(complete), copies),
             parent: cut_parent.as_deref(),
             progress: &|p| progress(Step::Cut, p),
             stop,
         };
+        progress(Step::Cut, Progress::default());
         let cut_pushed = source.push_cut(&repo, &cut, &cut_run).map_err(failed)?;
+        if let Some(beside) = &beside
+            && let Err(e) = beside.copied().still_ours()
+        {
+            // Copies it names may have been removed meanwhile by whoever has the folder now.
+            repo.forget(std::slice::from_ref(&cut_pushed.snapshot)).map_err(failed)?;
+            return Err(e);
+        }
         failpoint::hit("backup.cut_pushed");
 
         Ok(Report {
@@ -283,8 +340,23 @@ impl Begun {
             seconds: started.elapsed().as_secs(),
             not_covered,
             external: external_problems,
+            copied: beside.as_ref().map_or(0, |b| b.copied().originals),
+            copied_bytes: beside.as_ref().map_or(0, |b| b.copied().bytes),
         })
     }
+}
+
+/// The repository that was set up, for writing; refused when the folder holds another, or none.
+pub(super) fn repository(tool_dir: Option<&Path>, doc: &BackupDoc) -> Result<Repo> {
+    let tool = BackupTool::find(tool_dir).ok_or_else(no_restic)?;
+    let repo = Repo::new(tool, Path::new(&doc.dir), doc.password.as_deref());
+    if repo.id().map_err(|e| tool_error(&doc.dir, e))? != doc.repo_id {
+        return Err(Error::Environment(format!(
+            "backup folder {}: it holds another repository than the one fotela set up; nothing was written",
+            doc.dir
+        )));
+    }
+    Ok(repo)
 }
 
 /// The newest complete backup (the highest id).

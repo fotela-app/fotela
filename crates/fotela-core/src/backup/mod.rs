@@ -9,6 +9,7 @@
 //! writes it readable by its owner only.
 
 mod keep;
+mod originals;
 mod push;
 mod put_back;
 mod restore;
@@ -17,9 +18,10 @@ use crate::{Error, Instance, Result, io_err};
 use fotela_protocol::backup::{BACKUP_DOC, BACKUP_VERSION, BackupTags, Part};
 use fotela_protocol::{BackupDoc, InstanceId, LibraryDoc, Mode, Slug};
 pub use fotela_store::backup::Progress;
-use fotela_store::backup::{BackupTool, Repo, ToolError};
+use fotela_store::backup::{BackupTool, Held, Repo, ToolError};
 use fotela_store::{DocScope, Keys};
 pub use keep::{Backup, Figures, Kept, Listed, ListedPart, Listing, Plan, Pruned, Reason, Verified, list, plan, prune, verify};
+pub use originals::{Ahead, Copied, ToFetch};
 pub use push::{Begun, Problem, Report, Step};
 pub use put_back::{Look, Lost, PutBack, look};
 pub use restore::{Copying, RestoreOptions, RestoreReport, Watched, restore, restore_with};
@@ -388,6 +390,20 @@ pub(crate) fn own_snapshots(
             (&tags.instance == instance).then_some((s, tags))
         })
         .collect())
+}
+
+/// Why the copies of originals in the folder cannot be worked on now.
+fn held(dir: &str, held: &Held) -> Error {
+    let what = match held.what.as_str() {
+        "" => "another program".to_owned(),
+        what => format!("another program ({what})"),
+    };
+    let since = held.since.map_or(String::new(), |at| {
+        format!(" since {}", fotela_protocol::Timestamp::from_unix_seconds(at))
+    });
+    Error::Rejected(format!(
+        "backup folder {dir}: {what} has been working on the originals there{since}; if it was killed, try again ten minutes after that"
+    ))
 }
 
 /// A time restic wrote, as fotela writes times; as it is when it cannot be read.

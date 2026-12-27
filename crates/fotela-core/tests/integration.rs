@@ -46,6 +46,7 @@ mod search;
 mod sharing;
 mod source_kit;
 mod stored;
+mod stored_backup;
 mod takeout;
 mod time_zone;
 mod trash;

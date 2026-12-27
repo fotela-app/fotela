@@ -41,6 +41,8 @@ pub const ALL: &[&str] = &[
     "watch.before_delete",
     "upload.recorded",
     "upload.completed",
+    "backup.copied_one",
+    "backup.copied",
     "backup.cut_taken",
     "backup.files_pushed",
     "backup.external_pushed",

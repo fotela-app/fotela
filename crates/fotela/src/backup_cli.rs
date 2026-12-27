@@ -207,7 +207,6 @@ pub fn run(command: BackupCommand, json: bool, data: Option<PathBuf>) -> Result<
         BackupCommand::Push { accept_gone } => {
             let inst = Instance::open(&data()?, env()?)?;
             note_recovery(&inst);
-            let begun = inst.backup_begin()?.accept_gone(accept_gone);
             let tty = !json && std::io::stderr().is_terminal();
             let progress = move |_: Step, p: Progress| {
                 if tty {
@@ -221,7 +220,26 @@ pub fn run(command: BackupCommand, json: bool, data: Option<PathBuf>) -> Result<
                 }
             };
             // The lock on the data directory is held until the push has ended.
-            let result = begun.run(&progress, &AtomicBool::new(false));
+            let stop = AtomicBool::new(false);
+            let push = || {
+                let copied = match inst.backup_ahead()? {
+                    Some(mut ahead) => {
+                        if tty {
+                            let to_fetch = ahead.to_fetch()?;
+                            eprintln!(
+                                "originals to be copied into the backup folder: {} ({})",
+                                to_fetch.originals,
+                                human_bytes(to_fetch.bytes)
+                            );
+                        }
+                        Some(ahead.run(&progress, &stop)?)
+                    }
+                    None => None,
+                };
+                let begun = inst.backup_begin()?.accept_gone(accept_gone);
+                begun.with(copied).run(&progress, &stop)
+            };
+            let result = push();
             if tty {
                 eprintln!();
             }
@@ -510,6 +528,9 @@ fn print_report(report: &Report) {
         human_bytes(report.bytes_added),
         seconds(report.seconds)
     );
+    if report.copied > 0 {
+        println!("{} originals copied ({})", report.copied, human_bytes(report.copied_bytes));
+    }
     for p in &report.problems {
         let library = p.library.as_deref().map(|l| format!("{l}: ")).unwrap_or_default();
         let asset = p.asset_id.as_deref().map(|a| format!(" (asset {a})")).unwrap_or_default();

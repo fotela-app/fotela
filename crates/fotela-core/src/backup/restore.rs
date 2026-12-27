@@ -18,7 +18,7 @@
 
 use super::{Progress, overlaps, tool_error};
 use crate::{Error, Instance, Result, VerifyOptions, VerifyReport, failpoint, io_err};
-use fotela_protocol::{InstanceDoc, InstanceId, LibraryId, Mode, Slug};
+use fotela_protocol::{InstanceDoc, InstanceId, LibraryId, Mode, ORIGINALS_LIST, Slug};
 use fotela_store::backup::{BackupTool, Repo, Restoring, ToolError, complete_restored, set_aside};
 use fotela_store::{KEYRING, Keys, StoreError};
 use serde::{Deserialize, Serialize};
@@ -353,6 +353,13 @@ pub fn restore_with(env: crate::Env, options: RestoreOptions, how: &Copying<'_>)
     let tool = BackupTool::find(tool_dir.as_deref()).ok_or_else(super::no_restic)?;
     let repo = Repo::new(tool, &from, password.as_deref());
     let stop = how.stop;
+    let list = repo.list_files(&cut, &format!("/{ORIGINALS_LIST}"));
+    if !list.map_err(|e| tool_error(&shown, e))?.is_empty() {
+        return Err(Error::Rejected(format!(
+            "backup {}: this backup has its originals beside it, and this fotela cannot restore those yet",
+            chosen.backup_id
+        )));
+    }
     let bytes_of = |snapshot: &str| {
         (chosen.parts.iter())
             .find(|p| p.snapshot == snapshot)
