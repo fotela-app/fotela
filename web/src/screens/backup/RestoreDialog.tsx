@@ -5,7 +5,7 @@ import type { OneBackup } from "../../api/shapes";
 import { formatBytes, formatInstant, t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
 import { FolderInput } from "../../shell/FolderInput";
-import { Button, Dialog, Field, inputClass, Segmented } from "../../ui";
+import { Button, Dialog, Field, inputClass, RadioRow, Rows } from "../../ui";
 import { NeedsLogin, OwnPassword, useFixed, useLack, wrongPassword } from "../console/parts";
 import { StorageStep } from "./StorageStep";
 
@@ -33,32 +33,6 @@ function useRested(value: string): string {
     return () => window.clearTimeout(timer);
   }, [value]);
   return rested;
-}
-
-function Choice({ checked, onChoose, title, hint, disabled = false }: { checked: boolean; onChoose: () => void; title: string; hint: string; disabled?: boolean }) {
-  const id = useId();
-  return (
-    <label className="flex min-w-0 cursor-pointer gap-3 rounded-[11px] border border-line p-3 has-checked:border-accent has-checked:bg-tint has-disabled:cursor-default has-disabled:opacity-60">
-      <input
-        type="radio"
-        name="restore-way"
-        aria-labelledby={`${id}-title`}
-        aria-describedby={`${id}-hint`}
-        className="mt-0.5 size-5 flex-none"
-        checked={checked}
-        disabled={disabled}
-        onChange={onChoose}
-      />
-      <span className="flex min-w-0 flex-col gap-0.5">
-        <span id={`${id}-title`} className="font-semibold">
-          {title}
-        </span>
-        <span id={`${id}-hint`} className={`text-sm ${checked ? "text-tint-ink" : "text-muted"}`}>
-          {hint}
-        </span>
-      </span>
-    </label>
-  );
 }
 
 function Actions({ pending, label, onClose }: { pending: boolean; label: string; onClose: () => void }) {
@@ -230,21 +204,21 @@ function CopyForm({
         </Field>
       ) : null}
       {intoStorage ? (
-        <div className="flex min-w-0 flex-col items-start gap-1.5">
-          <span className="font-medium">{t("restore.keepPhotos")}</span>
-          <Segmented
-            label={t("restore.keepPhotos")}
-            describedBy={keep}
-            value={where}
-            options={[
-              { value: "disk", label: t("restore.inFolder") },
-              { value: "storage", label: t("restore.inStorage") },
-            ]}
-            onChange={setWhere}
-          />
-          <p id={keep} className="text-sm text-muted">
-            {!far ? t("restore.inFolderHint") : originals === undefined ? t("restore.inStorageHintPlain") : t("restore.inStorageHint", { size: formatBytes(originals) })}
-          </p>
+        <div role="radiogroup" aria-labelledby={keep} className="flex min-w-0 flex-col gap-1.5">
+          <span id={keep} className="font-medium">
+            {t("restore.keepPhotos")}
+          </span>
+          <Rows>
+            <RadioRow name={keep} value="disk" checked={where === "disk"} onChange={() => setWhere("disk")} label={t("restore.inFolder")} hint={t("restore.inFolderHint")} />
+            <RadioRow
+              name={keep}
+              value="storage"
+              checked={where === "storage"}
+              onChange={() => setWhere("storage")}
+              label={t("restore.inStorage")}
+              hint={originals === undefined ? t("restore.inStorageHintPlain") : t("restore.inStorageHint", { size: formatBytes(originals) })}
+            />
+          </Rows>
         </div>
       ) : null}
       {far ? null : <OwnPassword value={own} onChange={setOwn} inputRef={ownField} error={errorOf("own")} />}
@@ -282,11 +256,20 @@ export function RestoreDialog({
     <Dialog title={second ? t("restore.storageTitle") : t("restore.title")} onClose={escape}>
       <div className="mt-4 flex flex-col gap-4">
         {second ? null : (
-          <fieldset className="m-0 flex min-w-0 flex-col gap-2 border-0 p-0">
-            <legend className="sr-only">{t("restore.what")}</legend>
-            <Choice checked={way === "back"} onChoose={() => setWay("back")} title={t("restore.back")} hint={t("restore.backHint")} />
-            <Choice checked={way === "copy"} onChoose={() => setWay("copy")} title={t("restore.copy")} hint={fixed ? t("jobs.fixed") : t("restore.copyHint")} disabled={fixed || !settable || backups.length === 0} />
-          </fieldset>
+          <div role="radiogroup" aria-label={t("restore.what")}>
+            <Rows>
+              <RadioRow name="restore-way" value="back" checked={way === "back"} onChange={() => setWay("back")} label={t("restore.back")} hint={t("restore.backHint")} />
+              <RadioRow
+                name="restore-way"
+                value="copy"
+                checked={way === "copy"}
+                onChange={() => setWay("copy")}
+                label={t("restore.copy")}
+                hint={fixed ? t("jobs.fixed") : t("restore.copyHint")}
+                disabled={fixed || !settable || backups.length === 0}
+              />
+            </Rows>
+          </div>
         )}
         {settable ? null : <NeedsLogin />}
         {way === "back" ? (

@@ -1,4 +1,4 @@
-// The backups there are, with what is being restored or was: the second group of Settings → Backup.
+// The backups there are, with what is being restored or was: the Backups group of the Backup page.
 import { type ReactNode, useState } from "react";
 import { useBackupLook, usePutBack, useReadJob } from "../../api/queries";
 import type { Backups as List, BackupLook, Jobs, Library, OneBackup } from "../../api/shapes";
@@ -349,8 +349,8 @@ function One({ one }: { one: OneBackup }) {
   const { figures } = one;
   return (
     <li>
-      <Row label={<Moment iso={one.time} />} hint={figures === undefined ? undefined : <span data-format>{t("restore.took", { time: formatDuration(figures.seconds * 1000) })}</span>}>
-        {one.complete ? null : <Pill tone="bad">{t("restore.notComplete")}</Pill>}
+      <Row icon={one.complete ? <CheckIcon /> : <AlertIcon />} tone={one.complete ? "ok" : "attention"} label={<Moment iso={one.time} />} hint={figures === undefined ? undefined : <span data-format>{t("restore.took", { time: formatDuration(figures.seconds * 1000) })}</span>}>
+        {one.complete ? null : <Pill tone="attention">{t("restore.notComplete")}</Pill>}
         {figures === undefined ? null : (
           <span data-format className="text-muted tabular-nums">
             {t("restore.added", { size: formatBytes(figures.added) })}
@@ -387,7 +387,7 @@ export function Backups({ dir, list, jobs, libraries, onRestore }: { dir: string
       )}
       <Rows>
         {list?.problem === undefined ? null : (
-          <Row tone="attention" label={t("restore.unreadable")} hint={<Said>{list.problem}</Said>} />
+          <Row icon={<AlertIcon />} tone="attention" label={t("restore.unreadable")} hint={<Said>{list.problem}</Said>} />
         )}
         {list === undefined ? null : <Space list={list} count={backups.length} />}
         {shown.length > 0 ? (

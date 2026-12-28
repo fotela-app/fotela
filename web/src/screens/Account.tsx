@@ -137,10 +137,10 @@ function useFlash(): [boolean, () => void] {
 /** The photos of the current library with no time zone, for a person who may change it: the way to put them right. */
 function ToPutRight() {
   const library = useCurrentLibrary();
-  const readable = library !== undefined && library.level !== "reader";
-  const flagged = useFlagged(library?.slug ?? "", { enabled: readable });
+  const changeable = library !== undefined && library.level !== "reader";
+  const flagged = useFlagged(library?.slug ?? "", { enabled: changeable });
   const count = (flagged.data?.months.reduce((sum, month) => sum + month.count, 0) ?? 0) + (flagged.data?.other ?? 0);
-  if (!readable || count === 0) return null;
+  if (!changeable || count === 0) return null;
   return (
     <Group title={t("account.toPutRight")}>
       <Rows>
