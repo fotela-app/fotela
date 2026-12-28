@@ -3,7 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { formatDayHeading } from "../../i18n";
 import type { Band } from "./layout";
 import { Scrubber } from "./Scrubber";
-import { BAR, rowsOf, slotsOf, type Row, type Slot } from "./place";
+import { rowsOf, slotsOf, type Row, type Slot } from "./place";
+
+/** The bottom of the toolbar, where the photos start being seen. */
+const BAR = 52;
 
 /** Three years of twelve months of 1000 px, the newest first (2024-12 down to 2022-01). */
 const slots = () =>

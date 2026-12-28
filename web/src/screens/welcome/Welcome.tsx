@@ -10,7 +10,7 @@ import { FolderInput } from "../../shell/FolderInput";
 import { OutcomeBar } from "../../shell/outside";
 import { ErrorPage, LoadingPage } from "../../shell/states";
 import { useCurrentLibrary } from "../../shell/useCurrentLibrary";
-import { Button, Field, FolderIcon, inputClass, LaterIcon, Mark } from "../../ui";
+import { Button, Field, FolderIcon, goLink, inputClass, LaterIcon, Mark, Rows } from "../../ui";
 import { OwnPassword, Said, useEncrypted, useFixed, useLack, wrongPassword } from "../console/parts";
 import { folderNameOf, isFolderName, planOf, positionOf, resolve, type Server, type Step } from "./steps";
 
@@ -46,9 +46,9 @@ export function Welcome({ asked, of }: { asked: Step | undefined; of: number | u
     <main className="flex min-h-dvh w-full justify-center px-4 py-10">
       <div className="flex w-full max-w-120 min-w-0 flex-col gap-6">
         <OutcomeBar />
-        <header className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-          <span className="flex items-center gap-2.25">
-            <Mark />
+        <header className="flex flex-col items-center gap-1">
+          <span className="flex flex-col items-center gap-2">
+            <Mark size={56} />
             <span translate="no" className="text-lg font-bold tracking-[-0.015em]">
               {t("common.product")}
             </span>
@@ -86,7 +86,7 @@ function Heading({ title, lead }: { title: string; lead: string }) {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => heading.current?.focus(), []);
   return (
-    <div className="flex flex-col gap-1.5">
+    <div className="flex flex-col gap-1.5 text-center">
       <h1 ref={heading} tabIndex={-1} className="outline-none">
         {title}
       </h1>
@@ -232,7 +232,7 @@ type Source = "watch" | "later";
 /** One way for photos to come in: a radio button, pressed through the whole row. */
 function Choice({ value, chosen, onChoose, icon, title, hint }: { value: Source; chosen: Source; onChoose: (value: Source) => void; icon: ReactNode; title: string; hint: string }) {
   return (
-    <label className="group flex min-h-15 cursor-pointer items-center gap-3.5 rounded-xl border border-line bg-surface px-3.5 py-2.5 hover:bg-hover has-checked:border-accent has-checked:bg-tint">
+    <label className="group flex min-h-15 cursor-pointer items-center gap-3.5 px-3.5 py-2.5 hover:bg-[linear-gradient(var(--hover),var(--hover))] has-checked:bg-tint">
       <input type="radio" name="source" value={value} checked={chosen === value} onChange={() => onChoose(value)} className="size-5 flex-none" />
       <span className="flex-none text-accent">{icon}</span>
       <span className="flex min-w-0 flex-col">
@@ -274,10 +274,12 @@ function PhotosStep({ library, onDone }: { library: Library; onDone: (dir: strin
   return (
     <StepForm onSubmit={submit} busy={change.isPending} action={t("welcome.next")}>
       <Heading title={t("welcome.photosTitle")} lead={t("welcome.photosLead")} />
-      <fieldset className="flex min-w-0 flex-col gap-2">
+      <fieldset className="min-w-0">
         <legend className="sr-only">{t("welcome.sources")}</legend>
-        {fixed ? null : <Choice value="watch" chosen={source} onChoose={setSource} icon={<FolderIcon />} title={t("welcome.watch")} hint={t("welcome.watchHint")} />}
-        <Choice value="later" chosen={source} onChoose={setSource} icon={<LaterIcon />} title={t("welcome.later")} hint={t("welcome.laterHint")} />
+        <Rows>
+          {fixed ? null : <Choice value="watch" chosen={source} onChoose={setSource} icon={<FolderIcon />} title={t("welcome.watch")} hint={t("welcome.watchHint")} />}
+          <Choice value="later" chosen={source} onChoose={setSource} icon={<LaterIcon />} title={t("welcome.later")} hint={t("welcome.laterHint")} />
+        </Rows>
       </fieldset>
       {source === "watch" ? (
         <>
@@ -293,8 +295,6 @@ function PhotosStep({ library, onDone }: { library: Library; onDone: (dir: strin
     </StepForm>
   );
 }
-
-const goLink = "inline-flex min-h-11 items-center justify-center rounded border border-accent bg-accent px-4 font-semibold text-on-accent hover:brightness-110";
 
 function DoneStep({ library, added }: { library: Library; added: string | null }) {
   const watched = (useWatch().data?.folders ?? []).filter((folder) => folder.library === library.slug).map((folder) => folder.dir);

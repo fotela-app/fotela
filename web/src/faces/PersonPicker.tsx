@@ -97,7 +97,7 @@ export function PersonPicker({
                 else if (index === 0) input.current?.focus();
                 else focusOption(index - 1);
               }}
-              className={`flex min-h-11 w-full min-w-0 cursor-pointer items-center gap-3 rounded border-0 px-2 text-left text-base hover:bg-hover ${
+              className={`flex min-h-11 w-full min-w-0 cursor-pointer items-center gap-3 rounded-[7px] border-0 px-2.25 py-0.75 text-left text-base hover:bg-hover rail:pointer-fine:min-h-9.5 ${
                 index === 0 && text.trim() !== "" ? "bg-tint text-tint-ink" : "bg-transparent text-ink"
               }`}
             >
@@ -107,7 +107,7 @@ export function PersonPicker({
                   <span translate="no" className="min-w-0 flex-1 break-words">
                     {pick.person.name}
                   </span>
-                  <span data-format className="text-sm text-muted">
+                  <span data-format className="text-xs text-muted">
                     {t("faces.photos", { count: pick.person.faces })}
                   </span>
                 </>

@@ -51,7 +51,7 @@ export function OutcomeBar() {
   const [outcome, close] = useOutcome();
   if (outcome === null || service === undefined) return null;
   return (
-    <div role="alert" className="flex flex-wrap items-center gap-x-4 gap-y-2 bg-warn px-4 py-2 text-warn-ink">
+    <div role="alert" className="flex flex-wrap items-center gap-x-4 gap-y-2 bg-warn px-4 py-2 text-base text-warn-ink">
       <p className="min-w-0 flex-1 break-words">{outcome === "refused" ? t("outside.againRefused", { name: service }) : outcomeText(outcome, service)}</p>
       <Button onClick={close}>{t("common.close")}</Button>
     </div>
@@ -93,7 +93,7 @@ export function SignInAgain({ again, error }: { again: Again; error: string | nu
           <p className="text-sm text-muted">{t("outside.againHint", { name: again.name })}</p>
           <ButtonLink href={`${START}?again=1&to=${encodeURIComponent(to)}`}>{t("outside.againLink", { name: again.name })}</ButtonLink>
           {error === null ? null : (
-            <p role="alert" className="text-danger">
+            <p role="alert" className="break-words text-danger">
               {error}
             </p>
           )}

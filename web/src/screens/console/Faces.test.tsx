@@ -76,16 +76,27 @@ describe("faces in the libraries section", () => {
     const model = await within(await cardOnceRead("Name family")).findByRole("radiogroup", { name: "Face model of Name family" });
     fireEvent.click(within(model).getByRole("radio", { name: "More accurate (EdgeFace)" }));
     // Cancelled, the choice shows the model the library has.
-    fireEvent.click(within(await screen.findByRole("dialog", { name: "Change the face model", hidden: true })).getByRole("button", { name: "Cancel", hidden: true }));
+    fireEvent.click(within(await screen.findByRole("dialog", { name: "Change to More accurate (EdgeFace)?", hidden: true })).getByRole("button", { name: "Cancel", hidden: true }));
     await waitFor(() => expect(screen.queryByRole("dialog", { hidden: true })).toBeNull());
     expect((within(model).getByRole("radio", { name: "Standard (SFace)" }) as HTMLInputElement).checked).toBe(true);
     fireEvent.click(within(model).getByRole("radio", { name: "More accurate (EdgeFace)" }));
-    const dialog = await screen.findByRole("dialog", { name: "Change the face model", hidden: true });
-    expect(within(dialog).getByText("Faces are found again with More accurate (EdgeFace). Names and answers are kept.")).toBeTruthy();
+    const dialog = await screen.findByRole("dialog", { name: "Change to More accurate (EdgeFace)?", hidden: true });
+    expect(within(dialog).getByText(/look for faces again in every photo in Name family\. This runs in the background/)).toBeTruthy();
+    expect(within(dialog).getByText("Your photos, the names you gave and your answers are kept. An answer that fits no face the new model finds is listed in Review.")).toBeTruthy();
     expect(within(dialog).getByText("For this, about 52 GB of photos is fetched from the storage of the originals.")).toBeTruthy();
     expect(sent).toEqual([]);
-    fireEvent.click(within(dialog).getByRole("button", { name: "Change model", hidden: true }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Change and look again", hidden: true }));
     await waitFor(() => expect(sent).toEqual([{ url: "/api/admin/libraries/family/faces", method: "POST", body: { model: "edgeface" } }]));
+  });
+
+  it("says that no photo is looked at now when the model is changed while finding faces is off", async () => {
+    openAt(PATH, { ...server, "GET /api/v1/libraries/family/faces": { body: facesOn({ enabled: false, models: both, fetch_bytes: 52_000_000_000 }) } });
+    const model = await within(await cardOnceRead("Name family")).findByRole("radiogroup", { name: "Face model of Name family" });
+    fireEvent.click(within(model).getByRole("radio", { name: "More accurate (EdgeFace)" }));
+    const dialog = await screen.findByRole("dialog", { name: "Change to More accurate (EdgeFace)?", hidden: true });
+    expect(within(dialog).getByText(/Finding faces is off in Name family, so no photo is looked at now\./)).toBeTruthy();
+    expect(within(dialog).queryByText(/52 GB/)).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Change model", hidden: true })).toBeTruthy();
   });
 
   it("says why the server refused a change", async () => {

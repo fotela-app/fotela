@@ -1,8 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useRef } from "react";
 import { t } from "../i18n";
-import { headingAction } from "../screens/collection/Heading";
-import { Button, UploadIcon } from "../ui";
+import { Button, circle, UploadIcon } from "../ui";
 import { ACCEPT, chosen } from "./files";
 import { nameOf, usePlace } from "./place";
 import { upload, type Destination } from "./uploads";
@@ -29,7 +28,7 @@ function usePicker(to: Destination | null) {
   return { picker, open: () => input.current?.click() };
 }
 
-/** Upload in the toolbar above the photos: its word from 1100 px, its icon alone below, round on a phone. */
+/** Upload in the toolbar above the photos. */
 export function UploadButton({ to }: { to: Destination }) {
   const { picker, open } = usePicker(to);
   const label = t("upload.uploadTo", { name: nameOf(to) });
@@ -40,10 +39,9 @@ export function UploadButton({ to }: { to: Destination }) {
         onClick={open}
         aria-label={label}
         title={label}
-        className={`${headingAction("go")} max-wide:px-2.5 max-rail:w-11 max-rail:justify-center max-rail:rounded-full max-rail:bg-transparent max-rail:px-0 max-rail:text-ink`}
+        className={circle}
       >
         <UploadIcon size={18} />
-        <span className="max-wide:hidden">{t("upload.upload")}</span>
       </button>
       {picker}
     </>

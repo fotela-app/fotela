@@ -51,7 +51,7 @@ function Change({ model }: { model: SearchModel }) {
       {change.progress !== undefined && change.progress.total > 0 ? (
         <>
           <progress aria-label={said} className={`${progressBar} w-full`} value={Math.min(change.progress.done, change.progress.total)} max={change.progress.total} />
-          <p className="text-sm text-muted" data-format>
+          <p className="text-xs text-muted" data-format>
             {t("search.progressOf", { done: formatNumber(change.progress.done), total: formatNumber(change.progress.total) })}
           </p>
         </>
@@ -61,7 +61,7 @@ function Change({ model }: { model: SearchModel }) {
           <PhotosWait why={change.waiting} />
         </p>
       )}
-      <p className="text-sm text-muted">
+      <p className="text-xs text-muted">
         {change.why === "upgrade" ? t("search.updatingNote") : t("search.switchingNote", { serving: packName(serving, model), model: packName(change.model, model) })}
       </p>
     </div>
@@ -238,13 +238,13 @@ function Downloading({ download, name, fixed }: { download: NonNullable<SearchMo
           value={Math.min(download.done, download.total)}
           max={Math.max(download.total, 1)}
         />
-        <p className="text-sm text-muted" data-format>
+        <p className="text-xs text-muted" data-format>
           {t("search.downloading", { percent })} · {t("search.downloadingOf", { done: formatBytes(download.done), total: formatBytes(download.total) })}
         </p>
         <ErrorText error={cancel.error} />
       </div>
       {fixed ? null : (
-        <Button className="min-h-11 px-3 text-sm rail:min-h-9" disabled={cancel.isPending} onClick={() => cancel.mutate({})}>
+        <Button disabled={cancel.isPending} onClick={() => cancel.mutate({})}>
           {t("search.downloadCancel")}
         </Button>
       )}
@@ -312,19 +312,18 @@ function Pack({ pack, model, fixed, ask }: { pack: SearchPack; model: SearchMode
         }
       >
         {pack.installed && !chosen && !fixed ? (
-          <Button className="min-h-11 px-3 text-sm rail:min-h-9" aria-label={t("search.useNamed", { model: pack.name })} onClick={() => ask({ what: "use", pack })}>
+          <Button aria-label={t("search.useNamed", { model: pack.name })} onClick={() => ask({ what: "use", pack })}>
             {t("search.use")}
           </Button>
         ) : null}
         {pack.removable && !fixed ? (
-          <Button variant="bare" className="min-h-11 px-3 text-sm rail:min-h-9 text-danger" aria-label={t("search.deleteNamed", { model: pack.name })} onClick={() => ask({ what: "delete", pack })}>
+          <Button variant="bare" className="text-danger" aria-label={t("search.deleteNamed", { model: pack.name })} onClick={() => ask({ what: "delete", pack })}>
             {t("search.delete")}
           </Button>
         ) : null}
         {fixed || pack.installed || downloading !== undefined || first || model.helper.shared === true ? null : (
           <Button
             variant="go"
-            className="min-h-11 px-3 text-sm rail:min-h-9"
             aria-label={t("search.downloadNamed", { model: pack.name, size: formatBytes(pack.size) })}
             disabled={short || model.download !== undefined}
             onClick={() => ask({ what: "download", pack })}
@@ -579,7 +578,7 @@ function Where({ model }: { model: SearchModel }) {
         </Row>
       ) : saved ? (
         <Row>
-          <output className="block text-sm text-muted">{t("search.whereSaved")}</output>
+          <output className="block text-xs text-muted">{t("search.whereSaved")}</output>
         </Row>
       ) : null}
     </>
@@ -596,7 +595,7 @@ function Runs({ model }: { model: SearchModel }) {
   const address = model.helper.where === "remote" ? model.helper.address : undefined;
   return (
     <Row icon={<ServerIcon />} label={t("search.runsOn")} hint={<FixedNote />}>
-      {address === undefined ? t("search.thisComputer") : <Said className="break-all">{address}</Said>}
+      <span className="min-w-0 text-muted">{address === undefined ? t("search.thisComputer") : <Said className="break-all">{address}</Said>}</span>
     </Row>
   );
 }

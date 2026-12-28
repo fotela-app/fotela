@@ -18,9 +18,9 @@ export function useAskToLogOut(): { ask: () => void; dialog: ReactNode } {
     ask: () => (running ? setAsking(true) : leave()),
     dialog: asking ? (
       <Dialog title={t("upload.logOutTitle")} onClose={() => setAsking(false)}>
-        <div className="mt-4 flex flex-col gap-4">
+        <div className="mt-4 flex flex-col gap-3.5">
           <p className="m-0">{t("upload.logOutAsk")}</p>
-          <div className="flex flex-wrap justify-end gap-2">
+          <div className="flex flex-wrap justify-end gap-3">
             <Button onClick={() => setAsking(false)}>{t("common.cancel")}</Button>
             <Button variant="bad" onClick={leave}>
               {t("upload.logOut")}

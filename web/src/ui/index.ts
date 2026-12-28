@@ -1,6 +1,7 @@
-export { Button, ButtonLink, IconButton } from "./Button";
+export { Button, ButtonLink, goLink, IconButton } from "./Button";
 export { Dialog } from "./Dialog";
 export { Field, inputClass } from "./Field";
+export { capsule, circle, menuItem, menuPanel, tool, word } from "./Glass";
 export {
   AddIcon,
   AlbumIcon,
@@ -57,6 +58,12 @@ export {
   TextIcon,
   CopyIcon,
   StopIcon,
+  SidebarIcon,
+  UpDownIcon,
+  MinusIcon,
+  PlusIcon,
 } from "./icons";
 export { Disclosure, Dot, Group, Pill, progressBar, Row, Rows, Segmented, SettingsPage, StatusCard, Switch, type Tone } from "./Settings";
 export { Notice } from "./Notice";
+export { type Heading, PageBack, PageBar, ShowSidebar } from "./PageBar";
+export { showSidebar, toggleSidebar, useNoToolbar, useSidebar, useToolbarHere } from "./sidebar";

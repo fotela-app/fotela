@@ -9,11 +9,11 @@ import { PersonPicker } from "../faces/PersonPicker";
 import { t } from "../i18n";
 import { ErrorText } from "../shell/ErrorText";
 import { ErrorPage, LoadingPage, NotFound } from "../shell/states";
-import { BackIcon, Button, CloseIcon, Dialog, DotsIcon, FamilyIcon, NextIcon, PencilIcon, PeopleIcon, TrashIcon } from "../ui";
+import { useWide } from "../shell/useWide";
+import { BackIcon, Button, capsule, circle, CloseIcon, Dialog, DotsIcon, FamilyIcon, type Heading, NextIcon, PencilIcon, PeopleIcon, tool, TrashIcon } from "../ui";
 import { TitleDialog } from "./Albums";
 import { Grid } from "./collection/Grid";
-import { CollectionFacts, CollectionHeading, headingAction, headingTool } from "./collection/Heading";
-import { GUTTER } from "./timeline/layout";
+import { CollectionFacts, FACTS } from "./collection/Heading";
 import { Toolbar } from "./timeline/Toolbar";
 import { Menu, menuEntry } from "./viewer/Menu";
 import { relationWord } from "./family/relation";
@@ -146,15 +146,16 @@ function memberFacts(person: NamedPerson, writer: boolean, family: ReturnType<ty
 const noTop = () => {};
 
 /**
- * One person: their face and name in the toolbar as the library has its dates, for a writer "Link to someone" while they
- * are linked to no one and a menu of Rename, Merge, the link and Remove; what is known of them under the toolbar (how
- * many photos, who they are in Family & friends); and their photos in a grid that can be selected in.
+ * One person: their face and name in the toolbar with what is known of them (how many photos, who they are in Family &
+ * friends; under the toolbar on a phone), for a writer "Link to someone" while they are linked to no one and a menu of
+ * Rename, Merge, the link and Remove; and their photos in a grid that can be selected in.
  */
 export function Person({ slug, personId, writer }: { slug: string; personId: string; writer: boolean }) {
   const faces = useFaces(slug);
   const people = usePersons(slug, { enabled: faces.data?.enabled === true });
   const family = useFamily();
   const op = useOp(slug);
+  const wide = useWide();
   // The person as it was when its removal was asked for: their photos are not read again until the people are shown.
   const [leaving, setLeaving] = useState<NamedPerson | null>(null);
   const [dialog, setDialog] = useState<"rename" | "merge" | "remove" | "link" | null>(null);
@@ -188,52 +189,45 @@ export function Person({ slug, personId, writer }: { slug: string; personId: str
       {name}
     </button>
   );
-  const heading = (
-    <CollectionHeading
-      title={person.name}
-      translate={false}
-      back={
-        <Link to="/people/$slug" params={{ slug }} aria-label={t("faces.backToPeople")} title={t("faces.backToPeople")} className={headingTool}>
-          <BackIcon size={22} />
-        </Link>
-      }
-      lead={<FaceCrop face={person.cover} size={36} />}
-      actions={
-        writer ? (
-          <>
-            {linked ? null : (
-              // On a phone its icon alone, round as the menu's, so that the name keeps its room.
-              <button
-                type="button"
-                onClick={() => setDialog("link")}
-                title={t("faces.linkTo")}
-                className={`${headingAction()} max-rail:w-11 max-rail:justify-center max-rail:rounded-full max-rail:bg-transparent max-rail:px-0`}
-              >
-                <FamilyIcon size={18} />
-                <span className="max-rail:sr-only">{t("faces.linkTo")}</span>
-              </button>
-            )}
-            <Menu label={t("faces.personMenu")} icon={<DotsIcon size={20} />} className={headingTool}>
-              {(close) => (
-                <>
-                  {entry(t("faces.rename"), <PencilIcon size={18} />, () => setDialog("rename"), close)}
-                  {people.data.length > 1 ? entry(t("faces.merge"), <PeopleIcon size={18} />, () => setDialog("merge"), close) : null}
-                  {linked ? entry(t("faces.change"), <FamilyIcon size={18} />, () => setDialog("link"), close) : null}
-                  {linked
-                    ? entry(t("faces.unlink"), <CloseIcon size={18} />, () => op.mutate({ op: "person.unlink", args: { person_id: person.person_id } }), close)
-                    : null}
-                  {entry(t("faces.remove"), <TrashIcon size={18} />, () => setDialog("remove"), close, true)}
-                </>
-              )}
-            </Menu>
-          </>
-        ) : undefined
-      }
-    />
-  );
-  const facts = (
-    <div className={GUTTER}>
-      <CollectionFacts facts={[t("faces.photos", { count: person.faces }), ...memberFacts(person, writer, family.data)]} />
+  const facts = [t("faces.photos", { count: person.faces }), ...memberFacts(person, writer, family.data)];
+  const heading: Heading = {
+    title: person.name,
+    translate: false,
+    subtitle: wide ? <CollectionFacts facts={facts} /> : undefined,
+    back: (
+      <Link to="/people/$slug" params={{ slug }} aria-label={t("faces.backToPeople")} title={t("faces.backToPeople")} className={circle}>
+        <BackIcon size={18} />
+      </Link>
+    ),
+    lead: <FaceCrop face={person.cover} size={24} />,
+    actions: writer ? (
+      <div className={capsule}>
+        {linked ? null : (
+          // Its icon alone where the name needs the room.
+          <button type="button" onClick={() => setDialog("link")} aria-label={t("faces.linkTo")} title={t("faces.linkTo")} className={tool}>
+            <FamilyIcon size={18} />
+            <span className="hidden @min-[860px]:inline">{t("faces.linkTo")}</span>
+          </button>
+        )}
+        <Menu label={t("faces.personMenu")} icon={<DotsIcon size={18} />} className={tool}>
+          {(close) => (
+            <>
+              {entry(t("faces.rename"), <PencilIcon size={18} />, () => setDialog("rename"), close)}
+              {people.data.length > 1 ? entry(t("faces.merge"), <PeopleIcon size={18} />, () => setDialog("merge"), close) : null}
+              {linked ? entry(t("faces.change"), <FamilyIcon size={18} />, () => setDialog("link"), close) : null}
+              {linked
+                ? entry(t("faces.unlink"), <CloseIcon size={18} />, () => op.mutate({ op: "person.unlink", args: { person_id: person.person_id } }), close)
+                : null}
+              {entry(t("faces.remove"), <TrashIcon size={18} />, () => setDialog("remove"), close, true)}
+            </>
+          )}
+        </Menu>
+      </div>
+    ) : undefined,
+  };
+  const under = (
+    <div className={FACTS}>
+      {wide ? null : <CollectionFacts facts={facts} wrap />}
       <ErrorText error={op.error} />
     </div>
   );
@@ -246,16 +240,14 @@ export function Person({ slug, personId, writer }: { slug: string; personId: str
           // No select-all: the contract has no `assets/ids?person=` (a server that ignored the filter would select the library).
           scope={{ key: `person:${slug}:${personId}`, slug, writer }}
           heading={heading}
-          title={facts}
+          title={under}
           empty={t("faces.emptyPerson")}
           link={link}
         />
       ) : (
         <main>
-          <Toolbar slug={slug} sized={false} gutter={GUTTER} onTop={noTop}>
-            {heading}
-          </Toolbar>
-          {facts}
+          <Toolbar slug={slug} sized={false} onTop={noTop} heading={heading} />
+          {under}
         </main>
       )}
       {dialog === "rename" ? <RenamePerson slug={slug} person={person} onClose={() => setDialog(null)} /> : null}

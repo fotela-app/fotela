@@ -178,7 +178,7 @@ export function Account() {
               <span translate="no" className="min-w-0 break-words">
                 {account.name}
               </span>
-              <IconButton ref={pencil} label={t("account.changeName")} className="-my-2 size-9 text-muted" onClick={() => setEditing(true)}>
+              <IconButton ref={pencil} label={t("account.changeName")} className="-my-2 text-muted" onClick={() => setEditing(true)}>
                 <PencilIcon size={16} />
               </IconButton>
             </span>
@@ -218,7 +218,7 @@ export function Account() {
             to="/settings/$section"
             params={{ section: "devices" }}
             search={{ library: library?.slug }}
-            className="flex min-h-12 min-w-0 items-center gap-3.5 px-4 py-2.5 hover:bg-hover"
+            className="flex min-h-12 min-w-0 items-center gap-3 px-3.5 py-1.75 no-underline hover:bg-hover focus-visible:-outline-offset-2 rail:pointer-fine:min-h-10.5"
           >
             <span className="flex text-muted">
               <PhoneIcon />

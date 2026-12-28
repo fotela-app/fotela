@@ -6,7 +6,7 @@ import { createQueryClient } from "../../api/queries";
 import { t } from "../../i18n";
 import { selection } from "../../organise/selection";
 import { doubleClick, mouseClick } from "../timeline/clicks.test-utils";
-import { BAR } from "../timeline/place";
+import { BAR, toolbarHeight } from "../timeline/toolbar.test-utils";
 import { Grid } from "./Grid";
 
 const WIDTH = 1000;
@@ -26,7 +26,7 @@ function start(writer: boolean) {
         slug="family"
         filter={{ favorite: true }}
         scope={{ key: "favorites:family", slug: "family", writer, all: { favorite: true }, favorites: true }}
-        title={<h1>Favourites</h1>}
+        heading={{ title: "Favourites" }}
         empty="Nothing here"
         link={(id) => ({ to: "/favorites/$slug/$assetId", params: { slug: "family", assetId: id } })}
       />
@@ -47,6 +47,7 @@ function start(writer: boolean) {
 }
 
 beforeEach(() => {
+  toolbarHeight();
   calls = [];
   pages = {};
   client = createQueryClient();
@@ -149,6 +150,17 @@ describe("the collection grid", () => {
     expect(within(document.body).queryAllByRole("button", { pressed: false })).toHaveLength(0);
     mouseClick(document.querySelector<HTMLElement>("[data-asset='a']")!);
     await waitFor(() => expect(router.state.location.pathname).toBe("/favorites/family/a"));
+  });
+
+  it("draws both hearts of a favourite below the strip of a day's heading, at the same place", async () => {
+    pages = { "": { items: [{ ...entry("a", "2024-05-02T10:00:00"), favorite: true }], more: false } };
+    start(true);
+    await waitFor(() => expect(tiles()).toEqual(["a"]));
+    const wrapper = document.querySelector<HTMLElement>("[data-asset='a']")!.parentElement!;
+    const top = within(wrapper).getByRole("img", { name: t("timeline.favourite") }).style.top;
+    expect(top).toBe("52px");
+    fireEvent.pointerMove(wrapper, { pointerType: "mouse" });
+    expect(within(wrapper).getByRole("button", { name: /^Favourite / }).style.top).toBe(top);
   });
 
   it("picks a photo with a click of the mouse and opens the collection's viewer with a double-click, the selection as it was", async () => {

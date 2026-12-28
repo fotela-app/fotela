@@ -1,24 +1,27 @@
 import { Link, useRouterState } from "@tanstack/react-router";
-import { useId, type ReactNode } from "react";
+import { useId } from "react";
 import { useFacesOn, useSession, useShared } from "../api/queries";
 import { formatNumber, t } from "../i18n";
 import { AlbumIcon, FamilyIcon, HeartIcon, MoreIcon, NoDateIcon, PeopleIcon, TagIcon, PhotosIcon, SharedIcon, TrashIcon } from "../ui";
+import { AlbumRows, AlbumsMenu } from "./AlbumRows";
+import { Fold } from "./Fold";
 import { useAdministrator } from "./SettingsFrame";
 import { useCurrentLibrary } from "./useCurrentLibrary";
 
-/** A row: 38 px, 44 where the pointer is a finger; its icon muted, in the accent on the current row. */
+/** A row: 28 px, 44 for a finger; its icon in the accent, in a column as wide as an album's cover. */
 export const navLink =
-  "group flex min-h-9.5 min-w-0 items-center justify-center gap-3 rounded-lg px-3 pointer-coarse:min-h-11 wide:justify-start [&>svg]:text-muted aria-[current=page]:[&>svg]:text-accent";
-export const navActive = { className: "bg-tint text-tint-ink font-semibold" };
+  "group flex min-h-11 min-w-0 flex-none items-center gap-2 rounded-[7px] px-2 no-underline focus-visible:-outline-offset-2 rail:pointer-fine:min-h-7 [&>svg]:w-5 [&>svg]:text-accent";
+export const navActive = { className: "bg-pressed font-semibold" };
 export const navInactive = { className: "hover:bg-hover" };
 
-/** What a row shows besides its icon, from 1100 px: the name, and a count when it has one that is not 0 (as the mockup's rows). */
+/** What a row shows besides its icon: the name, on one line, and a count when it has one that is not 0. */
 function Label({ name, count }: { name: string; count?: number }) {
   return (
     <>
-      <span className="hidden min-w-0 flex-1 break-words wide:block">{name}</span>
+      <span className="min-w-0 flex-1 truncate">{name}</span>
       {count === undefined || count === 0 ? null : (
-        <span data-format className="hidden text-xs text-muted group-aria-[current=page]:text-tint-ink wide:block">
+        // On the current row's ground muted text is too faint: the row's own ink.
+        <span data-format className="text-xs font-normal text-muted group-aria-[current=page]:text-ink">
           {formatNumber(count)}
         </span>
       )}
@@ -26,17 +29,7 @@ function Label({ name, count }: { name: string; count?: number }) {
   );
 }
 
-/** A group of rows under a small label; in the rail neither the label nor the space above it is drawn. */
-function Section({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="flex flex-col wide:not-first:mt-5">
-      <h2 className="mb-1 hidden px-3 text-xs font-semibold text-muted wide:block">{label}</h2>
-      {children}
-    </div>
-  );
-}
-
-/** The sidebar: a rail of icons from 600 to 1100 px, the full list from 1100, in three sections (Photos, Collections, Sharing). The library is chosen in the toolbar above the photos. */
+/** The rows of the sidebar, the library's photos and favourites, then three sections that fold (Collections, Albums, Sharing). The library is chosen in the toolbar above the photos. */
 export function SideNav() {
   const session = useSession().data;
   const current = useCurrentLibrary();
@@ -58,7 +51,8 @@ export function SideNav() {
     <nav aria-label={t("shell.views")} className="flex flex-col">
       {current ? (
         <>
-          <Section label={t("shell.photosSection")}>
+          <div className="flex flex-col">
+            <h2 className="sr-only">{t("shell.photosSection")}</h2>
             <Link
               to="/photos/$slug"
               params={{ slug: current.slug }}
@@ -68,7 +62,7 @@ export function SideNav() {
               activeProps={navActive}
               inactiveProps={navInactive}
             >
-              <PhotosIcon />
+              <PhotosIcon size={18} />
               <Label name={t("shell.library")} count={current.dated} />
             </Link>
             <Link
@@ -80,23 +74,11 @@ export function SideNav() {
               activeProps={navActive}
               inactiveProps={navInactive}
             >
-              <HeartIcon />
+              <HeartIcon size={18} />
               <Label name={t("shell.favourites")} />
             </Link>
-          </Section>
-          <Section label={t("shell.collections")}>
-            <Link
-              to="/albums/$slug"
-              params={{ slug: current.slug }}
-              aria-label={t("shell.albums")}
-              title={t("shell.albums")}
-              className={navLink}
-              activeProps={navActive}
-              inactiveProps={navInactive}
-            >
-              <AlbumIcon />
-              <Label name={t("shell.albums")} />
-            </Link>
+          </div>
+          <Fold id="collections" label={t("shell.collections")}>
             {people ? (
               <Link
                 to="/people/$slug"
@@ -108,7 +90,7 @@ export function SideNav() {
                 activeProps={navActive}
                 inactiveProps={navInactive}
               >
-                <PeopleIcon />
+                <PeopleIcon size={18} />
                 <Label name={t("faces.people")} />
               </Link>
             ) : null}
@@ -122,7 +104,7 @@ export function SideNav() {
               activeProps={navActive}
               inactiveProps={navInactive}
             >
-              <TagIcon />
+              <TagIcon size={18} />
               <Label name={t("shell.tags")} />
             </Link>
             <Link
@@ -134,7 +116,7 @@ export function SideNav() {
               activeProps={navActive}
               inactiveProps={navInactive}
             >
-              <NoDateIcon />
+              <NoDateIcon size={18} />
               <Label name={t("shell.noDate")} count={current.undated} />
             </Link>
             <Link
@@ -146,14 +128,31 @@ export function SideNav() {
               activeProps={navActive}
               inactiveProps={navInactive}
             >
-              <TrashIcon />
+              <TrashIcon size={18} />
               <Label name={t("shell.trash")} count={current.trashed} />
             </Link>
-          </Section>
+          </Fold>
+          <Fold id="albums" label={t("shell.albums")} menu={<AlbumsMenu slug={current.slug} writer={current.level !== "reader"} />}>
+            <Link
+              to="/albums/$slug"
+              params={{ slug: current.slug }}
+              aria-label={t("shell.allAlbums")}
+              title={t("shell.allAlbums")}
+              className={navLink}
+              // Its own page only: on an album's, that album's row is the current one.
+              activeOptions={{ exact: true, includeSearch: false }}
+              activeProps={navActive}
+              inactiveProps={navInactive}
+            >
+              <AlbumIcon size={18} />
+              <Label name={t("shell.allAlbums")} />
+            </Link>
+            <AlbumRows slug={current.slug} />
+          </Fold>
         </>
       ) : null}
       {shared || session?.account !== undefined || administrator ? (
-        <Section label={t("shell.sharing")}>
+        <Fold id="sharing" label={t("shell.sharing")} fresh={fresh}>
           <Link
             to="/family"
             aria-label={t("shell.familyAndFriends")}
@@ -163,7 +162,7 @@ export function SideNav() {
             activeProps={navActive}
             inactiveProps={navInactive}
           >
-            <FamilyIcon />
+            <FamilyIcon size={18} />
             <Label name={t("shell.familyAndFriends")} />
           </Link>
           {shared ? (
@@ -176,7 +175,7 @@ export function SideNav() {
               activeProps={navActive}
               inactiveProps={navInactive}
             >
-              <SharedIcon />
+              <SharedIcon size={18} />
               <Label name={t("shell.shared")} />
               {fresh ? (
                 <>
@@ -188,19 +187,19 @@ export function SideNav() {
               ) : null}
             </Link>
           ) : null}
-        </Section>
+        </Fold>
       ) : null}
       {session && !session.account ? (
-        // With an account the round button of the top bar leads to the settings; without one this does.
+        // With an account the row at the foot of the sidebar leads to the settings; without one this does.
         <Link
           to="/more"
           aria-label={t("shell.more")}
           title={t("shell.more")}
-          className={`${navLink} mt-3 wide:mt-5`}
+          className={`${navLink} mt-3`}
           activeProps={navActive}
           inactiveProps={navInactive}
         >
-          <MoreIcon />
+          <MoreIcon size={18} />
           <Label name={t("shell.more")} />
         </Link>
       ) : null}

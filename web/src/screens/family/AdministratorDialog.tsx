@@ -16,7 +16,7 @@ export function AdministratorDialog({ accountId, name, onClose }: { accountId: s
   };
   return (
     <Dialog title={t("person.makeAdminTitle", { name })} onClose={onClose}>
-      <form onSubmit={submit} className="mt-4 flex min-w-0 flex-col gap-4">
+      <form onSubmit={submit} className="mt-4 flex min-w-0 flex-col gap-3.5">
         <p>{t("person.makeAdminLead")}</p>
         {password.field}
         <ErrorText error={password.error} />

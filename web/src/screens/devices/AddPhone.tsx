@@ -8,7 +8,7 @@ import { formatDuration, t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
 import { useAdministrator } from "../../shell/SettingsFrame";
 import { useCurrentLibrary } from "../../shell/useCurrentLibrary";
-import { Button, Notice, PhoneIcon } from "../../ui";
+import { Button, ButtonLink, Notice, PhoneIcon } from "../../ui";
 import { QrCode } from "../../ui/QrCode";
 
 type Phase =
@@ -19,8 +19,9 @@ type Phase =
   | { kind: "failed"; error: unknown };
 
 const LOOK_EVERY_MS = 2000;
+// The push button's look for the router's link, which `ui` has for the main button only.
 const linkLook =
-  "inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded border border-edge bg-surface px-4 text-base text-ink hover:bg-hover";
+  "inline-flex min-h-11 items-center justify-center rounded-full border border-transparent bg-pressed px-4 text-center text-base font-medium text-ink no-underline hover:bg-[linear-gradient(var(--hover),var(--hover))] rail:pointer-fine:min-h-7 rail:pointer-fine:px-3.25";
 
 /** The link the phone opens, with the address the server chose for it and the code, both only in the fragment. */
 function linkFor(origin: string, code: string): string {
@@ -170,12 +171,12 @@ export function AddPhone({ onClose, onIn }: { onClose: () => void; onIn: (device
   return (
     <section
       aria-labelledby={titleId}
-      className="flex min-w-0 flex-wrap items-center justify-center gap-x-6 gap-y-5 rounded-xl border border-line bg-surface p-5"
+      className="flex min-w-0 flex-wrap items-center justify-center gap-x-6 gap-y-5 rounded-[11px] bg-group p-5"
     >
       {phase.kind === "starting" ? <span aria-hidden="true" className="size-56 flex-none rounded bg-tile" /> : null}
       {phase.kind === "ready" ? <QrCode text={phase.link} label={t("devices.qrLabel")} size={224} /> : null}
       <div className="flex min-w-0 flex-[1_1_16rem] flex-col items-start gap-3">
-        <h2 id={titleId} ref={heading} tabIndex={-1} className="text-lg outline-none">
+        <h2 id={titleId} ref={heading} tabIndex={-1} className="text-md font-bold outline-none">
           {t("devices.add")}
         </h2>
         {phase.kind === "starting" ? <output className="text-muted">{t("devices.starting")}</output> : null}
@@ -202,9 +203,7 @@ export function AddPhone({ onClose, onIn }: { onClose: () => void; onIn: (device
         {phase.kind === "failed" ? <ErrorText error={phase.error} /> : null}
         <div className="flex max-w-full flex-wrap items-center gap-2">
           {phase.kind === "ready" ? (
-            <a href={phase.link} className={linkLook}>
-              {t("devices.openHere")}
-            </a>
+            <ButtonLink href={phase.link}>{t("devices.openHere")}</ButtonLink>
           ) : null}
           {phase.kind === "ended" ? <Button onClick={again}>{t("devices.newCode")}</Button> : null}
           {phase.kind === "failed" ? <Button onClick={again}>{t("common.tryAgain")}</Button> : null}
@@ -224,7 +223,7 @@ export function AddPhone({ onClose, onIn }: { onClose: () => void; onIn: (device
  */
 export function PhoneIn({ name, children }: { name: string | undefined; children: ReactNode }) {
   return (
-    <div className={name === undefined ? "sr-only" : "flex min-w-0 flex-wrap items-center gap-x-3.5 gap-y-3 rounded-xl bg-tint px-5 py-4 text-tint-ink"}>
+    <div className={name === undefined ? "sr-only" : "flex min-w-0 flex-wrap items-center gap-x-3.5 gap-y-3 rounded-[11px] bg-tint px-3.5 py-3 text-tint-ink"}>
       <output className="flex min-w-0 flex-[1_1_16rem] items-center gap-3.5">
         {name === undefined ? null : (
           <>

@@ -1,16 +1,18 @@
 import { Link } from "@tanstack/react-router";
 import { useSession } from "../api/queries";
-import { Button } from "../ui";
+import { Button, goLink } from "../ui";
 import { t } from "../i18n";
 import { ErrorText } from "./ErrorText";
 import { useAdministrator } from "./SettingsFrame";
 
-const page = "mx-auto flex max-w-xl flex-col items-start gap-4 p-6";
+// In the middle, short of the window's whole height: these stand both alone and inside the frame.
+const page = "mx-auto flex min-h-[70dvh] w-full max-w-120 flex-col items-center justify-center gap-4 p-6 text-center";
+const title = "text-md font-semibold";
 
 export function LoadingPage() {
   return (
     <main aria-busy="true" className={page}>
-      <h1 className="font-normal text-muted">{t("common.loading")}</h1>
+      <h1 className={`${title} text-muted`}>{t("common.loading")}</h1>
     </main>
   );
 }
@@ -18,7 +20,7 @@ export function LoadingPage() {
 export function UnreachablePage({ onRetry }: { onRetry: () => void }) {
   return (
     <main className={page}>
-      <h1>{t("common.unreachable")}</h1>
+      <h1 className={title}>{t("common.unreachable")}</h1>
       <Button onClick={onRetry}>{t("common.tryAgain")}</Button>
     </main>
   );
@@ -27,7 +29,7 @@ export function UnreachablePage({ onRetry }: { onRetry: () => void }) {
 export function NotFound() {
   return (
     <main className={page}>
-      <h1>{t("common.notFound")}</h1>
+      <h1 className={title}>{t("common.notFound")}</h1>
     </main>
   );
 }
@@ -35,7 +37,7 @@ export function NotFound() {
 export function ErrorPage({ error, onRetry }: { error: unknown; onRetry: () => void }) {
   return (
     <main className={page}>
-      <h1>{t("shell.errorTitle")}</h1>
+      <h1 className={title}>{t("shell.errorTitle")}</h1>
       <ErrorText error={error} />
       <Button onClick={onRetry}>{t("common.tryAgain")}</Button>
     </main>
@@ -51,16 +53,16 @@ export function NoLibrary() {
   const administrator = useAdministrator();
   return (
     <main className={page}>
-      <h1>{t("shell.noLibrary")}</h1>
+      <h1 className={title}>{t("shell.noLibrary")}</h1>
       {setup || administrator ? (
         <Link
           to="/welcome"
-          className="inline-flex min-h-11 items-center justify-center rounded border border-accent bg-accent px-4 font-semibold text-on-accent hover:brightness-110"
+          className={goLink}
         >
           {t("shell.setUpLibrary")}
         </Link>
       ) : (
-        <p>{t("shell.noLibraryAsk")}</p>
+        <p className="text-muted">{t("shell.noLibraryAsk")}</p>
       )}
     </main>
   );

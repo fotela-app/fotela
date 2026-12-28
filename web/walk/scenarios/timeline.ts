@@ -1,5 +1,6 @@
 // The dated timeline over a large synthetic library: bounded tiles, jumps, nothing moving, zones, the viewer, reload, touch, keys.
 import { organise as organiseWords } from "../../src/i18n/en/organise.ts";
+import { shell as shellWords } from "../../src/i18n/en/shell.ts";
 import { timeline as timelineWords } from "../../src/i18n/en/timeline.ts";
 import { viewer as viewerWords } from "../../src/i18n/en/viewer.ts";
 import type { Item } from "../../src/api/shapes.ts";
@@ -462,11 +463,11 @@ export async function timeline(report: Report, ctx: Ctx): Promise<void> {
           // What the scrubber's label, the toolbar with the dates in view, and the photos in view show.
           const look = async () => {
             const now = await page.evaluate(() => {
-              const bar = document.querySelector("header")?.getBoundingClientRect().bottom ?? 0;
+              const bar = 0;
               const toolbar = document.querySelector<HTMLElement>("[data-toolbar]");
               const range = document.querySelector<HTMLElement>("[data-range]");
               const line = toolbar?.getBoundingClientRect().bottom ?? bar;
-              const label = document.querySelector('[role="slider"]')?.querySelector<HTMLElement>(":scope > span:last-child") ?? null;
+              const label = document.querySelector('[role="slider"]')?.querySelector<HTMLElement>(":scope > div > span:last-child") ?? null;
               // The photos seen under the toolbar, and those within a gap of its edges.
               const seen: string[] = [];
               const near: string[] = [];
@@ -641,6 +642,54 @@ export async function timeline(report: Report, ctx: Ctx): Promise<void> {
         },
       ],
       [
+        "At rest the years leave the photos under them to the pointer, and take it at the very edge",
+        async () => {
+          /** What takes a press this far from the window's right edge, half way down. */
+          const at = (page: RecordingPage, right: number) =>
+            page.evaluate((from) => {
+              const hit = document.elementFromPoint(document.documentElement.clientWidth - from, window.innerHeight / 2);
+              return hit?.closest('[role="slider"]') ? "slider" : hit?.closest("[data-asset]") ? "photo" : (hit?.tagName ?? "nothing");
+            }, right);
+          for (const [name, options, edge] of [
+            ["edge", DESKTOP, "slider"],
+            ["edge, touch", { viewport: { width: 820, height: 1180 }, hasTouch: true, isMobile: true }, "photo"],
+          ] as const) {
+            const page = await open(name, options);
+            await page.goto(`${server.url}/photos/${SLUG}`);
+            await page.locator(TILES).first().waitFor();
+            await settle(page);
+            if (options === DESKTOP) await page.mouse.move(600, 450);
+            await until(`${name}: a photo 30 px from the edge`, async () => ((await at(page, 30)) === "photo" ? true : undefined), 5000);
+            // A phone's tab and a tablet's years come with a scroll alone; the rows may end short of the edge by their gap.
+            const found = await at(page, 10);
+            if (found !== edge) throw new Error(`${name}: at rest the ${found} takes a press at the window's edge, not the ${edge}`);
+            clean(page);
+          }
+        },
+      ],
+      [
+        "Hiding the sidebar and showing it keep the photo at the top",
+        async () => {
+          const page = await open("sidebar");
+          await page.goto(`${server.url}/photos/${SLUG}`);
+          await page.locator(TILES).first().waitFor();
+          await settle(page);
+          await scrollingTo(page, 0.5);
+          await settle(page);
+          const top = async () => (await visibleTiles(page, 60))[0];
+          const before = await top();
+          if (before === undefined) throw new Error("no tile in view");
+          for (const button of [shellWords.hideSidebar, shellWords.showSidebar]) {
+            await page.getByRole("button", { name: button, exact: true }).click();
+            await settle(page);
+            const seen = (await visibleTiles(page)).find((one) => one.id === before.id);
+            if (seen === undefined) throw new Error(`after "${button}" the photo that was at the top is out of view`);
+            if (Math.abs(seen.top - before.top) > 60) throw new Error(`"${button}" moved the photo at the top by ${Math.round(seen.top - before.top)} px`);
+          }
+          clean(page);
+        },
+      ],
+      [
         "375 px with touch",
         async () => {
           const page = await open("phone", PHONE);
@@ -747,8 +796,8 @@ export async function timeline(report: Report, ctx: Ctx): Promise<void> {
           // The tile Tab comes back to, 20 px of it under the toolbar, is scrolled by the browser to clear the toolbar.
           const line = () => page.evaluate(() => document.querySelector("[data-toolbar]")!.getBoundingClientRect().bottom);
           const topOf = (id: string | null) => page.evaluate((one) => document.querySelector(`[data-asset="${one}"]`)!.getBoundingClientRect().top, id);
-          // Upload is the last thing in the toolbar, before the photos.
-          await page.locator("[data-toolbar] button").last().focus();
+          // Search is the last thing in the toolbar, before the photos.
+          await page.locator("[data-toolbar] :is(button, input)").last().focus();
           await page.evaluate((by) => window.scrollBy({ top: by, behavior: "instant" }), (await topOf(opened)) - ((await line()) - 20));
           await settle(page);
           if ((await topOf(opened)) >= (await line())) throw new Error("the tile is not under the toolbar to begin with");

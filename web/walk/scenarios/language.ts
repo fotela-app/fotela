@@ -203,7 +203,7 @@ const screens: Screen[] = [
   },
   { name: "the timeline", needs: "session", open: (page, world) => at(page, world, "/photos/family", TILE) },
   {
-    // The toolbar above the photos holds the count, Clear and the actions (on a phone, the bar that takes the top bar's place).
+    // The toolbar above the photos holds the count, Clear and the actions.
     name: "the timeline, two photos selected",
     needs: "session",
     async open(page, world) {

@@ -131,12 +131,12 @@ export function TimeZones({ slug }: { slug: string }) {
       {data.months.length > 0 || data.other > 0 ? (
         <Group title={t("zones.byMonth")} foot={data.other > 0 ? t("zones.other", { count: data.other }) : undefined}>
           {data.months.length > 0 ? (
-            <ul className="min-w-0 divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface">
+            <Rows list>
               {data.months.map((month) => (
                 <li key={month.month}>
                   <button
                     type="button"
-                    className="flex min-h-12 w-full min-w-0 cursor-pointer items-center gap-3.5 px-4 py-2.5 text-left break-words hover:bg-hover"
+                    className="flex min-h-12 w-full min-w-0 cursor-pointer items-center gap-3 px-3.5 py-1.75 text-left break-words hover:bg-hover focus-visible:-outline-offset-2 rail:pointer-fine:min-h-10.5"
                     onClick={() => {
                       const [first, last] = monthBounds(month.month);
                       edit(() => {
@@ -152,7 +152,7 @@ export function TimeZones({ slug }: { slug: string }) {
                   </button>
                 </li>
               ))}
-            </ul>
+            </Rows>
           ) : null}
         </Group>
       ) : null}
@@ -207,7 +207,7 @@ export function TimeZones({ slug }: { slug: string }) {
                   </Field>
                 </div>
               </div>
-              <div className="flex flex-wrap gap-3">
+              <div className="flex flex-wrap gap-2">
                 <Button onClick={() => void sendPreview()}>{t("zones.preview")}</Button>
                 <Button type="submit" variant="go" disabled={!canApply}>
                   {t("zones.apply")}
@@ -216,7 +216,7 @@ export function TimeZones({ slug }: { slug: string }) {
             </form>
           </Row>
         </Rows>
-        <output className="block px-1 text-sm text-muted empty:sr-only">
+        <output className="block px-1 text-xs text-muted empty:sr-only">
           {ofThisLibrary && ofThisLibrary.kind !== "error" ? (
             ofThisLibrary.kind === "preview" ? (
               <>

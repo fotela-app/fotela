@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 
 const tones = {
   plain: "text-muted",
-  warn: "rounded px-3.5 py-3 bg-warn text-warn-ink",
+  warn: "rounded-xl px-3.5 py-2.5 bg-warn text-warn-ink",
   error: "text-danger",
 };
 

@@ -39,15 +39,15 @@ function Working({ running }: { running: Running }) {
         <div className="flex flex-wrap items-baseline justify-between gap-x-4">
           <h3 className="font-semibold">{title}</h3>
           {total > 0 ? (
-            <span data-format aria-hidden="true" className="text-sm text-muted tabular-nums">
+            <span data-format aria-hidden="true" className="text-xs text-muted tabular-nums">
               {t("restore.progress", { done: size(Math.min(done, total)), total: size(total) })}
             </span>
           ) : null}
         </div>
         <progress aria-label={title} className={`${progressBar} w-full`} {...(total > 0 ? { value: Math.min(done, total), max: total } : {})} />
-        {running.kind === "look" ? <p className="text-sm text-muted">{t("restore.lookingHint")}</p> : null}
+        {running.kind === "look" ? <p className="text-xs text-muted">{t("restore.lookingHint")}</p> : null}
         {running.step === "send" && running.storage !== undefined ? (
-          <p className="text-sm text-muted">{t("restore.sendingTo", { folder: running.storage.folder, bucket: running.storage.bucket })}</p>
+          <p className="text-xs text-muted">{t("restore.sendingTo", { folder: running.storage.folder, bucket: running.storage.bucket })}</p>
         ) : null}
       </div>
     </Row>
@@ -57,7 +57,7 @@ function Working({ running }: { running: Running }) {
 /** How a job ended: a line that says it, what there is to say more, and what can be done. */
 function Ended({ good, title, actions, more, children }: { good: boolean; title: string; actions: ReactNode; more?: ReactNode; children?: ReactNode }) {
   return (
-    <div className="flex min-w-0 flex-wrap items-start gap-x-3.5 gap-y-3 px-4 py-3.5">
+    <div className="flex min-w-0 flex-wrap items-start gap-x-3 gap-y-3 px-3.5 py-3">
       <span className={`flex flex-none pt-0.5 ${good ? "text-good" : "text-danger"}`}>{good ? <CheckIcon /> : <AlertIcon />}</span>
       <div className="flex min-w-0 flex-[1_1_14rem] flex-col gap-1">
         <h3 className="font-semibold">{title}</h3>
@@ -74,7 +74,7 @@ function Files({ shown, count, children }: { shown: number; count: number; child
   if (shown === 0) return null;
   return (
     <Disclosure summary={t("restore.showFiles")}>
-      {count > shown ? <p className="text-sm text-muted">{t("restore.shown", { shown, count })}</p> : null}
+      {count > shown ? <p className="text-xs text-muted">{t("restore.shown", { shown, count })}</p> : null}
       <ul className="flex flex-col">{children}</ul>
     </Disclosure>
   );
@@ -105,8 +105,8 @@ function Found({ look, onRead, nameOf }: { look: BackupLook } & End) {
   if (count === 0) {
     return (
       <Ended good title={t("restore.nothing")} actions={read}>
-        <p className="text-sm text-muted">{look.full === true ? t("restore.nothingFull") : t("restore.nothingQuick")}</p>
-        {again > 0 ? <p className="text-sm text-muted">{t("restore.again", { count: again })}</p> : null}
+        <p className="text-xs text-muted">{look.full === true ? t("restore.nothingFull") : t("restore.nothingQuick")}</p>
+        {again > 0 ? <p className="text-xs text-muted">{t("restore.again", { count: again })}</p> : null}
       </Ended>
     );
   }
@@ -139,9 +139,9 @@ function Found({ look, onRead, nameOf }: { look: BackupLook } & End) {
         </Files>
       }
     >
-      <p className="text-sm text-muted">{parts.filter((part) => part !== null).join(" · ")}</p>
+      <p className="text-xs text-muted">{parts.filter((part) => part !== null).join(" · ")}</p>
       {bare > 0 ? <p className="text-sm">{t("restore.bare", { count: bare })}</p> : null}
-      {again > 0 ? <p className="text-sm text-muted">{t("restore.again", { count: again })}</p> : null}
+      {again > 0 ? <p className="text-xs text-muted">{t("restore.again", { count: again })}</p> : null}
       <ErrorText error={put.error} />
     </Ended>
   );
@@ -154,7 +154,7 @@ function PutBack({ last, onRead, nameOf }: { last: NonNullable<Last["put_back"]>
     return (
       <Ended good={false} title={t("restore.backFailed")} actions={read}>
         <Said className="text-sm break-words">{last.summary}</Said>
-        <p className="text-sm text-muted">{t("restore.backFailedHint")}</p>
+        <p className="text-xs text-muted">{t("restore.backFailedHint")}</p>
       </Ended>
     );
   }
@@ -174,7 +174,7 @@ function PutBack({ last, onRead, nameOf }: { last: NonNullable<Last["put_back"]>
       }
     >
       {(found.bare ?? 0) > 0 ? <p className="text-sm">{t("restore.backBare", { count: found.bare ?? 0 })}</p> : null}
-      {found.left_count > 0 ? <p className="text-sm text-muted">{t("restore.backLeft", { count: found.left_count })}</p> : null}
+      {found.left_count > 0 ? <p className="text-xs text-muted">{t("restore.backLeft", { count: found.left_count })}</p> : null}
     </Ended>
   );
 }
@@ -220,7 +220,7 @@ function Copied({ last, from, onRead, nameOf }: { last: NonNullable<Last["copy"]
         ) : (
           summary
         )}
-        <p className="text-sm text-muted">{found.sent === true ? t("restore.stays", { folder: to.folder, bucket: to.bucket }) : t("restore.nothingSent")}</p>
+        <p className="text-xs text-muted">{found.sent === true ? t("restore.stays", { folder: to.folder, bucket: to.bucket }) : t("restore.nothingSent")}</p>
       </Ended>
     );
   }
@@ -267,9 +267,9 @@ function Copied({ last, from, onRead, nameOf }: { last: NonNullable<Last["copy"]
       <p translate="no" className="break-all">
         {found.dir}
       </p>
-      <p className="text-sm text-muted">{said.filter((one) => one !== null).join(" ")}</p>
+      <p className="text-xs text-muted">{said.filter((one) => one !== null).join(" ")}</p>
       {found.external_dir != null ? (
-        <p className="text-sm text-muted">
+        <p className="text-xs text-muted">
           {t("restore.copyExternalDir")}{" "}
           <span translate="no" className="break-all">
             {found.external_dir}
@@ -374,14 +374,14 @@ export function Backups({ dir, list, jobs, libraries, onRestore }: { dir: string
       foot={backups.length > 1 ? t("restore.note") : undefined}
       action={
         backups.length > 0 ? (
-          <Button variant="bare" className="min-h-11 px-3 rail:min-h-9" disabled={jobs?.running !== undefined || jobs?.beside !== undefined} onClick={onRestore}>
+          <Button variant="bare" className="-my-2 -mr-3" disabled={jobs?.running !== undefined || jobs?.beside !== undefined} onClick={onRestore}>
             {t("restore.open")}
           </Button>
         ) : undefined
       }
     >
       {jobs === undefined ? null : (
-        <div className="empty:hidden min-w-0 overflow-hidden rounded-xl border border-line bg-surface" aria-live="polite">
+        <div className="min-w-0 overflow-hidden rounded-[11px] bg-group empty:hidden" aria-live="polite">
           <Work jobs={jobs} from={dir} nameOf={nameOf} />
         </div>
       )}
@@ -391,11 +391,11 @@ export function Backups({ dir, list, jobs, libraries, onRestore }: { dir: string
         )}
         {list === undefined ? null : <Space list={list} count={backups.length} />}
         {shown.length > 0 ? (
-          <ul aria-label={t("restore.backups")} className="divide-y divide-line">
+          <Rows list label={t("restore.backups")}>
             {shown.map((one) => (
               <One key={one.backup_id} one={one} />
             ))}
-          </ul>
+          </Rows>
         ) : list?.problem === undefined ? (
           <Row>
             <p className="text-muted">{reading ? t("restore.reading") : t("restore.empty")}</p>

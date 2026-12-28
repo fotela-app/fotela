@@ -9,9 +9,11 @@ import { forgetToken, takeToken } from "./fragment";
 
 function Page({ children }: { children: React.ReactNode }) {
   return (
-    <main className="flex min-h-dvh w-full justify-center px-4 pt-16">
-      <div className="flex w-full max-w-112 min-w-0 flex-col gap-6">
-        <Mark size={32} />
+    <main className="flex min-h-dvh w-full justify-center px-6 pt-16 pb-8 rail:items-center rail:pt-8">
+      <div className="flex w-full min-w-0 flex-col gap-4 rail:max-w-80">
+        <div className="flex justify-center">
+          <Mark size={56} />
+        </div>
         {children}
       </div>
     </main>
@@ -20,7 +22,7 @@ function Page({ children }: { children: React.ReactNode }) {
 
 function Dead() {
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex flex-col gap-2 text-center">
       <h1 className="text-2xl font-semibold">{t("join.deadTitle")}</h1>
       <p>{t("join.deadReset")}</p>
     </div>
@@ -31,7 +33,7 @@ function Dead() {
 function SignsInElsewhere() {
   const service = useSession().data?.sign_in?.name ?? t("outside.someService");
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-4 text-center">
       <h1 className="text-2xl font-semibold">{t("join.deadTitle")}</h1>
       <p>{t("outside.noPassword", { name: service })}</p>
       <ButtonLink href="/login">{t("outside.loginPage")}</ButtonLink>
@@ -57,15 +59,12 @@ function Form({ token, onDead, onElsewhere }: { token: string; onDead: () => voi
 
   if (done) {
     return (
-      <div className="flex flex-col gap-4">
+      <div className="flex flex-col gap-4 text-center">
         <h1 className="text-2xl font-semibold">{t("join.doneTitle")}</h1>
         <p>{t("join.doneText")}</p>
-        <a
-          href="/login"
-          className="inline-flex min-h-11 items-center justify-center rounded border border-accent bg-accent px-4 font-semibold text-on-accent hover:brightness-110"
-        >
+        <ButtonLink variant="go" href="/login" className="rail:pointer-fine:min-h-8">
           {t("join.logIn")}
-        </a>
+        </ButtonLink>
       </div>
     );
   }
@@ -100,7 +99,7 @@ function Form({ token, onDead, onElsewhere }: { token: string; onDead: () => voi
 
   return (
     <>
-      <h1 className="text-2xl font-semibold">{t("join.newPasswordTitle")}</h1>
+      <h1 className="text-center text-2xl font-semibold">{t("join.newPasswordTitle")}</h1>
       <form onSubmit={submit} className="flex flex-col gap-4">
         <Field label={t("join.newPassword")} hint={t("join.newPasswordHint")}>
           {(props) => (
@@ -133,7 +132,7 @@ function Form({ token, onDead, onElsewhere }: { token: string; onDead: () => voi
             />
           )}
         </Field>
-        <Button type="submit" variant="go" disabled={reset.isPending}>
+        <Button type="submit" variant="go" className="rail:pointer-fine:min-h-8" disabled={reset.isPending}>
           {t("join.setPassword")}
         </Button>
         {message !== null ? (
@@ -174,6 +173,6 @@ export function Reset() {
       </Notice>
     );
   } else if (look.isSuccess) body = <Form token={token} onDead={() => setDead(true)} onElsewhere={() => setElsewhere(true)} />;
-  else body = <output>{t("join.checking")}</output>;
+  else body = <output className="text-center text-muted">{t("join.checking")}</output>;
   return <Page>{body}</Page>;
 }

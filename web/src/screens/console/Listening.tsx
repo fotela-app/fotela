@@ -35,7 +35,7 @@ function Values({ values }: { values: string[] }) {
 function Entry({ icon, term, setting, hint, children }: { icon: ReactNode; term: string; setting: Setting; hint?: string; children: ReactNode }) {
   return (
     <Row icon={icon} label={term} hint={setting.from === "flag" ? fromText(setting) : hint}>
-      <div className="min-w-0">{children}</div>
+      <div className="min-w-0 text-muted">{children}</div>
       {setting.from === "flag" && setting.flag !== undefined ? (
         <Pill>
           <span translate="no">{setting.flag}</span>
@@ -208,38 +208,38 @@ function Waiting({ pending }: { pending: PendingListening }) {
     return () => window.clearTimeout(later);
   }, [left, client]);
   return (
-    <section aria-labelledby="keep-listening" className="flex min-w-0 flex-col gap-3 rounded-xl bg-warn px-4 py-3.5 text-warn-ink">
+    <section aria-labelledby="keep-listening" className="flex min-w-0 flex-col gap-3 rounded-[11px] bg-warn px-3.5 py-3 text-warn-ink">
       <h3 id="keep-listening" className="font-semibold">
         {t("server.keepTitle")}
       </h3>
       <dl className="flex flex-col gap-2">
         <div className="flex min-w-0 flex-col gap-0.5">
-          <dt className="text-sm">{t("server.listen")}</dt>
+          <dt className="text-xs">{t("server.listen")}</dt>
           <dd className="break-all">
             <Said>{pending.listen}</Said>
           </dd>
         </div>
         <div className="flex min-w-0 flex-col gap-0.5">
-          <dt className="text-sm">{t("server.origins")}</dt>
+          <dt className="text-xs">{t("server.origins")}</dt>
           <dd>
             <Values values={pending.origins} />
           </dd>
         </div>
         <div className="flex min-w-0 flex-col gap-0.5">
-          <dt className="text-sm">{t("server.trustProxy")}</dt>
+          <dt className="text-xs">{t("server.trustProxy")}</dt>
           <dd>
             <Values values={pending.trust_proxy} />
           </dd>
         </div>
         {pending.share_listen !== undefined ? (
           <div className="flex min-w-0 flex-col gap-0.5">
-            <dt className="text-sm">{t("server.shareListen")}</dt>
+            <dt className="text-xs">{t("server.shareListen")}</dt>
             <dd className="break-all">{pending.share_listen === null ? t("server.shareNone") : <Said>{pending.share_listen}</Said>}</dd>
           </div>
         ) : null}
         {pending.share_origins !== undefined && pending.share_listen !== null ? (
           <div className="flex min-w-0 flex-col gap-0.5">
-            <dt className="text-sm">{t("server.shareOrigins")}</dt>
+            <dt className="text-xs">{t("server.shareOrigins")}</dt>
             <dd>
               <Values values={pending.share_origins} />
             </dd>
@@ -312,7 +312,7 @@ export function Listening({ state }: { state: ServerState }) {
       {fixed ? null : state.pending !== undefined ? (
         <Waiting key={`${state.pending.listen} ${state.pending.origins.join(" ")} ${state.pending.trust_proxy.join(" ")} ${state.pending.share_listen ?? ""} ${(state.pending.share_origins ?? []).join(" ")}`} pending={state.pending} />
       ) : flags.length > 0 ? (
-        <p className="rounded-xl bg-warn px-4 py-3 text-warn-ink">{t("server.flagNote", { flags: flags.join(", ") })}</p>
+        <p className="rounded-[11px] bg-warn px-3.5 py-2.5 text-warn-ink">{t("server.flagNote", { flags: flags.join(", ") })}</p>
       ) : loginOff ? (
         <NeedsLogin />
       ) : null}

@@ -10,6 +10,7 @@ import { join } from "node:path";
 import * as shapes from "../../src/api/shapes.ts";
 import { mismatch } from "../../src/api/shapes.ts";
 import { faces as facesWords } from "../../src/i18n/en/faces.ts";
+import { shell as shellWords } from "../../src/i18n/en/shell.ts";
 import { viewer as viewerWords } from "../../src/i18n/en/viewer.ts";
 import type { RecordingPage } from "../browser.ts";
 import type { Report } from "../report.ts";
@@ -96,6 +97,11 @@ export async function faces(report: Report, ctx: Ctx): Promise<void> {
     if (library === undefined) throw new Error(`no library ${SLUG}`);
     const find = () => page.getByRole("switch", { name: say(facesWords.consoleFindNamed, { name: library.name }), exact: true });
     const peopleLink = () => page.getByRole("navigation").getByRole("link", { name: facesWords.people, exact: true });
+    // The settings have a sidebar of their own: back to the photos by its first link, without loading the page again.
+    const peopleBesideThePhotos = async () => {
+      await page.getByRole("navigation", { name: shellWords.settings }).getByRole("link", { name: shellWords.photos, exact: true }).click();
+      await peopleLink().waitFor();
+    };
     const williams = await itemNamed(anna, SLUG, "williams-2004.jpg");
     const later = await itemNamed(anna, SLUG, "williams-2018.jpg");
     const crew = await itemNamed(anna, SLUG, "apollo11.jpg");
@@ -150,7 +156,7 @@ export async function faces(report: Report, ctx: Ctx): Promise<void> {
             const option = card.getByRole("radio", { name: model.name === "edgeface" ? facesWords.modelEdgeface : model.name, exact: true });
             if (!(await option.isDisabled())) throw new Error(`${model.name} is not available, but its choice is not disabled`);
           }
-          await peopleLink().waitFor();
+          await peopleBesideThePhotos();
         },
       ],
       [
@@ -402,7 +408,7 @@ export async function faces(report: Report, ctx: Ctx): Promise<void> {
           await find().click();
           await until("faces to be on", async () => ((await facesOf(anna)).enabled ? true : undefined));
           if (!(await peopleOf(anna)).some((one) => one.person_id === sunita && one.name === NAME)) throw new Error("the name was lost when faces were turned off");
-          await peopleLink().waitFor();
+          await peopleBesideThePhotos();
         },
       ],
     ]);

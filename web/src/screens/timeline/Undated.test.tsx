@@ -15,6 +15,7 @@ import { selection } from "../../organise/selection";
 import { useEscapeClears } from "../../organise/SelectionBar";
 import { doubleClick, mouseClick, tap } from "./clicks.test-utils";
 import { BAR } from "./place";
+import { toolbarHeight } from "./toolbar.test-utils";
 import { Undated } from "./Undated";
 
 type Entry = {
@@ -305,10 +306,11 @@ describe("the undated timeline", () => {
 
   it("gives Tab's one stop to the first tile in view once the tile focused last has left the document", async () => {
     pages = { "": { body: { items: many("p", 300), more: false } } };
+    toolbarHeight();
     start();
     await waitFor(() => expect(tiles()).toContain("p0"));
     document.querySelector<HTMLElement>("[data-asset=p0]")!.focus();
-    // Rows of seven, 143 px each: at 3000 the first band whose bottom is below the bar (3056) is the 22nd, from p147.
+    // Rows of seven, 143 px each: at 3000 the first band whose bottom is below the toolbar (3052) is the 22nd, from p147.
     act(() => moveTo(3000));
     await waitFor(() => expect(tiles()).not.toContain("p0"));
     await waitFor(() => {

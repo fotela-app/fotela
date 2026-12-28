@@ -1,7 +1,7 @@
 ---
 title: Collecting by link
 status: current
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-27
 applies_to: [crates/fotela/src/collect.rs, crates/fotela/src/guest.rs, crates/fotela/src/upload.rs, crates/fotela/src/auth.rs, crates/fotela-core/src/upload/, crates/fotela-core/src/links.rs, crates/fotela-core/src/env.rs, crates/fotela-index/src/apply.rs, crates/fotela-index/src/query.rs, crates/fotela-protocol/src/journal.rs, crates/fotela-protocol/src/links.rs]
 superseded_by:
 ---
@@ -66,7 +66,7 @@ The defaults are in `Tuning` (`fotela-core/src/env.rs`; tests change them throug
 |---|---|---|
 | Files a link takes, those in the trash and those still being sent included | 500 | `guest_files_per_link` |
 | Bytes a link takes | 20 GB (20 x 10^9) | `guest_bytes_per_link` |
-| Free space a guest's file must leave | 10 GB, or 5 % of the disk if more | `guest_floor_bytes`, `guest_floor_percent` |
+| Free space a guest's file must leave | 10 GB, on a disk of any size | `guest_floor_bytes` |
 | Uploads of one address being received at once | 4 | `guest_uploads_at_once` |
 | Files one address may begin in an hour | 120 | `guest_files_per_hour` |
 

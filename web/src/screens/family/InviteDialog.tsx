@@ -77,7 +77,7 @@ export function InviteDialog({ onClose }: { onClose: () => void }) {
     const ends = made.invitation.ends;
     return (
       <Dialog title={t("invite.title")} onClose={onClose}>
-        <div className="mt-4 flex min-w-0 flex-col gap-4">
+        <div className="mt-4 flex min-w-0 flex-col gap-3.5">
           <div className="flex justify-center">
             <QrCode text={link} label={t("invite.qrLabel")} />
           </div>
@@ -98,7 +98,7 @@ export function InviteDialog({ onClose }: { onClose: () => void }) {
 
   return (
     <Dialog title={t("invite.title")} onClose={onClose}>
-      <form onSubmit={(event) => void submit(event)} className="mt-4 flex flex-col gap-4">
+      <form onSubmit={(event) => void submit(event)} className="mt-4 flex flex-col gap-3.5">
         <Field label={t("invite.name")}>
           {(props) => (
             <input {...props} className={inputClass} value={name} onChange={(event) => setName(event.target.value)} minLength={1} maxLength={64} autoComplete="off" required />
@@ -124,7 +124,7 @@ export function InviteDialog({ onClose }: { onClose: () => void }) {
                   <label className="flex min-h-11 min-w-0 items-center gap-3">
                     <input
                       type="checkbox"
-                      className="size-5"
+                      className="size-5 shrink-0"
                       checked={level !== undefined}
                       onChange={(event) => {
                         const next = { ...levels };
@@ -160,7 +160,7 @@ export function InviteDialog({ onClose }: { onClose: () => void }) {
               <label key={group.group_id} className="flex min-h-11 min-w-0 items-center gap-3">
                 <input
                   type="checkbox"
-                  className="size-5"
+                  className="size-5 shrink-0"
                   checked={ticked.includes(group.group_id)}
                   onChange={(event) => setTicked(event.target.checked ? [...ticked, group.group_id] : ticked.filter((id) => id !== group.group_id))}
                 />
@@ -195,7 +195,7 @@ export function InviteDialog({ onClose }: { onClose: () => void }) {
         </fieldset>
         {librariesFixed ? null : (
           <label className="flex min-h-11 items-center gap-3">
-            <input type="checkbox" className="size-5" checked={own} onChange={(event) => setOwn(event.target.checked)} />
+            <input type="checkbox" className="size-5 shrink-0" checked={own} onChange={(event) => setOwn(event.target.checked)} />
             <span>{t("invite.ownLibrary")}</span>
           </label>
         )}

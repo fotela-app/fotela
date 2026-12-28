@@ -24,7 +24,7 @@ export function ErrorText({ error }: { error: unknown }) {
   const answer =
     error instanceof ApiError && error.kind === "answer" && error.status !== 429 && !failed(error.status) && error.code !== "sign_in_again" ? error : null;
   return (
-    <p role="alert" className="text-danger">
+    <p role="alert" className="break-words text-danger">
       {answer ? (
         <span lang="en" translate="no">
           {answer.message}

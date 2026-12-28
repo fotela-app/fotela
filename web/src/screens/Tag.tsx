@@ -1,10 +1,9 @@
 import { Link } from "@tanstack/react-router";
 import { useCallback } from "react";
 import { useTags } from "../api/queries";
-import { formatNumber, t } from "../i18n";
-import { BackIcon } from "../ui";
+import { t } from "../i18n";
+import { BackIcon, circle } from "../ui";
 import { Grid } from "./collection/Grid";
-import { CollectionHeading, headingTool } from "./collection/Heading";
 
 /**
  * The search of a tag's address: `name`, the tag; "" (the not-found page) without one. The router reads a value that
@@ -24,18 +23,16 @@ export function Tag({ slug, name, writer }: { slug: string; name: string; writer
       slug={slug}
       filter={{ tag: name }}
       scope={{ key: `tag:${slug}:${name}`, slug, writer, all: { tag: name }, tag: name }}
-      heading={
-        <CollectionHeading
-          title={name}
-          translate={false}
-          back={
-            <Link to="/tags/$slug" params={{ slug }} aria-label={t("collections.backToTags")} title={t("collections.backToTags")} className={headingTool}>
-              <BackIcon size={22} />
-            </Link>
-          }
-          aside={count === undefined ? undefined : <span data-format>{formatNumber(count)}</span>}
-        />
-      }
+      heading={{
+        title: name,
+        translate: false,
+        subtitle: count === undefined ? undefined : t("timeline.photos", { count }),
+        back: (
+          <Link to="/tags/$slug" params={{ slug }} aria-label={t("collections.backToTags")} title={t("collections.backToTags")} className={circle}>
+            <BackIcon size={18} />
+          </Link>
+        ),
+      }}
       empty={t("collections.emptyTag")}
       link={link}
     />

@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { useBackup } from "../api/queries";
 import type { Backup } from "../api/shapes";
 import { formatAgo, t } from "../i18n";
+import { Dot } from "../ui";
 import { useAdministrator } from "./SettingsFrame";
 import { useCurrentLibrary } from "./useCurrentLibrary";
 
@@ -19,7 +20,8 @@ export function backupState(answer: Backup): State {
   return answer.last.complete ? { kind: "done", time: answer.last.time } : { kind: "incomplete" };
 }
 
-const DOT: Record<State["kind"], string> = { done: "bg-accent", incomplete: "bg-danger", notYet: "bg-muted", none: "bg-muted" };
+// The tones of the dot on Settings' list (`SettingsFrame`).
+const TONE: Record<State["kind"], "ok" | "attention" | "bad"> = { done: "ok", incomplete: "bad", notYet: "attention", none: "attention" };
 const SAID = { incomplete: "shell.backupIncomplete", notYet: "shell.noBackupYet", none: "shell.noBackup" } as const;
 
 /** "2 hours ago", said again each minute. */
@@ -33,7 +35,7 @@ function Ago({ iso }: { iso: string }) {
 }
 
 /**
- * The foot of the full sidebar, for administrators only (`GET /api/backup` is theirs): whether this server is backed up,
+ * At the foot of the sidebar, for administrators only (`GET /api/backup` is theirs): whether this server is backed up,
  * leading to Settings › Backup. Nobody else asks for it.
  */
 export function BackupLine() {
@@ -43,14 +45,17 @@ export function BackupLine() {
   if (!administrator || backup.data === undefined) return null;
   const state = backupState(backup.data);
   return (
-    <div className="mt-auto hidden pt-5 wide:block">
+    <div className="pb-1">
       <Link
         to="/settings/$section"
         params={{ section: "backup" }}
         search={{ library: library?.slug }}
-        className="flex items-start gap-2.25 rounded-lg px-3 py-1 text-xs hover:bg-hover"
+        className="flex min-h-11 items-start gap-2 rounded-[7px] px-2 py-1 text-xs no-underline hover:bg-hover rail:pointer-fine:min-h-7"
       >
-        <span aria-hidden="true" className={`mt-1.25 size-1.75 flex-none rounded-full ${DOT[state.kind]}`} />
+        {/* The dot stands in the column of the account's picture below, beside the first line. */}
+        <span className="flex h-4 w-7 flex-none items-center justify-center">
+          <Dot tone={TONE[state.kind]} />
+        </span>
         <span className="min-w-0 break-words">
           <span className="block font-semibold">{t("shell.thisServer")}</span>
           <span className="block text-muted">

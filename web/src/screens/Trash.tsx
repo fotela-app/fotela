@@ -4,13 +4,12 @@ import { useRestore, useTrash } from "../api/queries";
 import type { TrashPage } from "../api/shapes";
 import { formatInstant, formatMoment, t } from "../i18n";
 import { ErrorText } from "../shell/ErrorText";
-import { Button, Dialog } from "../ui";
+import { Button, Dialog, PageBar } from "../ui";
 import { typeLabel } from "./timeline/groups";
 
 type Entry = TrashPage["items"][number];
 
-const grid =
-  "grid grid-cols-[repeat(auto-fill,minmax(132px,1fr))] gap-3 px-4";
+const grid = "m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(132px,1fr))] gap-1 px-2 py-0";
 
 /** The id of the asset the dialog is open on, if it is open. */
 function useOpenAsset(): string | undefined {
@@ -25,9 +24,9 @@ function useOpenAsset(): string | undefined {
 
 const nameOf = (item: Entry) => item.name ?? typeLabel(item) ?? t("timeline.video");
 
-function When({ label, iso }: { label: string; iso: string }) {
+function When({ label, iso, size = "text-sm" }: { label: string; iso: string; size?: string }) {
   return (
-    <span className="block break-words text-sm text-muted">
+    <span className={`block break-words text-muted ${size}`}>
       {label} <time dateTime={iso}>{formatInstant(iso)}</time>
     </span>
   );
@@ -45,7 +44,7 @@ function TrashTile({ item, slug, writer, onRestore, error }: { item: Entry; slug
         resetScroll={false}
         data-asset={item.id}
         aria-label={t("trash.tile", { type: typeLabel(item) ?? t("timeline.video"), name })}
-        className="relative block aspect-square overflow-hidden bg-tile"
+        className="relative block aspect-square overflow-hidden rounded-[2px] bg-tile"
       >
         {item.thumb && failed !== item.version ? (
           <img
@@ -65,7 +64,7 @@ function TrashTile({ item, slug, writer, onRestore, error }: { item: Entry; slug
           </span>
         )}
       </Link>
-      <When label={t("trash.keptUntil")} iso={item.kept_until} />
+      <When label={t("trash.keptUntil")} iso={item.kept_until} size="text-xs" />
       {writer ? (
         <Button variant="plain" aria-label={t("trash.restoreNamed", { name })} onClick={() => onRestore(item.id)}>
           {t("trash.restore")}
@@ -154,10 +153,16 @@ export function Trash({ slug, writer }: { slug: string; writer: boolean }) {
     if (seeking && more && !isFetching) void fetchNextPage();
   }, [seeking, more, isFetching, loaded, fetchNextPage]);
 
+  // `restore.isPending` says so only once the page has drawn again: a press before that is caught here.
+  const restoring = useRef(false);
   const press = (id: string) => {
-    if (restore.isPending) return;
+    if (restoring.current || restore.isPending) return;
+    restoring.current = true;
     setNotice("");
     restore.mutate(id, {
+      onSettled: () => {
+        restoring.current = false;
+      },
       onSuccess: () => {
         setNotice(t("trash.restored"));
         if (open === id) void router.navigate({ to: "/trash/$slug", params: { slug }, replace: true, resetScroll: false });
@@ -180,23 +185,21 @@ export function Trash({ slug, writer }: { slug: string; writer: boolean }) {
   const failedId = restore.isError ? restore.variables : undefined;
 
   return (
-    <main className="flex flex-col gap-4 py-4">
-      <h1 ref={heading} tabIndex={-1} className="px-4 text-2xl">
-        {t("trash.title")}
-      </h1>
-      <p className="px-4 break-words text-muted">{t("trash.intro")}</p>
+    <main className="pb-8">
+      <PageBar heading={{ title: t("trash.title"), headingRef: heading }} />
+      <p className="mx-5 mt-1 mb-3.5 max-w-[68ch] break-words text-muted">{t("trash.intro")}</p>
       <div>
         {data === undefined ? (
           query.isError ? (
-            <div className="flex flex-col items-start gap-4 p-4">
+            <div className="flex flex-col items-center gap-3 px-5 py-16 text-center">
               <ErrorText error={query.error} />
               <Button onClick={() => void query.refetch()}>{t("common.tryAgain")}</Button>
             </div>
           ) : (
-            <output className="block p-4 text-muted">{t("common.loading")}</output>
+            <output className="block px-5 py-16 text-center text-muted">{t("common.loading")}</output>
           )
         ) : items.length === 0 && !hasNextPage ? (
-          <p className="p-4">{t("trash.empty")}</p>
+          <p className="m-0 px-5 py-16 text-center text-muted">{t("trash.empty")}</p>
         ) : (
           <ul className={grid}>
             {items.map((item) => (
@@ -213,14 +216,14 @@ export function Trash({ slug, writer }: { slug: string; writer: boolean }) {
         )}
         {more ? <div ref={sentinel} aria-hidden="true" className="h-px" /> : null}
         {isFetchNextPageError ? (
-          <div className="flex flex-col items-start gap-4 p-4">
+          <div className="flex flex-col items-start gap-3 px-5 py-4">
             <ErrorText error={query.error} />
             <Button onClick={() => void fetchNextPage()}>{t("common.tryAgain")}</Button>
           </div>
         ) : null}
-        <output className="block px-4 pt-2 text-muted">{notice}</output>
+        <output className="block px-5 pt-2 text-muted">{notice}</output>
       </div>
-      {seeking && !hasNextPage && data !== undefined ? <p className="px-4 text-muted">{t("trash.notFound")}</p> : null}
+      {seeking && !hasNextPage && data !== undefined ? <p className="m-0 px-5 text-muted">{t("trash.notFound")}</p> : null}
       {opened ? (
         <Details
           item={opened}

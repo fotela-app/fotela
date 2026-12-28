@@ -5,7 +5,7 @@ import { LeaveDialog } from "../sharing/LeaveDialog";
 import { LibraryShareDialog } from "../sharing/LibraryShareDialog";
 import type { Library } from "../api/shapes";
 import { t } from "../i18n";
-import { CheckIcon, ChevronDownIcon, PhotosIcon } from "../ui";
+import { capsule, CheckIcon, menuItem, menuPanel, PhotosIcon, UpDownIcon, word } from "../ui";
 import { useUndated } from "./useCurrentLibrary";
 
 /** The first letter of a name, whatever script it is in. */
@@ -39,13 +39,13 @@ export function LibraryLink({
 
 const row = "flex min-h-11 min-w-0 items-center gap-3.5 rounded px-3.5 hover:bg-hover";
 
-/** The libraries as a list, the current one with a check mark. */
-export function LibraryList({ libraries, current, onPick }: { libraries: Library[]; current: Library | undefined; onPick?: () => void }) {
+/** The libraries as a list, the current one with a check mark: rows of a page, or of a menu. */
+export function LibraryList({ libraries, current, look = "page", onPick }: { libraries: Library[]; current: Library | undefined; look?: "page" | "menu"; onPick?: () => void }) {
   return (
-    <ul className="flex flex-col gap-1">
+    <ul className="flex flex-col">
       {libraries.map((library) => (
         <li key={library.slug}>
-          <LibraryLink slug={library.slug} className={row} onClick={onPick}>
+          <LibraryLink slug={library.slug} className={look === "menu" ? menuItem : row} onClick={onPick}>
             <span className="inline-flex size-5 flex-none items-center justify-center">
               {library.slug === current?.slug ? (
                 <>
@@ -65,12 +65,11 @@ export function LibraryList({ libraries, current, onPick }: { libraries: Library
 }
 
 /**
- * The library shown, at the left of the toolbar above the photos. With two libraries or more it is a button that opens
- * their list under it (a disclosure of links: Escape, a press elsewhere or a choice closes it); with one, its name.
- * `short` (while the toolbar also holds the selection) leaves the name out below 1100 px: the button keeps it as its
- * name for a screen reader, and the one library's label goes. On a phone the button never shows the name.
+ * The library shown, in the toolbar above the photos: a button that opens the list of libraries under it, with two or
+ * more, and what can be done with this one (a disclosure: Escape, a press elsewhere or a choice closes it); its name
+ * where neither is there. Its name is drawn where the toolbar has room; its label always says it.
  */
-export function LibraryPill({ slug, short = false }: { slug: string; short?: boolean }) {
+export function LibraryPill({ slug }: { slug: string }) {
   const libraries = useLibraries().data ?? [];
   const current = libraries.find((library) => library.slug === slug);
   const [open, setOpen] = useState(false);
@@ -101,9 +100,8 @@ export function LibraryPill({ slug, short = false }: { slug: string; short?: boo
     };
   }, [open]);
   if (current === undefined) return null;
-  // On a phone the button is its icon and chevron alone, as the mockup's (its label names the library).
-  const name = (hidden: string) => (
-    <span translate="no" className={`min-w-0 break-words${short ? " hidden wide:inline" : hidden}`}>
+  const name = (
+    <span translate="no" className="hidden max-w-40 min-w-0 truncate @min-[760px]:inline">
       {current.name}
     </span>
   );
@@ -113,14 +111,15 @@ export function LibraryPill({ slug, short = false }: { slug: string; short?: boo
   const label = libraries.length < 2 ? t("shell.libraryMenu", { name: current.name }) : t("shell.changeLibrary", { name: current.name });
   if (libraries.length < 2 && action === null) {
     return (
-      <p className={`m-0 min-w-0 items-center gap-2.25 px-1 font-semibold [&>svg]:text-muted ${short ? "hidden wide:flex" : "flex"}`}>
+      <p title={current.name} className={`${capsule} m-0 gap-1.5 px-2.5`}>
         <PhotosIcon size={18} />
-        {name("")}
+        {name}
+        <span className="sr-only @min-[760px]:hidden">{current.name}</span>
       </p>
     );
   }
   return (
-    <div className="relative min-w-0">
+    <div className="relative flex-none">
       <button
         ref={button}
         type="button"
@@ -129,24 +128,26 @@ export function LibraryPill({ slug, short = false }: { slug: string; short?: boo
         aria-expanded={open}
         aria-controls={list}
         onClick={() => setOpen((was) => !was)}
-        className="flex min-h-11 max-w-65 min-w-0 items-center gap-2.25 rounded-xl bg-field py-1 pr-2.5 pl-3 text-left font-semibold hover:bg-hover rail:min-h-8.5 [&>svg]:text-muted"
+        className={`${word} min-w-11 gap-1.5 px-2.5 rail:min-w-0`}
       >
         <PhotosIcon size={18} />
-        {name(" hidden rail:inline")}
-        <ChevronDownIcon size={14} />
+        {name}
+        <span className="max-rail:hidden">
+          <UpDownIcon size={12} />
+        </span>
       </button>
       <div
         ref={panel}
         id={list}
         hidden={!open}
-        className="absolute top-full left-0 mt-1.5 w-max max-w-[min(20rem,calc(100vw-2rem))] min-w-56 rounded-xl border border-line bg-surface p-1.5 shadow-panel"
+        className={`${menuPanel} absolute top-full right-0 mt-1.5 w-max max-w-[min(20rem,calc(100vw-2rem))]`}
       >
-        {libraries.length >= 2 ? <LibraryList libraries={libraries} current={current} onPick={() => setOpen(false)} /> : null}
+        {libraries.length >= 2 ? <LibraryList libraries={libraries} current={current} look="menu" onPick={() => setOpen(false)} /> : null}
         {action !== null ? (
-          <div className={libraries.length >= 2 ? "mt-1.5 border-t border-line pt-1.5" : ""}>
+          <div className={libraries.length >= 2 ? "mt-1.25 border-t border-line pt-1.25" : ""}>
             <button
               type="button"
-              className={`${row} w-full text-left`}
+              className={menuItem}
               onClick={() => {
                 setOpen(false);
                 setDialog(action);

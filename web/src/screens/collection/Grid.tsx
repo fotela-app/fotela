@@ -6,7 +6,7 @@ import type { Item } from "../../api/shapes";
 import { t } from "../../i18n";
 import { selectAll, selection, useSelectionScope, type Scope } from "../../organise/selection";
 import { ErrorText } from "../../shell/ErrorText";
-import { Button } from "../../ui";
+import { Button, type Heading } from "../../ui";
 import { groupByDay } from "../timeline/groups";
 import { move, page, selectionKey } from "../timeline/keys";
 import { GUTTER, layoutDays, optionsFor, type Band } from "../timeline/layout";
@@ -107,9 +107,9 @@ export function Grid({
   filter: CollectionFilter;
   /** The selection scope: key, writer, all = filter, and album/tag/favorites as the screen says. */
   scope: Scope;
-  /** The screen's heading (`CollectionHeading`), kept in the toolbar under its row as the dated timeline's dates are. */
-  heading?: ReactNode;
-  /** What is said about the collection, between the toolbar and the photos (at its own edges); it scrolls away. */
+  /** What the toolbar says at its left. */
+  heading: Heading;
+  /** What there is no room for in the toolbar, between it and the photos (at its own edges); it scrolls away. */
   title?: ReactNode;
   /** What an empty collection says. */
   empty: string;
@@ -471,9 +471,7 @@ export function Grid({
 
   return (
     <main>
-      <Toolbar slug={slug} sized={loaded > 0} gutter={GUTTER} onTop={setTop}>
-        {heading}
-      </Toolbar>
+      <Toolbar slug={slug} sized={loaded > 0} onTop={setTop} heading={heading} />
       {title}
       <div inert={open !== undefined}>
         {data === undefined ? (

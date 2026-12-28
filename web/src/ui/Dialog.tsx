@@ -26,9 +26,9 @@ export function Dialog({ title, onClose, children }: { title: string; onClose: (
         event.preventDefault();
         onClose();
       }}
-      className="m-auto w-[min(30rem,calc(100vw-2rem))] max-h-[calc(100dvh-2rem)] overflow-auto rounded-xl border border-line bg-surface p-5 text-ink backdrop:bg-scrim"
+      className="m-auto w-[min(30rem,calc(100vw-2rem))] max-h-[calc(100dvh-2rem)] overflow-auto rounded-[14px] border-0 bg-surface p-5 text-ink shadow-panel backdrop:bg-scrim"
     >
-      <h2 className="text-lg font-semibold">{title}</h2>
+      <h2 className="text-md font-bold">{title}</h2>
       {children}
     </dialog>
   );

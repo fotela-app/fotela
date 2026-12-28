@@ -10,7 +10,7 @@ const LABEL_HOLD = 1000;
 const LABEL_GAP = 16;
 /** The tab's height on a phone: a 44 px target, the badge drawn 32 px high inside it. */
 const TAB_HEIGHT = 44;
-/** Half the height of the label beside the column. */
+/** Half the height of the label beside the marker. */
 const LABEL_HALF = 14;
 
 const nameOf = (month: string): string => formatMonth(`${month}-01T00:00:00`) ?? t("timeline.unknownMonth");
@@ -30,11 +30,12 @@ function indexAt(slots: readonly Slot[], y: number): number {
 }
 
 /**
- * A way to reach any month: on wide screens a column of years with a marker for the place in view, on a phone a tab
- * that can be dragged. Letting go (or the last key, a moment later) asks `onGo` for that month; nothing scrolls
- * while dragging. Its label says where the page is: while the page moves, and for a second after, it names the day
- * of the photos at the top of the window (the month, where the month is not read yet), from `rows`; while dragged
- * or chosen by key, the month it would go to. On a phone the tab is the label, and is shown only then.
+ * A way to reach any month: on wide screens glass labels of years over the photos' right edge with a marker for the
+ * place in view, on a phone a tab that can be dragged. Letting go (or the last key, a moment later) asks `onGo` for
+ * that month; nothing scrolls while dragging. Its label says where the page is: while the page moves, and for a second
+ * after, it names the day of the photos at the top of the window (the month, where the month is not read yet), from
+ * `rows`; while dragged or chosen by key, the month it would go to. On a phone the tab is the label, and is shown only
+ * then.
  */
 export function Scrubber({
   slots,
@@ -48,7 +49,7 @@ export function Scrubber({
   rows: readonly Row[];
   total: number;
   listTop: number;
-  /** Where the photos start being seen, from the top of the window: under the top bar and the toolbar. */
+  /** Where the photos start being seen, from the top of the window: under the toolbar. */
   top: number;
   onGo: (month: string) => void;
 }) {
@@ -204,7 +205,7 @@ export function Scrubber({
       const year = slot.month.slice(0, 4);
       if (seen.has(year)) continue;
       seen.add(year);
-      // A label drawn below its place stays inside the column.
+      // A label drawn below its place stays inside the track.
       const y = Math.min((slot.top / span) * room, room - LABEL_GAP);
       if (y - last < LABEL_GAP) continue;
       last = y;
@@ -248,31 +249,47 @@ export function Scrubber({
       setFocused(false);
     },
   };
-  // Inset: the column and the tab meet the window's edge, where an outer ring would not be seen.
+  // Inset: the track and the tab meet the window's edge, where an outer ring would not be seen.
   const focus = "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent";
 
   if (wide) {
+    // The years and the marker show with the label: while the pointer is near, dragged, scrolled or focused.
+    const shownLook = showBadge ? "opacity-100" : "opacity-0";
+    // Photos lie under it. Unseen, it takes the pointer at the window's very edge only, so that a press on them is theirs;
+    // where nothing hovers it takes a finger only while it is seen, after a scroll.
+    const near = hover !== null || drag !== null || chosen !== null || focused;
+    const reach = `${near ? "w-12" : "w-4"} [@media(hover:none)]:w-12 ${showBadge ? "" : "[@media(hover:none)]:pointer-events-none"}`;
     return (
       <div
         ref={track}
         {...common}
         onPointerLeave={() => setHover(null)}
-        className={`fixed right-0 bottom-0 z-10 w-12 touch-none select-none ${focus}`}
+        className={`fixed right-0 bottom-0 z-10 touch-none select-none ${reach} ${focus}`}
         style={{ top }}
       >
-        {years.map(({ year, y }) => (
-          <span key={year} className="pointer-events-none absolute right-1 text-xs text-muted" style={{ top: y }}>
-            {year}
+        <div className="pointer-events-none absolute inset-y-0 right-0 w-12">
+          {years.map(({ year, y }) => (
+            // No higher than `LABEL_GAP`, so that two years are never over each other, nor one over the window's edge.
+            <span
+              key={year}
+              className={`pointer-events-none glass absolute right-1 h-4 rounded-full px-2.25 py-0.5 leading-[0.6875rem] text-xs font-semibold whitespace-nowrap text-ink transition-opacity duration-200 motion-reduce:transition-none ${shownLook}`}
+              style={{ top: y }}
+            >
+              {year}
+            </span>
+          ))}
+          <div
+            className={`pointer-events-none absolute inset-x-0 h-0.5 bg-accent transition-opacity duration-200 motion-reduce:transition-none ${shownLook}`}
+            style={{ top: markerY }}
+          />
+          <span
+            className={`pointer-events-none glass absolute right-full mr-1 -translate-y-1/2 rounded px-2 py-1 text-base font-medium whitespace-nowrap text-ink ${fade}`}
+            // Its middle on the marker, kept whole inside the track: at the very top, half of it would be under the bar.
+            style={{ top: Math.min(room - LABEL_HALF, Math.max(LABEL_HALF, pointing !== null && chosen === null ? pointing.y : markerY)) }}
+          >
+            {label}
           </span>
-        ))}
-        <div className="pointer-events-none absolute inset-x-0 h-0.5 bg-accent" style={{ top: markerY }} />
-        <span
-          className={`pointer-events-none absolute right-full mr-1 -translate-y-1/2 rounded bg-badge px-2 py-1 text-sm font-medium whitespace-nowrap text-on-badge ${fade}`}
-          // Its middle on the marker, kept whole inside the column: at the very top, half of it would be under the bar.
-          style={{ top: Math.min(room - LABEL_HALF, Math.max(LABEL_HALF, pointing !== null && chosen === null ? pointing.y : markerY)) }}
-        >
-          {label}
-        </span>
+        </div>
       </div>
     );
   }
@@ -291,7 +308,7 @@ export function Scrubber({
         style={{ top: tabY }}
       >
         <span
-          className={`flex h-8 items-center rounded-l-lg bg-badge px-2 text-sm font-medium whitespace-nowrap text-on-badge transition-[visibility] duration-300 motion-reduce:transition-none ${visible ? "visible" : "invisible"}`}
+          className={`glass flex h-8 items-center rounded-l-lg px-2 text-sm font-medium whitespace-nowrap text-ink transition-[visibility] duration-300 motion-reduce:transition-none ${visible ? "visible" : "invisible"}`}
         >
           {label}
         </span>

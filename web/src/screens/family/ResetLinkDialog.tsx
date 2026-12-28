@@ -20,7 +20,7 @@ export function ResetLinkDialog({ accountId, name, onClose }: { accountId: strin
   return (
     <Dialog title={t("invite.resetTitle", { name })} onClose={onClose}>
       {made !== null ? (
-        <div className="mt-4 flex min-w-0 flex-col gap-4">
+        <div className="mt-4 flex min-w-0 flex-col gap-3.5">
           <p>{t("invite.resetLead")}</p>
           <LinkBox link={linkFor("reset", made.token)} />
           <p className="text-muted">{t("invite.resetNote", { date: formatInstant(made.ends) })}</p>
@@ -32,7 +32,7 @@ export function ResetLinkDialog({ accountId, name, onClose }: { accountId: strin
           </div>
         </div>
       ) : (
-        <form onSubmit={submit} className="mt-4 flex min-w-0 flex-col gap-4">
+        <form onSubmit={submit} className="mt-4 flex min-w-0 flex-col gap-3.5">
           <p>{t("invite.resetAsk")}</p>
           {password.field}
           <ErrorText error={password.error} />

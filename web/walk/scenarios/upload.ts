@@ -197,7 +197,7 @@ export async function upload(report: Report, ctx: Ctx): Promise<void> {
             });
             await pick([1, 2, 3, 4, 5].map((n) => photo(`many ${n}.jpg`, `2025:05:0${n} 12:00:00`)));
             await panel().getByText(words.keepOpen).waitFor();
-            await page.getByRole("link", { name: shellWords.albums, exact: true }).first().click();
+            await page.getByRole("link", { name: shellWords.allAlbums, exact: true }).first().click();
             await page.waitForURL(`**/albums/${SLUG}`);
             await title(say(words.addedTo, { count: 5, name: libraryName }));
             await page.unroute("**/uploads");

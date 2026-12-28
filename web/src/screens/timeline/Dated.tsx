@@ -10,7 +10,7 @@ import { ErrorText, errorMessage } from "../../shell/ErrorText";
 import { Button } from "../../ui";
 import { groupByDay } from "./groups";
 import { move, page, selectionKey } from "./keys";
-import { estimateHeight, GUTTER_SCRUBBED, layoutFlowing, optionsFor, type Band, type Day, type Layout, type Piece } from "./layout";
+import { estimateHeight, GUTTER, layoutFlowing, optionsFor, type Band, type Day, type Layout, type Piece } from "./layout";
 import {
   addressWriter,
   anchorOf,
@@ -41,7 +41,7 @@ import { RangeHeading } from "./RangeHeading";
 import { Scrubber } from "./Scrubber";
 import { useSize } from "./size";
 import { seenFrom, Skeleton, Tile } from "./Tile";
-import { Toolbar } from "./Toolbar";
+import { LibraryLine, Toolbar } from "./Toolbar";
 import { usePlace } from "../../upload/place";
 import { UploadHere } from "../../upload/UploadButton";
 
@@ -81,6 +81,14 @@ type Laid = {
 
 /** The pieces given to a month, as a key: the same ids and shapes lay it out the same. */
 const givenKey = (pieces: readonly Piece[]): string => pieces.map((piece) => `${piece.id}:${piece.aspect ?? ""}`).join(",");
+
+/** Whether the photos given to `one` are still what they were when it was laid out: a favourite set on one of them, or a
+ *  new version of its picture, is drawn by the month whose row it is in. */
+const givenSame = (one: Laid, before: Laid | undefined, given: readonly Piece[]): boolean =>
+  given.every(({ id }) => {
+    const [day, was] = [before?.starts.get(id), one.starts.get(id)];
+    return one.byId.get(id) === before?.byId.get(id) && day?.key === was?.key && day?.label === was?.label;
+  });
 
 const isPaged = (data: unknown): data is InfiniteData<TimelinePage> =>
   typeof data === "object" && data !== null && Array.isArray((data as { pages?: unknown }).pages);
@@ -332,6 +340,7 @@ export function Dated({ slug }: { slug: string }) {
           one.rowHeight !== options.rowHeight ||
           one.withYear !== withYear ||
           one.given !== given ||
+          !givenSame(one, before, carried) ||
           one.last !== last
         ) {
           const days = groupByDay(items, withYear);
@@ -450,7 +459,7 @@ export function Dated({ slug }: { slug: string }) {
   const idle = useRef<Idle | null>(null);
   const held = useRef(false);
   // The rows as they were last drawn, for keeping what is on screen where it is.
-  const before = useRef<{ rows: Row[]; slots: Slot[]; rowHeight: number }>({ rows: [], slots: [], rowHeight: 0 });
+  const before = useRef<{ rows: Row[]; slots: Slot[]; rowHeight: number; width: number }>({ rows: [], slots: [], rowHeight: 0, width: 0 });
 
   // A month that arrives (or changes) is applied at once, unless it is wholly above the window while it scrolls.
   // This runs after every render (the results are new each time): the scroll position, which makes the browser lay
@@ -496,7 +505,7 @@ export function Dated({ slug }: { slug: string }) {
   const kept = useRef<Kept | null>(null);
   useLayoutEffect(() => {
     const was = before.current;
-    before.current = { rows, slots, rowHeight };
+    before.current = { rows, slots, rowHeight, width };
     const wasHeld = held.current;
     held.current = false;
     if (was.rows === rows) return;
@@ -515,9 +524,10 @@ export function Dated({ slug }: { slug: string }) {
       }
       if (keeping) kept.current = { ...kept.current!, scrollY: window.scrollY };
     };
-    // A new size of the photos: the photo seen at the top keeps its place, the same one through a drag of the slider;
-    // at the very top too, where a smaller size has brought the page keeping it.
-    if (rowHeight !== was.rowHeight && (scrollY > 0 || keeping)) {
+    // A new size of the photos, or a new width (the sidebar hidden or shown, the window's own): the photo seen at the
+    // top keeps its place, the same one through a drag of the slider, or a sidebar hidden and shown again; at the very
+    // top too, where a smaller size has brought the page keeping it.
+    if ((rowHeight !== was.rowHeight || width !== was.width) && (scrollY > 0 || keeping)) {
       const photo = photoToKeep(was.rows, scrollY, margin, top, kept.current);
       const to = photo === null ? null : scrollToKeep(rows, photo, top);
       if (photo !== null && to !== null) {
@@ -534,7 +544,7 @@ export function Dated({ slug }: { slug: string }) {
       return;
     }
     keep(correction(anchorOf(was.rows, y, top), rows, y, up.current));
-  }, [rows, slots, rowHeight, margin, top, place]);
+  }, [rows, slots, rowHeight, width, margin, top, place]);
 
   // Scrolling: which months to read (once a frame), its direction, when it stops, and the address.
   useEffect(() => {
@@ -881,11 +891,18 @@ export function Dated({ slug }: { slug: string }) {
   const uploadTo = usePlace();
   return (
     <main>
-      <h1 className="sr-only">{t("shell.photos")}</h1>
       <div inert={open !== undefined}>
-        <Toolbar slug={slug} sized={list !== undefined && list.length > 0} gutter={GUTTER_SCRUBBED} onTop={setTop}>
-          {list?.length === 0 ? null : <RangeHeading rows={rows} margin={margin} top={top} />}
-        </Toolbar>
+        <h1 className="sr-only">{t("shell.photos")}</h1>
+        <Toolbar
+          slug={slug}
+          sized={list !== undefined && list.length > 0}
+          onTop={setTop}
+          heading={{
+            plain: true,
+            title: list?.length === 0 ? <p className="m-0">{t("shell.photos")}</p> : <RangeHeading rows={rows} margin={margin} top={top} />,
+            subtitle: <LibraryLine slug={slug} of="dated" />,
+          }}
+        />
         {list === undefined ? (
           months.isError ? (
             <div className="flex flex-col items-start gap-4 p-4">
@@ -893,10 +910,10 @@ export function Dated({ slug }: { slug: string }) {
               <Button onClick={() => void months.refetch()}>{t("common.tryAgain")}</Button>
             </div>
           ) : (
-            <Skeleton scrubber />
+            <Skeleton />
           )
         ) : list.length === 0 ? null : (
-          <div className={GUTTER_SCRUBBED} style={seenFrom(top)}>
+          <div className={GUTTER} style={seenFrom(top)}>
             <Rows
               rows={rows}
               margin={margin}

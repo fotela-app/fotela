@@ -29,7 +29,7 @@ export function FolderInput({
   const start = value.trim();
   return (
     <>
-      <div className="flex min-w-0 gap-2">
+      <div className="flex min-w-0 flex-col gap-2 rail:flex-row">
         <input
           {...field}
           name={name}
@@ -87,18 +87,18 @@ function FolderBrowser({
           <p className="mt-4 text-muted">{t("common.loading")}</p>
         )
       ) : (
-        <div className="mt-4 flex flex-col gap-3">
+        <div className="mt-4 flex flex-col gap-3.5">
           {listing.roots.length > 1 ? (
-            <fieldset className="flex flex-wrap gap-2">
+            <fieldset className="flex min-w-0 flex-wrap gap-2">
               <legend className="sr-only">{t("common.foldersRoots")}</legend>
               {listing.roots.map((root) => (
-                <Button key={root} translate="no" aria-pressed={listing.path.startsWith(root)} onClick={() => setAt(root)}>
+                <Button key={root} className="max-w-full min-w-0 break-all" translate="no" aria-pressed={listing.path.startsWith(root)} onClick={() => setAt(root)}>
                   {root}
                 </Button>
               ))}
             </fieldset>
           ) : null}
-          <p translate="no" lang="en" className="break-all rounded border border-line px-3 py-2 font-semibold">
+          <p translate="no" lang="en" className="rounded-[11px] bg-field px-3.5 py-2 font-semibold break-all">
             {listing.path}
           </p>
           {listing.parent !== null ? (
@@ -117,13 +117,13 @@ function FolderBrowser({
           ) : listing.folders.length === 0 ? (
             <p className="text-muted">{t("common.foldersNone")}</p>
           ) : (
-            <ul className="max-h-[min(20rem,40dvh)] overflow-auto rounded border border-line">
+            <ul className="max-h-[min(20rem,40dvh)] overflow-auto rounded-[11px] bg-field">
               {listing.folders.map((folder) => (
                 <li key={folder.path} className="border-b border-line last:border-b-0">
                   <button
                     type="button"
                     onClick={() => setAt(folder.path)}
-                    className="flex min-h-11 w-full cursor-pointer items-center gap-3 px-3 py-2 text-start enabled:hover:bg-hover"
+                    className="flex min-h-11 w-full cursor-pointer items-center gap-3 px-3.5 py-2 text-start enabled:hover:bg-hover focus-visible:-outline-offset-2 rail:pointer-fine:min-h-9"
                   >
                     <FolderIcon />
                     <span translate="no" className="min-w-0 flex-1 break-all">

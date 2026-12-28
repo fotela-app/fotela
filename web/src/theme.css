@@ -3,27 +3,37 @@
 @import "tailwindcss/preflight.css" layer(base);
 @import "tailwindcss/utilities.css" layer(utilities);
 
-/* The tokens of the iCloud-inspired mockup (`web-icloud-look`): warm paper and charcoal, one green.
-   Dark is the same names with other values, so a component never says which theme it is in. */
+/* The tokens of the macOS Photos drawing (`web-macos-photos`): the system's greys and one green.
+   Dark is the same names with other values, so a component never says which theme it is in.
+   `--field`, `--hover`, `--pressed` and `--tint` are see-through, to lie on any of the grounds; what floats
+   takes a solid one. */
 :root {
   color-scheme: light;
-  --bg: #f4f2ed; --surface: #fbfaf7; --field: #eceae4; --hover: #e8e5de;
-  --ink: #1d1c1a; --muted: #6d6962; --line: #ddd9d1; --edge: #8a867e; --tile: #eceae4;
-  --accent: #2f5d50; --on-accent: #ffffff; --tint: #dfe9e4; --tint-ink: #1f4439;
-  --danger: #b3261e; --warn: #f6ead0; --warn-ink: #5c4310; --attention: #c48a1c; --good: #4f9a7d; --scrim: rgb(29 28 26 / 0.42);
-  --stage: #e8e5de; --panel: #fbfaf7; --panel-field: #f1efe9; --ring: rgb(47 93 80 / 0.35);
-  --photo-shadow: 0 16px 50px rgb(35 30 20 / 0.18);
+  --bg: #ffffff; --sidebar: #f0f0f2; --surface: #ffffff; --group: #f5f5f7; --raised: #ffffff;
+  --field: rgb(0 0 0 / 0.055); --hover: rgb(0 0 0 / 0.055); --pressed: rgb(0 0 0 / 0.1);
+  --ink: #1d1d1f; --muted: #636368; --line: rgb(0 0 0 / 0.1); --edge: #8a8a8f; --tile: #e9e9ec; --switch: #c9c9ce;
+  --accent: #26705a; --on-accent: #ffffff; --tint: rgb(38 112 90 / 0.13); --tint-ink: #1b5443;
+  --danger: #c4271c; --warn: #f9edd2; --warn-ink: #5c4310; --attention: #c27c0e; --good: #2f9e6b; --scrim: rgb(0 0 0 / 0.28);
+  --glass: rgb(255 255 255 / 0.74); --glass-solid: #fcfcfd; --glass-line: rgb(0 0 0 / 0.07);
+  --glass-shadow: 0 1px 1px rgb(0 0 0 / 0.04), 0 3px 12px rgb(0 0 0 / 0.09);
+  --pop-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.14), 0 12px 38px rgb(0 0 0 / 0.2);
 }
 @media (prefers-color-scheme: dark) {
   :root {
     color-scheme: dark;
-    --bg: #161514; --surface: #1d1c1a; --field: #272624; --hover: #2a2926;
-    --ink: #ecebe7; --muted: #a09c94; --line: #302e2a; --edge: #7d7972; --tile: #272624;
-    --accent: #93c9b4; --on-accent: #0f211a; --tint: #26352f; --tint-ink: #cfe8de;
-    --danger: #f2a39b; --warn: #3a2f17; --warn-ink: #f0d9a6; --attention: #e0b25a; --good: #7cc2a6; --scrim: rgb(0 0 0 / 0.6);
-    --stage: #111110; --panel: #1e1d1a; --panel-field: #2a2925; --ring: rgb(147 201 180 / 0.45);
-    --photo-shadow: 0 16px 60px rgb(0 0 0 / 0.5);
+    --bg: #1c1c1e; --sidebar: #28282b; --surface: #2a2a2d; --group: #28282b; --raised: #57575c;
+    --field: rgb(255 255 255 / 0.08); --hover: rgb(255 255 255 / 0.08); --pressed: rgb(255 255 255 / 0.15);
+    --ink: #f2f2f4; --muted: #a5a5ab; --line: rgb(255 255 255 / 0.11); --edge: #7c7c82; --tile: #303034; --switch: #58585e;
+    --accent: #63bd9c; --on-accent: #06251b; --tint: rgb(99 189 156 / 0.2); --tint-ink: #c9ebdd;
+    --danger: #ff8a80; --warn: #3a2f17; --warn-ink: #f0d9a6; --attention: #f0b350; --good: #63c795; --scrim: rgb(0 0 0 / 0.5);
+    --glass: rgb(58 58 62 / 0.75); --glass-solid: #37373b; --glass-line: rgb(255 255 255 / 0.1);
+    --glass-shadow: 0 1px 1px rgb(0 0 0 / 0.2), 0 3px 14px rgb(0 0 0 / 0.32);
+    --pop-shadow: 0 0 0 0.5px rgb(255 255 255 / 0.16), 0 14px 44px rgb(0 0 0 / 0.55);
   }
+}
+/* A phone is read from further away than its size says: its text is larger (over the sizes of the theme below). */
+@media (max-width: 599px) {
+  :root { --text-xs: 0.75rem; --text-sm: 0.8125rem; --text-base: 0.9375rem; --text-md: 1rem; }
 }
 
 @theme {
@@ -32,33 +42,31 @@
   --*: initial;
   --spacing: 0.25rem;
   --breakpoint-rail: 600px;
-  --breakpoint-wide: 1100px;
+  /* From here the sidebar stands beside the page; below, it opens over it. */
+  --breakpoint-side: 900px;
   --font-sans: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Noto Sans CJK SC", sans-serif;
   --default-font-family: var(--font-sans);
-  --text-xs: 0.75rem;
-  --text-sm: 0.8125rem;
-  --text-base: 0.875rem;
+  --text-xs: 0.6875rem;
+  --text-sm: 0.75rem;
+  --text-base: 0.8125rem;
   --text-md: 0.9375rem;
   /* What is typed into: iOS zooms the page in on a field smaller than 16 px, and leaves it zoomed. */
   --text-input: 1rem;
   --text-lg: 1.125rem;
   --text-xl: 1.25rem;
   --text-2xl: 1.375rem;
-  --text-3xl: 1.75rem;
   --font-weight-normal: 400;
+  --font-weight-medium: 500;
   --font-weight-semibold: 600;
   --font-weight-bold: 650;
   --leading-tight: 1.25;
-  --leading-normal: 1.45;
   --radius: 6px;
   --radius-lg: 8px;
   --radius-xl: 10px;
-  --shadow-panel: 0 8px 28px rgb(0 0 0 / 0.2);
   /* What stands a little above its ground: the chosen segment, a switch's knob. */
-  --shadow-raised: 0 1px 2px rgb(0 0 0 / 0.16), 0 0 0 0.5px rgb(0 0 0 / 0.04);
+  --shadow-raised: 0 1px 3px rgb(0 0 0 / 0.2);
   --animate-pulse: pulse 2s ease-in-out infinite;
   --animate-spin: spin 1s linear infinite;
-  --aspect-video: 16 / 9;
   @keyframes pulse { 50% { opacity: 0.5; } }
   @keyframes spin { to { transform: rotate(360deg); } }
 }
@@ -67,14 +75,19 @@
   --color-current: currentColor;
   --color-inherit: inherit;
   --color-bg: var(--bg);
+  --color-sidebar: var(--sidebar);
   --color-surface: var(--surface);
+  --color-group: var(--group);
+  --color-raised: var(--raised);
   --color-field: var(--field);
   --color-hover: var(--hover);
+  --color-pressed: var(--pressed);
   --color-ink: var(--ink);
   --color-muted: var(--muted);
   --color-line: var(--line);
   --color-edge: var(--edge);
   --color-tile: var(--tile);
+  --color-switch: var(--switch);
   --color-accent: var(--accent);
   --color-on-accent: var(--on-accent);
   --color-tint: var(--tint);
@@ -86,26 +99,36 @@
   --color-good: var(--good);
   --color-attention: var(--attention);
   --color-scrim: var(--scrim);
-  --color-stage: var(--stage);
-  --color-panel: var(--panel);
-  --color-panel-field: var(--panel-field);
-  --color-ring: var(--ring);
-  --shadow-photo: var(--photo-shadow);
+  /* What floats over the page: a menu, a dialog, the sidebar where it opens over the photos. */
+  --shadow-panel: var(--pop-shadow);
   /* The same in both themes. */
-  --color-icon-hover: rgb(128 126 120 / 0.22);
+  --color-icon-hover: rgb(128 128 132 / 0.2);
   --color-badge: rgb(12 12 11 / 0.78);
   --color-on-badge: #ffffff;
   --color-qr-dark: #000000;
   --color-qr-light: #ffffff;
 }
 
+/* The ground of a small group of controls that floats over photos, and of a menu. Never of a whole bar: a filter over the
+   page's width is paid for in every frame of a scroll. */
+@utility glass {
+  background: var(--glass);
+  backdrop-filter: blur(18px) saturate(1.7);
+  border: 0.5px solid var(--glass-line);
+  box-shadow: var(--glass-shadow);
+  @media (prefers-reduced-transparency: reduce) {
+    background: var(--glass-solid);
+    backdrop-filter: none;
+  }
+}
+
 @layer base {
   html { background: var(--bg); color: var(--ink); font-size: 100%; accent-color: var(--accent); -webkit-text-size-adjust: 100%; touch-action: manipulation; }
-  body { margin: 0; font-size: 0.875rem; line-height: 1.45; }
+  body { margin: 0; font-size: var(--text-base); line-height: 1.4; }
   ::selection { background: var(--accent); color: var(--on-accent); }
   ::placeholder { color: var(--muted); opacity: 1; }
   h1 { font-size: 1.375rem; line-height: 1.25; font-weight: 650; text-wrap: balance; }
-  h2 { font-size: 0.9375rem; line-height: 1.35; font-weight: 600; }
+  h2 { font-size: var(--text-base); line-height: 1.35; font-weight: 650; }
   /* A long word breaks rather than pushing the page wide, also in a column that does not stretch its items. */
   body { overflow-wrap: break-word; }
   p, h1, h2, h3, output, code { max-width: 100%; }
@@ -120,6 +143,11 @@
   meter::-webkit-meter-even-less-good-value { background: var(--danger); border-radius: 9999px; }
   meter::-moz-meter-bar { background: var(--accent); border-radius: 9999px; }
   meter:-moz-meter-sub-sub-optimum::-moz-meter-bar { background: var(--danger); }
+  /* A photo growing out of its tile (`screens/viewer/grow.ts`); the page behind it changes sooner, and takes clicks. */
+  ::view-transition { pointer-events: none; }
+  ::view-transition-group(photo) { animation-duration: 0.3s; animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1); }
+  ::view-transition-old(photo), ::view-transition-new(photo) { height: 100%; object-fit: cover; }
+  ::view-transition-old(root), ::view-transition-new(root) { animation-duration: 0.18s; }
   /* A rule that gives an element a display of its own must not undo this. */
   [hidden] { display: none !important; }
   @media (prefers-reduced-motion: reduce) {

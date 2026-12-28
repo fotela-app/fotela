@@ -17,7 +17,7 @@ type Inspection = {
   overlap: string[];
   contrast: string[];
   targets: string[];
-  rail: { present: boolean; width: number; unnamed: string[] };
+  side: { width: number; unnamed: string[]; show: boolean; toolbar: boolean };
   tile: { bottom: number; top: number } | null;
   height: number;
   background: string;
@@ -32,9 +32,9 @@ type Inspection = {
  */
 function inspect(arg: { width: number }): Inspection {
   const INTERACTIVE = 'a[href], button, input:not([type="hidden"]), select, textarea, summary, [role="button"], [role="link"], [tabindex]:not([tabindex="-1"])';
-  const modal = document.querySelector("dialog[open]");
+  const modal = document.querySelector("dialog:modal");
   const shown = (element: Element) => element.checkVisibility({ visibilityProperty: true });
-  // With a window open only it can be reached: the page behind is inert.
+  // With a modal window open only it can be reached. An open photo beside the sidebar is not one: the page behind it is inert.
   const scoped = (element: Element) => (modal !== null ? modal.contains(element) : element.closest("[inert]") === null);
   const describe = (element: Element) => {
     if (element.hasAttribute("data-asset")) return "a tile";
@@ -50,6 +50,13 @@ function inspect(arg: { width: number }): Inspection {
     }
     return false;
   };
+  // One line that may end in an ellipsis: a name in the sidebar or a title, whose tooltip says the whole of it; or a line of
+  // the toolbar, or of the open photo's, as long as it has the room.
+  const cutOnPurpose = (element: Element) => {
+    const line = element.closest(".truncate, [class*=':truncate']");
+    if (line === null) return false;
+    return line.closest("[title]") !== null || (line.closest("[data-toolbar], dialog > header") !== null && line.scrollWidth <= line.clientWidth + 1);
+  };
   const ownText = (element: Element) => Array.from(element.childNodes).some((node) => node.nodeType === Node.TEXT_NODE && /\S/.test(node.textContent ?? ""));
 
   // ---- nothing is cut off
@@ -57,7 +64,7 @@ function inspect(arg: { width: number }): Inspection {
   const root = document.documentElement;
   if (root.scrollWidth > root.clientWidth + 1) cut.push(`the document scrolls sideways (${root.scrollWidth} px of content in ${root.clientWidth})`);
   for (const element of Array.from(document.body.querySelectorAll("*"))) {
-    if (!shown(element) || !ownText(element) || !drawn(element.getBoundingClientRect())) continue;
+    if (!shown(element) || !ownText(element) || !drawn(element.getBoundingClientRect()) || cutOnPurpose(element)) continue;
     const style = getComputedStyle(element);
     if (style.textOverflow === "ellipsis") cut.push(`${describe(element)} ends in an ellipsis`);
     // An inline box has no width of its own to compare with.
@@ -72,7 +79,7 @@ function inspect(arg: { width: number }): Inspection {
     const range = document.createRange();
     range.selectNodeContents(node);
     const text = range.getBoundingClientRect();
-    if (text.width <= 0) continue;
+    if (text.width <= 0 || cutOnPurpose(parent)) continue;
     if (!scrollsOnPurpose(parent) && (text.right > window.innerWidth + 1 || text.left < -1)) cut.push(`${describe(parent)} is drawn outside the window`);
     for (let one: Element | null = parent; one !== null && one !== document.body && one !== root; one = one.parentElement) {
       const style = getComputedStyle(one);
@@ -200,7 +207,10 @@ function inspect(arg: { width: number }): Inspection {
     const back = backdrop(element);
     if (back === null) return;
     const front = parse(colour === "" ? getComputedStyle(element).color : colour);
-    const alpha = front[3] * opacityOf(element);
+    const opacity = opacityOf(element);
+    // Not seen until the pointer comes near (the years beside the photos): there is nothing to read.
+    if (opacity === 0) return;
+    const alpha = front[3] * opacity;
     const mixed = [0, 1, 2].map((index) => (front[index] ?? 0) * alpha + (back[index] ?? 0) * (1 - alpha));
     const [light, dark] = [luminance(mixed), luminance(back)].sort((a, b) => b - a);
     const ratio = ((light ?? 0) + 0.05) / ((dark ?? 0) + 0.05);
@@ -239,8 +249,8 @@ function inspect(arg: { width: number }): Inspection {
     }
   }
 
-  // ---- the rail
-  const aside = Array.from(document.querySelectorAll("aside")).find((one) => one.closest("dialog") === null && shown(one));
+  // ---- the sidebar
+  const aside = Array.from(document.querySelectorAll("[data-sidebar]")).find(shown);
   const unnamed: string[] = [];
   if (aside !== undefined) {
     for (const control of Array.from(aside.querySelectorAll("a[href], button"))) {
@@ -256,7 +266,12 @@ function inspect(arg: { width: number }): Inspection {
     overlap,
     contrast,
     targets,
-    rail: { present: aside !== undefined, width: aside?.getBoundingClientRect().width ?? 0, unnamed },
+    side: {
+      width: aside?.getBoundingClientRect().width ?? 0,
+      unnamed,
+      show: Array.from(document.querySelectorAll("[data-toolbar] [data-show-sidebar]")).some(shown),
+      toolbar: document.querySelector("[data-toolbar]") !== null,
+    },
     tile: firstBox === null ? null : { top: firstBox.top, bottom: firstBox.bottom },
     height: window.innerHeight,
     background: getComputedStyle(document.body.parentElement ?? document.body).backgroundColor,
@@ -275,7 +290,7 @@ type Walking = { list: Element[]; before: string[]; tiles: number[] };
 /** In the page: the elements Tab can reach, with how each looks unfocused; and the focus put at the start. */
 function prepareTab(): { count: number; modal: boolean } {
   const INTERACTIVE = 'a[href], button, input:not([type="hidden"]), select, textarea, summary, [tabindex]:not([tabindex="-1"])';
-  const modal = document.querySelector("dialog[open]");
+  const modal = document.querySelector("dialog:modal");
   const look = (element: Element) => {
     const style = getComputedStyle(element);
     return [style.outlineStyle, style.outlineWidth, style.boxShadow, style.backgroundColor, style.borderTopColor, style.textDecorationLine, style.color, style.opacity].join("|");
@@ -313,7 +328,8 @@ function whereIsFocus(): Stop & { outline: boolean; changed: boolean } {
   // The window itself is where the focus comes round to, after its last control.
   const body = active === null || active === document.body || active === document.documentElement || active.tagName === "DIALOG";
   const i = active === null ? -1 : walk.list.indexOf(active);
-  const style = active === null ? null : getComputedStyle(active);
+  // A field in a capsule shows its focus on the capsule, its label.
+  const shows = (element: Element | null | undefined) => element != null && getComputedStyle(element).outlineStyle !== "none" && Number.parseFloat(getComputedStyle(element).outlineWidth) > 0;
   const text = active === null ? "" : (active.getAttribute("aria-label") ?? active.textContent ?? "").trim().replace(/\s+/g, " ").slice(0, 40);
   return {
     i,
@@ -322,7 +338,7 @@ function whereIsFocus(): Stop & { outline: boolean; changed: boolean } {
     video: active?.tagName === "VIDEO",
     tile: active?.hasAttribute("data-asset") === true,
     shown: true,
-    outline: style !== null && style.outlineStyle !== "none" && Number.parseFloat(style.outlineWidth) > 0,
+    outline: shows(active) || (active instanceof HTMLInputElement && shows(active.closest("label"))),
     changed: active !== null && i >= 0 && walk.look(active) !== walk.before[i],
   };
 }
@@ -403,7 +419,7 @@ export async function layout(report: Report, ctx: Ctx): Promise<void> {
     const backgrounds = new Map<string, Set<string>>();
     let walked: Walked = { visits: 0, expected: 0, unopened: [] };
     let combinations = 0;
-    let rails = 0;
+    let sides = 0;
     let folds = 0;
     let texts = 0;
     let pressed = 0;
@@ -429,10 +445,12 @@ export async function layout(report: Report, ctx: Ctx): Promise<void> {
           for (const what of seen.overlap) add("overlap", what, here);
           for (const what of seen.contrast) add("contrast", what, here);
           for (const what of seen.targets) add("targets", what, here);
-          if (size.width === 820 && seen.rail.present) {
-            rails += 1;
-            if (Math.abs(seen.rail.width - 72) > 1) add("tablet", `the sidebar is ${seen.rail.width} px wide, not a rail of 72`, here);
-            for (const what of seen.rail.unnamed) add("tablet", `${what} in the rail has no accessible name`, here);
+          for (const what of seen.side.unnamed) add("tablet", `${what} in the sidebar has no accessible name`, here);
+          if (size.width === 1440 && seen.side.width > 0 && Math.abs(seen.side.width - 236) > 1) add("tablet", `the sidebar is ${seen.side.width} px wide, not 236`, here);
+          if (size.width === 820 && seen.side.toolbar) {
+            sides += 1;
+            if (seen.side.width > 0) add("tablet", "the sidebar is open over the page before anyone asked for it", here);
+            if (!seen.side.show) add("tablet", "the toolbar has no button that shows the sidebar", here);
           }
           if (size.width === 820 && seen.tile !== null) {
             folds += 1;
@@ -481,7 +499,7 @@ export async function layout(report: Report, ctx: Ctx): Promise<void> {
         "Every screen is opened in each language, width and theme",
         async () => {
           walked = await visitScreens(ctx, browser, [true, false], everyCombination, lastly);
-          report.note(`layout: ${walked.visits} of ${walked.expected} screen visits made (${SCREEN_COUNT} screens, 2 languages), ${combinations} combinations of width and theme checked, ${rails} with the rail and ${folds} with a first photo to place; ${texts} texts read for contrast, ${pressed} controls measured`);
+          report.note(`layout: ${walked.visits} of ${walked.expected} screen visits made (${SCREEN_COUNT} screens, 2 languages), ${combinations} combinations of width and theme checked, ${sides} with the sidebar's button and ${folds} with a first photo to place; ${texts} texts read for contrast, ${pressed} controls measured`);
           if (walked.unopened.length > 0) throw new Error(`${walked.unopened.length} screen(s) could not be opened:\n  ${walked.unopened.join("\n  ")}`);
         },
       ],
@@ -498,7 +516,7 @@ export async function layout(report: Report, ctx: Ctx): Promise<void> {
         [
           ["Nothing is cut off", "cut off"],
           ["Nothing overlaps", "overlap"],
-          ["A tablet has a rail with named links and its first photo above the fold", "tablet"],
+          ["A tablet has a button for the sidebar, whose links are named, and its first photo above the fold", "tablet"],
           ["Text can be read", "contrast"],
           ["Everything is reached with the keys", "keys"],
           ["What is pressed is big enough on a phone", "targets"],

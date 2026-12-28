@@ -1297,7 +1297,7 @@ export function useMakeMember() {
   });
 }
 
-/** `POST /api/v1/family/members/{id}` with only the fields given; a name, a picture or who may rename shows in people and the top bar too. */
+/** `POST /api/v1/family/members/{id}` with only the fields given; a name, a picture or who may rename shows in people and the sidebar too. */
 export function useChangeMember() {
   const client = useQueryClient();
   return useMutation({

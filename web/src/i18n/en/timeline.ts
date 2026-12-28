@@ -20,5 +20,7 @@ export const timeline = {
   empty: "Nothing here yet.",
   emptyUpload: "Nothing here yet. Upload photos, or drop them on this page.",
   emptyUndated: "Every photo in this library has a date.",
+  // How many the library has, after its name under the dates in view.
+  photos: { one: "1 photo", other: "{count} photos" },
   shown: { one: "{count} shown: that is all of them.", other: "{count} shown: that is all of them." },
 } as const;

@@ -36,7 +36,7 @@ export function LinkMember({ slug, person, onClose }: { slug: string; person: Na
     }
     if (memberId !== undefined) await link(memberId);
   }
-  const row = "flex min-h-11 w-full min-w-0 cursor-pointer items-center gap-3 rounded border-0 px-2 text-left text-base hover:bg-hover";
+  const row = "flex min-h-11 w-full min-w-0 cursor-pointer items-center gap-3 rounded-[7px] border-0 px-2.25 py-0.75 text-left text-base hover:bg-hover rail:pointer-fine:min-h-9.5";
   return (
     <Dialog title={t("faces.whoIs", { name: person.name })} onClose={onClose}>
       <div className="mt-4 flex flex-col gap-3">
@@ -61,7 +61,7 @@ export function LinkMember({ slug, person, onClose }: { slug: string; person: Na
                   <span translate="no" className="min-w-0 flex-1 break-words">
                     {member.name}
                   </span>
-                  <span className="text-sm text-muted">{[word, member.has_account ? null : t("faces.noAccount")].filter((part) => part !== null).join(t("family.dot"))}</span>
+                  <span className="text-xs text-muted">{[word, member.has_account ? null : t("faces.noAccount")].filter((part) => part !== null).join(t("family.dot"))}</span>
                 </button>
               </li>
             );

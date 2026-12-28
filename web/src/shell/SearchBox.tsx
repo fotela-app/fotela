@@ -7,7 +7,7 @@ import { type SearchFilters, useFacesOn, useLibraries, usePersons, useSearch, us
 import type { Item } from "../api/shapes";
 import { formatMoment, t } from "../i18n";
 import { typeLabel } from "../screens/timeline/groups";
-import { Button, CloseIcon, IconButton, inputClass, SearchIcon } from "../ui";
+import { Button, capsule, circle, CloseIcon, inputClass, SearchIcon } from "../ui";
 import { ErrorText } from "./ErrorText";
 import { useAdministrator } from "./SettingsFrame";
 import { useWide } from "./useWide";
@@ -285,26 +285,27 @@ export function SearchBox({ slug, onShown }: { slug: string; onShown?: (shown: b
 
   if (!wide && !shown) {
     return (
-      <IconButton
-        label={t("search.open")}
+      <button
+        type="button"
+        aria-label={t("search.open")}
+        title={t("search.open")}
+        className={circle}
         onClick={() => {
           setShown(true);
           window.requestAnimationFrame(() => field.current?.focus());
         }}
       >
         <SearchIcon />
-      </IconButton>
+      </button>
     );
   }
 
   return (
-    <div ref={box} className={wide ? "w-46 min-[720px]:w-56 wide:relative wide:w-60" : "absolute inset-x-2 top-1/2 z-30 -translate-y-1/2"}>
+    <div ref={box} className={wide ? "w-37.5 flex-none @min-[860px]:w-47.5" : "absolute inset-x-2.5 top-1/2 z-30 -translate-y-1/2"}>
       <search>
-        <form onSubmit={submit} className="flex items-center gap-1">
-          <div className="relative min-w-0 flex-1">
-            <span aria-hidden="true" className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted">
-              <SearchIcon size={18} />
-            </span>
+        <form onSubmit={submit} className="flex items-center gap-2">
+          <label className={`${capsule} w-full min-w-0 shrink gap-1.5 px-2.5 text-muted has-focus-visible:outline-2 has-focus-visible:outline-accent`}>
+            <SearchIcon size={15} />
             <input
               ref={field}
               type="search"
@@ -321,13 +322,13 @@ export function SearchBox({ slug, onShown }: { slug: string; onShown?: (shown: b
                 setOpen(event.target.value.trim() !== "");
               }}
               onFocus={() => setOpen(typed.trim() !== "")}
-              className={`${inputClass} pl-9`}
+              className="-my-px h-11 min-w-0 flex-1 rail:pointer-fine:my-0 rail:pointer-fine:h-7.5 border-0 bg-transparent p-0 text-ink outline-none placeholder:text-muted placeholder:opacity-100 max-rail:text-input"
             />
-          </div>
+          </label>
           {!wide ? (
-            <IconButton label={t("search.close")} onClick={close}>
+            <button type="button" aria-label={t("search.close")} title={t("search.close")} onClick={close} className={circle}>
               <CloseIcon />
-            </IconButton>
+            </button>
           ) : null}
         </form>
       </search>
@@ -335,9 +336,9 @@ export function SearchBox({ slug, onShown }: { slug: string; onShown?: (shown: b
         <div
           id={panelId}
           data-search-panel
-          // Wide, under the field and as wide as it needs (below 1100 px under the whole toolbar, no wider than it); on a phone, as wide as the field across the row, never past the screen.
-          className={`absolute top-full z-30 mt-2 flex max-h-[70vh] flex-col gap-2 overflow-y-auto rounded-lg border border-edge bg-surface p-3 shadow-lg ${
-            wide ? "right-0 w-[min(36rem,calc(100vw-1rem))] max-wide:mt-0 max-wide:max-w-full" : "inset-x-0"
+          // Under the toolbar, which it is placed by, and never wider than it; on a phone as wide as the field across the bar.
+          className={`absolute top-full z-30 flex max-h-[70vh] flex-col gap-2 overflow-y-auto rounded-xl bg-surface p-3 shadow-panel ${
+            wide ? "right-3 w-[min(36rem,calc(100%-1.5rem))]" : "inset-x-0 mt-2"
           }`}
         >
           <Filters slug={slug} filters={filters} onChange={setFilters} />

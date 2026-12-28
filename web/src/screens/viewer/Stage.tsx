@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type CSSProperties, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { isStorageAway } from "../../api/client";
 import type { Item } from "../../api/shapes";
@@ -53,7 +53,7 @@ function useFailure(url: string) {
 function Blank({ item, failure = null }: { item: Item; failure?: "asking" | "away" | "broken" | null }) {
   const label = typeLabel(item);
   return (
-    <div className="flex max-w-full min-w-0 flex-col items-center gap-2 p-4 text-center break-words">
+    <div className="flex max-h-full max-w-full min-w-0 flex-none flex-col items-center gap-2 overflow-y-auto p-4 text-center wrap-anywhere">
       <b translate={label === null ? undefined : "no"}>{label ?? t("viewer.video")}</b>
       {failure === "asking" ? null : <span>{t(failure === "away" ? "viewer.photoNotNow" : "viewer.cannotShow")}</span>}
     </div>
@@ -62,14 +62,27 @@ function Blank({ item, failure = null }: { item: Item; failure?: "asking" | "awa
 
 type Frame = { left: number; top: number; width: number; height: number };
 
+/** Until the 1440 thumbnail is read: the place it takes, with the small one the grid and the filmstrip show in it. */
+function waiting(item: Item, edge: number): CSSProperties | undefined {
+  const { aspect } = item;
+  if (aspect === undefined || aspect <= 0) return undefined;
+  return {
+    aspectRatio: aspect,
+    width: `min(100cqw, ${100 * aspect}cqh)`,
+    maxWidth: Math.round(Math.min(1440, edge) * Math.min(1, aspect)),
+    background: `url("/t/${item.id}/256?v=${item.version}") center / cover no-repeat`,
+  };
+}
+
 /**
  * The 1440 thumbnail, or the placeholder when there is none or it fails. Never the original, a GIF apart. `overlay`
  * is drawn over the picture itself (not the stage around it), in a box that follows its size.
  */
-function Picture({ item, overlay }: { item: Item; overlay?: ReactNode }) {
+function Picture({ item, overlay, edge = 1440 }: { item: Item; overlay?: ReactNode; edge?: number }) {
   const { failure, onFail } = useFailure(still(item));
   const image = useRef<HTMLImageElement>(null);
   const [frame, setFrame] = useState<Frame | null>(null);
+  const [loaded, setLoaded] = useState(false);
   const over = overlay !== undefined;
   useLayoutEffect(() => {
     const img = image.current;
@@ -97,7 +110,9 @@ function Picture({ item, overlay }: { item: Item; overlay?: ReactNode }) {
         src={still(item)}
         fetchPriority="high"
         onError={onFail}
-        className="max-h-full max-w-full min-h-0 min-w-0 object-contain shadow-photo"
+        onLoad={() => setLoaded(true)}
+        style={loaded ? undefined : waiting(item, edge)}
+        className="max-h-full max-w-full min-h-0 min-w-0 object-contain"
       />
       {over && frame !== null ? (
         <div className="absolute" style={frame}>
@@ -154,7 +169,7 @@ function Clip({ id, name, fallback, src, onFail, ...props }: {
       poster={poster}
       aria-label={name ?? fallback}
       translate={name === undefined ? undefined : "no"}
-      className="max-h-full max-w-full min-h-0 min-w-0 shadow-photo"
+      className="max-h-full max-w-full min-h-0 min-w-0"
     />
   );
 }
@@ -164,7 +179,7 @@ function VideoStage({ item }: { item: Item }) {
   if (failure === "asking") return item.thumb ? <Picture item={item} /> : <Blank item={item} />;
   if (failure === "away") {
     return (
-      <div className="flex max-h-full min-w-0 flex-col items-center gap-3 p-4 text-center break-words">
+      <div className="flex max-h-full max-w-full min-w-0 flex-col items-center gap-3 overflow-y-auto p-4 text-center wrap-anywhere">
         {item.thumb ? <Picture item={item} /> : null}
         <output>{t("viewer.notNow")}</output>
         <Button onClick={again}>{t("viewer.tryAgain")}</Button>
@@ -173,7 +188,7 @@ function VideoStage({ item }: { item: Item }) {
   }
   if (failure === "broken") {
     return (
-      <div className="flex max-h-full min-w-0 flex-col items-center gap-3 p-4 text-center break-words">
+      <div className="flex max-h-full max-w-full min-w-0 flex-col items-center gap-3 overflow-y-auto p-4 text-center wrap-anywhere">
         {item.thumb ? <Picture item={item} /> : <Blank item={item} />}
         <p>{t("viewer.cannotPlay")}</p>
         <OriginalLink item={item} className="inline-flex min-h-11 items-center text-accent underline">
@@ -206,12 +221,12 @@ function Gif({ item }: { item: Item }) {
       translate={item.name === undefined ? undefined : "no"}
       src={`/o/${item.id}`}
       onError={onFail}
-      className="max-h-full max-w-full min-h-0 min-w-0 object-contain shadow-photo"
+      className="max-h-full max-w-full min-h-0 min-w-0 object-contain"
     />
   );
 }
 
-function PictureStage({ item, overlay }: { item: Item; overlay?: ReactNode }) {
+function PictureStage({ item, overlay, edge }: { item: Item; overlay?: ReactNode; edge?: number }) {
   // "idle": the picture and the button; "playing": the clip; "gone": the clip failed, no button.
   const [live, setLive] = useState<"idle" | "playing" | "gone">("idle");
   const { onFail } = useFailure(`/o/${item.id}?role=live_video`);
@@ -236,14 +251,14 @@ function PictureStage({ item, overlay }: { item: Item; overlay?: ReactNode }) {
       ) : item.mime === "image/gif" ? (
         <Gif item={item} />
       ) : (
-        <Picture item={item} {...(overlay === undefined ? {} : { overlay })} />
+        <Picture item={item} {...(overlay === undefined ? {} : { overlay })} {...(edge === undefined ? {} : { edge })} />
       )}
       {hasLive && live === "idle" ? (
         <button
           type="button"
           onClick={() => setLive("playing")}
           // At the stage's left while the information card covers its right side, so that it is not under the card.
-          className="absolute bottom-2 left-1/2 inline-flex min-h-11 -translate-x-1/2 cursor-pointer items-center gap-2 rounded-full border border-edge bg-badge px-4 text-base text-on-badge max-wide:group-data-card/stage:left-2 max-wide:group-data-card/stage:translate-x-0"
+          className="absolute bottom-2 left-1/2 inline-flex min-h-11 -translate-x-1/2 cursor-pointer items-center gap-2 rounded-full border border-edge bg-badge px-4 text-base text-on-badge max-side:group-data-card/stage:left-2 max-side:group-data-card/stage:translate-x-0"
         >
           <LivePhotoIcon size={20} />
           {t("viewer.playLive")}
@@ -253,11 +268,14 @@ function PictureStage({ item, overlay }: { item: Item; overlay?: ReactNode }) {
   );
 }
 
-/** What the window shows of one asset, with `overlay` over a still picture. Keyed by the asset's id by its owner. */
-export function Stage({ item, overlay }: { item: Item; overlay?: ReactNode }) {
+/**
+ * What the window shows of one asset, with `overlay` over a still picture. `edge` is the longer side of the original,
+ * when known: the 1440 thumbnail of a smaller one is no larger than it. Keyed by the asset's id by its owner.
+ */
+export function Stage({ item, overlay, edge }: { item: Item; overlay?: ReactNode; edge?: number }) {
   return (
-    <div className="relative flex size-full min-h-0 min-w-0 items-center justify-center">
-      {isVideo(item) ? <VideoStage item={item} /> : <PictureStage item={item} {...(overlay === undefined ? {} : { overlay })} />}
+    <div className="relative flex size-full min-h-0 min-w-0 items-center justify-center [container-type:size]">
+      {isVideo(item) ? <VideoStage item={item} /> : <PictureStage item={item} {...(overlay === undefined ? {} : { overlay })} {...(edge === undefined ? {} : { edge })} />}
     </div>
   );
 }

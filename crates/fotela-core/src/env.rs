@@ -129,9 +129,8 @@ pub struct Tuning {
     /// ... and this many bytes.
     pub guest_bytes_per_link: u64,
     /// A guest's file is refused when it would leave less than this much free
-    /// on the disk, or the percentage below of its size, whichever is more.
+    /// on the disk, however large the disk is.
     pub guest_floor_bytes: u64,
-    pub guest_floor_percent: u64,
     /// At most this many of one link's uploads arrive at once (read by the server).
     pub guest_uploads_at_once: u64,
     /// At most this many files an hour from one guest (read by the server).
@@ -197,7 +196,6 @@ impl Default for Tuning {
             guest_files_per_link: 500,
             guest_bytes_per_link: 20 * 1000 * 1000 * 1000,
             guest_floor_bytes: 10 * 1000 * 1000 * 1000,
-            guest_floor_percent: 5,
             guest_uploads_at_once: 4,
             guest_files_per_hour: 120,
             guest_idle_ms: 15 * 60 * 1000,

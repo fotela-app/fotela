@@ -45,7 +45,7 @@ export function RemoveDialog({
 
   return (
     <Dialog title={t("person.removeAsk", { name: account.name })} onClose={onClose}>
-      <form onSubmit={submit} className="mt-4 flex flex-col gap-4">
+      <form onSubmit={submit} className="mt-4 flex flex-col gap-3.5">
         <p>{t("person.removeLead")}</p>
         {orphans.map((slug) => {
           const library = libraries.find((candidate) => candidate.slug === slug)?.name ?? slug;

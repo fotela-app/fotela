@@ -48,8 +48,8 @@ function Bar({ label, used, total, text, warn = false }: { label: string; used: 
 /** One of the three gauges: its name, a figure that can be read at a glance, a bar, and a line more. */
 function Gauge({ icon, name, children }: { icon: ReactNode; name: string; children: ReactNode }) {
   return (
-    <li className="flex min-w-0 flex-col gap-2 p-4">
-      <h3 className="flex items-center gap-2 text-sm font-normal text-muted">
+    <li className="flex min-w-0 flex-col gap-1.5 px-3.5 py-3">
+      <h3 className="flex items-center gap-2 text-base font-normal text-muted">
         {icon}
         {name}
       </h3>
@@ -58,8 +58,8 @@ function Gauge({ icon, name, children }: { icon: ReactNode; name: string; childr
   );
 }
 
-const big = "text-2xl font-semibold leading-tight";
-const small = "text-sm text-muted";
+const big = "text-lg font-semibold leading-tight";
+const small = "text-xs text-muted";
 
 function Processor({ resources }: { resources: Resources }) {
   const [one, five, fifteen] = resources.load_average ?? [];
@@ -143,11 +143,11 @@ function Disk({ resources }: { resources: Resources }) {
 function Machine({ resources }: { resources: Resources }) {
   return (
     <Group title={t("server.resources")} foot={t("server.resourcesLead")}>
-      <ul className="grid min-w-0 divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface wide:grid-cols-3 wide:divide-x wide:divide-y-0">
+      <Rows list>
         <Processor resources={resources} />
         <Memory resources={resources} />
         <Disk resources={resources} />
-      </ul>
+      </Rows>
     </Group>
   );
 }
@@ -171,14 +171,14 @@ function Kept({ state }: { state: ServerState }) {
       title={t("server.storage")}
       action={
         known && !hidden ? (
-          <span className="text-sm text-muted" data-format>
+          <span className="text-xs text-muted" data-format>
             {formatBytes(total)}
           </span>
         ) : undefined
       }
     >
       <Rows>
-        <div className="flex min-w-0 flex-col gap-3 p-4">
+        <div className="flex min-w-0 flex-col gap-3 px-3.5 py-3">
           {known && hidden ? (
             <p className={big} data-format>
               {formatBytes(total)} <span className="text-base font-normal text-muted">{t("server.used")}</span>
@@ -191,7 +191,7 @@ function Kept({ state }: { state: ServerState }) {
               )}
             </div>
           ) : null}
-          <dl className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
+          <dl className="flex flex-wrap gap-x-6 gap-y-2 text-xs">
             {sizes.map(([term, bytes], index) => (
               <div key={term} className="flex items-center gap-2">
                 <span aria-hidden="true" className={`size-2.5 rounded-sm ${PARTS[index]}`} />
@@ -205,7 +205,7 @@ function Kept({ state }: { state: ServerState }) {
         </div>
         {state.data_dir === null ? null : (
           <Row icon={<FolderIcon />} label={t("server.dataDir")}>
-            <Said className="break-all">{state.data_dir}</Said>
+            <Said className="break-all text-muted">{state.data_dir}</Said>
           </Row>
         )}
         {state.originals === undefined ? null : <FarStorage originals={state.originals} />}
@@ -278,7 +278,7 @@ function Helpers({ helpers }: { helpers: ServerState["helpers"] }) {
           const found = helpers[key];
           return (
             <Row key={key} icon={<PackageIcon />} label={t(name)} hint={found === null ? t(missing) : undefined}>
-              {found === null ? <Pill tone="attention">{t("server.notFound")}</Pill> : <Said className="text-muted">{found}</Said>}
+              {found === null ? <Pill tone="attention">{t("server.notFound")}</Pill> : <Said className="min-w-0 break-words text-muted">{found}</Said>}
             </Row>
           );
         })}

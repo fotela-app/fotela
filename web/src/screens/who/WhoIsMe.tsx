@@ -61,9 +61,10 @@ function Choice({ candidate, me, chosen, many, busy, onPicked, onError, onBusy }
         disabled={busy}
         aria-pressed={chosen}
         onClick={() => void choose()}
-        className={`flex min-h-11 w-full min-w-0 cursor-pointer flex-col items-center gap-2 rounded border-0 p-2 text-base hover:bg-hover ${chosen ? "bg-tint text-tint-ink" : "bg-transparent text-ink"}`}
+        className="flex min-h-11 w-full min-w-0 cursor-pointer flex-col items-center gap-2 rounded-xl border-0 bg-transparent p-2 text-base text-ink hover:bg-hover"
       >
-        <FaceCrop face={person.cover} size={96} />
+        {/* The ring is an outline, which forced colours draw too. */}
+        <FaceCrop face={person.cover} size={88} className={chosen ? "outline-3 outline-offset-2 outline-accent" : ""} />
         <span translate="no" className="max-w-full break-words font-semibold">
           {person.name}
         </span>
@@ -104,9 +105,9 @@ export function WhoIsMe({ onDone }: { onDone(): void }) {
   return (
     <section className="flex min-w-0 flex-col gap-4">
       {sources}
-      <h2 className="text-lg font-semibold">{t("who.title")}</h2>
+      <h2 className="text-md font-semibold">{t("who.title")}</h2>
       <p className="text-muted">{t("who.lead")}</p>
-      <ul className="m-0 grid list-none grid-cols-2 gap-2 p-0 sm:grid-cols-3">
+      <ul className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(6.5rem,1fr))] items-start gap-2 p-0">
         {candidates.map((candidate) => (
           <Choice
             key={`${candidate.library.slug}/${candidate.person.person_id}`}

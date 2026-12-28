@@ -242,7 +242,7 @@ function Folder({
           }
         >
           {fixed ? null : (
-            <Button className="min-h-11 px-3 text-sm rail:min-h-9" onClick={onRemove}>
+            <Button onClick={onRemove}>
               {t("watched.remove")}
             </Button>
           )}
@@ -357,9 +357,9 @@ export function Watched() {
               {fixed ? <FixedNote /> : loginOff ? <NeedsLogin /> : null}
               <output className="text-muted empty:sr-only">{awaited(state) ? t("watched.pending") : ""}</output>
             </StatusCard>
-            {encrypted ? <p className="text-sm text-muted">{t("watched.notEncrypted")}</p> : null}
+            {encrypted ? <p className="px-1 text-xs text-muted">{t("watched.notEncrypted")}</p> : null}
             {fixed ? null : (
-              <p className="text-sm text-muted">
+              <p className="px-1 text-xs text-muted">
                 {t("watched.otherService")}{" "}
                 <Link to="/settings/$section" params={{ section: "from-another-service" }} search={(search) => search} className="underline">
                   {t("watched.otherServiceLink")}
@@ -368,7 +368,7 @@ export function Watched() {
               </p>
             )}
             {count === 0 ? null : (
-              <ul className="flex flex-col gap-5">
+              <ul className="flex flex-col gap-5.5">
                 {state.folders.map((folder) => (
                   <Folder
                     key={folder.dir}

@@ -74,7 +74,7 @@ describe("the library's menu", () => {
 
   it("is the plain name with one library and nothing to do", async () => {
     open("member", [lib("family", "owner")].map((one) => ({ ...one, level: "none" })));
-    await screen.findByText("Name family");
+    expect(await screen.findAllByText("Name family")).not.toEqual([]);
     expect(screen.queryByRole("button", { name: /Name family/ })).toBeNull();
   });
 });

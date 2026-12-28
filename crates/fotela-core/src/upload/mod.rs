@@ -176,13 +176,10 @@ fn room(
     if bytes.saturating_add(length) > tuning.guest_bytes_per_link {
         return Ok(Err(GuestRefusal::LinkTooBig));
     }
-    if let Some((free, total)) = area.space(lib)? {
-        let floor = tuning
-            .guest_floor_bytes
-            .max(total.saturating_mul(tuning.guest_floor_percent) / 100);
-        if free.saturating_sub(coming).saturating_sub(length) < floor {
-            return Ok(Err(GuestRefusal::LowSpace));
-        }
+    if let Some(free) = area.free_space(lib)?
+        && free.saturating_sub(coming).saturating_sub(length) < tuning.guest_floor_bytes
+    {
+        return Ok(Err(GuestRefusal::LowSpace));
     }
     Ok(Ok(()))
 }
