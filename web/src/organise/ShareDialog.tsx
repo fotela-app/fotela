@@ -1,7 +1,7 @@
 import { useAlbums, useGroups, useOp, usePeople } from "../api/queries";
 import { t } from "../i18n";
 import { ErrorText } from "../shell/ErrorText";
-import { Button, Dialog } from "../ui";
+import { Button, Dialog, Rows } from "../ui";
 import { CollectPanel } from "./CollectPanel";
 
 /** Switch an album's sharing on or off, and name or remove the people and groups it is shown to. */
@@ -26,7 +26,7 @@ export function ShareDialog({ slug, albumId, onClose }: { slug: string; albumId:
 
   return (
     <Dialog title={t("collections.shareAlbum")} onClose={onClose}>
-      <div className="mt-4 flex flex-col gap-4">
+      <div className="mt-4 flex flex-col gap-3.5">
         <label className="flex min-h-11 items-center gap-3">
           <input
             type="checkbox"
@@ -38,9 +38,9 @@ export function ShareDialog({ slug, albumId, onClose }: { slug: string; albumId:
           <span>{t("collections.shareSwitch")}</span>
         </label>
         {named.length > 0 ? (
-          <ul className="m-0 flex list-none flex-col gap-2 p-0">
+          <Rows list>
             {named.map((one) => (
-              <li key={one.account_id} className="flex items-center justify-between gap-2">
+              <li key={one.account_id} className="flex min-h-11 items-center justify-between gap-2 px-3.5 py-1.5">
                 <span translate="no" className="min-w-0 break-words">
                   {one.name}
                 </span>
@@ -49,14 +49,14 @@ export function ShareDialog({ slug, albumId, onClose }: { slug: string; albumId:
                 </Button>
               </li>
             ))}
-          </ul>
+          </Rows>
         ) : null}
         {shownGroups.length > 0 ? (
-          <div className="flex flex-col gap-2">
+          <div className="flex flex-col gap-1.5">
             <h3 className="m-0 text-base font-semibold">{t("collections.groupsShown")}</h3>
-            <ul className="m-0 flex list-none flex-col gap-2 p-0">
+            <Rows list>
               {shownGroups.map((one) => (
-                <li key={one.group_id} className="flex items-center justify-between gap-2">
+                <li key={one.group_id} className="flex min-h-11 items-center justify-between gap-2 px-3.5 py-1.5">
                   <span translate="no" className="min-w-0 break-words">
                     {one.name}
                   </span>
@@ -65,15 +65,15 @@ export function ShareDialog({ slug, albumId, onClose }: { slug: string; albumId:
                   </Button>
                 </li>
               ))}
-            </ul>
+            </Rows>
           </div>
         ) : null}
         {others.length > 0 ? (
-          <div className="flex flex-col gap-2">
+          <div className="flex flex-col gap-1.5">
             <h3 className="m-0 text-base font-semibold">{t("collections.addPerson")}</h3>
-            <ul className="m-0 flex list-none flex-col gap-2 p-0">
+            <Rows list>
               {others.map((one) => (
-                <li key={one.account_id} className="flex items-center justify-between gap-2">
+                <li key={one.account_id} className="flex min-h-11 items-center justify-between gap-2 px-3.5 py-1.5">
                   <span translate="no" className="min-w-0 break-words">
                     {one.name}
                   </span>
@@ -86,15 +86,15 @@ export function ShareDialog({ slug, albumId, onClose }: { slug: string; albumId:
                   </Button>
                 </li>
               ))}
-            </ul>
+            </Rows>
           </div>
         ) : null}
         {otherGroups.length > 0 ? (
-          <div className="flex flex-col gap-2">
+          <div className="flex flex-col gap-1.5">
             <h3 className="m-0 text-base font-semibold">{t("collections.addGroup")}</h3>
-            <ul className="m-0 flex list-none flex-col gap-2 p-0">
+            <Rows list>
               {otherGroups.map((one) => (
-                <li key={one.group_id} className="flex items-center justify-between gap-2">
+                <li key={one.group_id} className="flex min-h-11 items-center justify-between gap-2 px-3.5 py-1.5">
                   <span translate="no" className="min-w-0 break-words">
                     {one.name}
                   </span>
@@ -107,7 +107,7 @@ export function ShareDialog({ slug, albumId, onClose }: { slug: string; albumId:
                   </Button>
                 </li>
               ))}
-            </ul>
+            </Rows>
           </div>
         ) : null}
         <p className="m-0 text-muted">{t("collections.shareMeans")}</p>
@@ -115,7 +115,7 @@ export function ShareDialog({ slug, albumId, onClose }: { slug: string; albumId:
         <div className="border-t border-line pt-4">
           <CollectPanel albumId={albumId} />
         </div>
-        <div className="flex flex-wrap justify-end gap-2">
+        <div className="flex flex-wrap justify-end gap-3">
           <Button onClick={onClose}>{t("common.close")}</Button>
         </div>
       </div>

@@ -37,7 +37,7 @@ export function LeaveDialog(props: Props) {
 
   return (
     <Dialog title={t("shared.leaveAsk", { name: props.name })} onClose={onClose}>
-      <div className="mt-4 flex min-w-0 flex-col gap-4">
+      <div className="mt-4 flex min-w-0 flex-col gap-3.5">
         <p>{props.kind === "library" ? t("shared.leaveLibrary") : t("shared.leaveAlbum")}</p>
         <ErrorText error={action.error} />
         <div className="flex flex-wrap justify-end gap-3">

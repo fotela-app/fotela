@@ -50,7 +50,7 @@ function GuestBox({ slug, albumId, guest }: { slug: string; albumId: string; gue
     setChosen(next);
   }
   return (
-    <section className="flex min-w-0 flex-col gap-2 rounded border border-edge bg-surface p-3">
+    <section className="flex min-w-0 flex-col gap-2 rounded-[11px] bg-group p-3.5">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <Sentence count={guest.files.length} name={guest.name} />
         <div className="flex flex-wrap gap-2">

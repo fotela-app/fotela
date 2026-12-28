@@ -44,7 +44,7 @@ export function TagDialog({
           const checked = check();
           if (checked !== null) onAdd(checked);
         }}
-        className="mt-4 flex flex-col gap-3"
+        className="mt-4 flex flex-col gap-3.5"
       >
         <Field label={t("organise.tagName")} error={invalid}>
           {(props) => (
@@ -66,7 +66,7 @@ export function TagDialog({
             </>
           )}
         </Field>
-        <div className="flex flex-wrap justify-end gap-2">
+        <div className="flex flex-wrap justify-end gap-3">
           <Button onClick={onClose}>{t("common.cancel")}</Button>
           {known ? (
             <Button

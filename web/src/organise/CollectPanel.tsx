@@ -26,7 +26,7 @@ function Option({ checked, onChange, label, hint }: { checked: boolean; onChange
       <input type="checkbox" aria-label={label} className="mt-1 size-5" checked={checked} onChange={(event) => onChange(event.target.checked)} />
       <span className="flex min-w-0 flex-col">
         <span>{label}</span>
-        <small className="text-muted">{hint}</small>
+        <small className="text-xs text-muted">{hint}</small>
       </span>
     </label>
   );
@@ -99,7 +99,7 @@ function NoLink({ albumId }: { albumId: string }) {
       <Option checked={review} onChange={setReview} label={t("collect.review")} hint={t("collect.reviewHint")} />
       <Option checked={see} onChange={setSee} label={t("collect.see")} hint={t("collect.seeHint")} />
       <ErrorText error={make.error} />
-      <div>
+      <div className="flex justify-end">
         <Button variant="go" disabled={make.isPending || ends === undefined} onClick={() => make.mutate({ ends: ends ?? null, review, guests_see: see })}>
           {t("collect.make")}
         </Button>
@@ -134,7 +134,7 @@ function Link({ albumId, answer }: { albumId: string; answer: CollectAnswer }) {
         ) : (
           <p className="m-0 min-w-0">{t("collect.off", { when: formatAgo(link.changed) })}</p>
         )}
-        <label className="flex min-h-11 shrink-0 items-center">
+        <label className="flex min-h-11 min-w-11 shrink-0 items-center justify-end">
           <input type="checkbox" role="switch" aria-checked={link.on} className="size-5" aria-label={t("collect.switch")} checked={link.on} disabled={change.isPending} onChange={(event) => send({ on: event.target.checked })} />
         </label>
       </div>
@@ -150,7 +150,7 @@ function Link({ albumId, answer }: { albumId: string; answer: CollectAnswer }) {
       <div className="flex min-w-0 flex-col gap-1">
         <EndChoices name="collect-ends" value={choice} onChoose={setChoice} onPick={(ends) => send({ ends })} />
         <p className="m-0">{current}</p>
-        <small className="text-muted">{t("collect.endsHint")}</small>
+        <small className="text-xs text-muted">{t("collect.endsHint")}</small>
       </div>
       <Option checked={link.review} onChange={(review) => send({ review })} label={t("collect.review")} hint={t("collect.reviewHint")} />
       <Option checked={link.guests_see} onChange={(guests_see) => send({ guests_see })} label={t("collect.see")} hint={t("collect.seeHint")} />
@@ -159,15 +159,15 @@ function Link({ albumId, answer }: { albumId: string; answer: CollectAnswer }) {
       {asking ? (
         <div className="flex min-w-0 flex-col gap-2">
           <p className="m-0">{t("collect.removeAsk")}</p>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap justify-end gap-3">
+            <Button onClick={() => setAsking(false)}>{t("common.cancel")}</Button>
             <Button variant="bad" disabled={remove.isPending} onClick={() => remove.mutate(link.link_id)}>
               {t("collect.remove")}
             </Button>
-            <Button onClick={() => setAsking(false)}>{t("common.cancel")}</Button>
           </div>
         </div>
       ) : (
-        <div>
+        <div className="flex justify-end">
           <Button variant="bad" onClick={() => setAsking(true)}>
             {t("collect.remove")}
           </Button>

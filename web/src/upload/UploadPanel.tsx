@@ -3,7 +3,7 @@ import { useState } from "react";
 import { useAsset } from "../api/queries";
 import { formatBytes, language, t } from "../i18n";
 import { useWide } from "../shell/useWide";
-import { AlertIcon, Button, ChevronDownIcon, CloseIcon, IconButton } from "../ui";
+import { AlertIcon, Button, ChevronDownIcon, CloseIcon, IconButton, progressBar } from "../ui";
 import { nameOf } from "./place";
 import { forget, stopUploads, tryAgain, useUploads, type Destination, type Failure, type Uploads } from "./uploads";
 
@@ -83,17 +83,17 @@ export function UploadPanel() {
   return (
     <section
       aria-label={t("upload.region")}
-      className="fixed inset-x-2 bottom-[calc(4rem+env(safe-area-inset-bottom))] z-30 flex max-h-[calc(100dvh-9rem)] flex-col rounded-xl border border-line bg-surface px-4 py-3 shadow-panel rail:inset-x-auto rail:right-14 rail:bottom-5 rail:w-92"
+      className="fixed inset-x-3 bottom-[calc(4rem+env(safe-area-inset-bottom))] z-30 flex max-h-[calc(100dvh-9rem)] flex-col rounded-[14px] bg-surface px-4 py-3 shadow-panel rail:inset-x-auto rail:right-3 rail:bottom-3 rail:w-80"
     >
       <div className="flex items-start gap-2">
         <div className="flex min-h-11 min-w-0 flex-1 flex-col justify-center">
           <h2 data-format className="m-0 break-words">
             {title}
           </h2>
-          {large && run.running ? <p className="m-0 text-sm break-words text-muted">{t("upload.to", { name: names })}</p> : null}
-          {run.behind && !run.paused ? <p className="m-0 text-sm break-words">{t("upload.storageBehind")}</p> : null}
+          {large && run.running ? <p className="m-0 text-xs break-words text-muted">{t("upload.to", { name: names })}</p> : null}
+          {run.behind && !run.paused ? <p className="m-0 text-base break-words">{t("upload.storageBehind")}</p> : null}
           {!run.running && run.already > 0 ? (
-            <p data-format className="m-0 text-sm text-muted">
+            <p data-format className="m-0 text-xs text-muted">
               {t(run.added > 0 ? "upload.alreadyMore" : "upload.already", { count: run.already })}
             </p>
           ) : null}
@@ -117,13 +117,13 @@ export function UploadPanel() {
           aria-label={t("upload.progress")}
           value={run.bytes}
           max={Math.max(1, run.bytesTotal)}
-          className="mt-1 h-1 w-full flex-none appearance-none overflow-hidden rounded-full border-0 bg-line [&::-moz-progress-bar]:bg-accent [&::-webkit-progress-bar]:bg-line [&::-webkit-progress-value]:bg-accent"
+          className={`${progressBar} mt-1.5 w-full flex-none`}
         />
       ) : null}
       {large ? (
-        <div className="flex min-h-0 flex-col gap-3 overflow-y-auto pt-2 pb-1">
+        <div className="flex min-h-0 flex-col gap-3.5 overflow-y-auto pt-2 pb-1">
           {run.running ? (
-            <p data-format className="m-0 text-sm text-muted">
+            <p data-format className="m-0 text-xs text-muted">
               {t("upload.sent", { sent: formatBytes(run.bytes), total: formatBytes(run.bytesTotal) })}
             </p>
           ) : null}
@@ -139,7 +139,7 @@ export function UploadPanel() {
               ) : null}
             </div>
           ) : null}
-          {!run.running && run.added > 0 ? <p className="m-0 text-sm text-muted">{t("upload.byDay")}</p> : null}
+          {!run.running && run.added > 0 ? <p className="m-0 text-xs text-muted">{t("upload.byDay")}</p> : null}
           {run.notInAlbum.length > 0 ? (
             <div className="flex items-start gap-2.5">
               <span className="mt-0.5 text-danger">
@@ -159,11 +159,11 @@ export function UploadPanel() {
                 <p data-format className="m-0 font-semibold">
                   {t("upload.notAdded", { count: failed })}
                 </p>
-                <ul className="m-0 flex list-none flex-col gap-1.5 p-0 text-sm">
+                <ul className="m-0 flex list-none flex-col divide-y divide-line p-0 text-base [&>li]:py-1.5">
                   {run.failures.map((one) => (
                     <li key={`${one.why} ${one.said ?? ""}`}>
                       <Reason failure={one} />
-                      <span translate="no" className="block max-h-24 overflow-y-auto break-words text-muted">
+                      <span translate="no" className="block max-h-24 overflow-y-auto text-xs break-words text-muted">
                         {one.names.join(", ")}
                       </span>
                     </li>
@@ -174,7 +174,7 @@ export function UploadPanel() {
           ) : null}
           {run.running ? (
             <div className="flex items-center gap-3">
-              <p className="m-0 min-w-0 flex-1 text-sm text-muted">{t("upload.keepOpen")}</p>
+              <p className="m-0 min-w-0 flex-1 text-xs text-muted">{t("upload.keepOpen")}</p>
               <Button onClick={stopUploads}>{t("upload.stop")}</Button>
             </div>
           ) : run.again ? (

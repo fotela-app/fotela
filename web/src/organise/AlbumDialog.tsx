@@ -3,7 +3,7 @@ import { useAlbums, useOp } from "../api/queries";
 import { opId } from "../api/opId";
 import { t } from "../i18n";
 import { ErrorText } from "../shell/ErrorText";
-import { AddIcon, Button, Dialog, Field, inputClass } from "../ui";
+import { AddIcon, Button, Dialog, Field, inputClass, Rows } from "../ui";
 
 /** Pick an album or make a new one. */
 export function AlbumDialog({
@@ -39,23 +39,24 @@ export function AlbumDialog({
 
   return (
     <Dialog title={t("organise.addToAlbum")} onClose={onClose}>
-      <div className="mt-4 flex flex-col gap-4">
+      <div className="mt-4 flex flex-col gap-3.5">
         {albums.data && albums.data.length > 0 ? (
-          <ul className="m-0 flex list-none flex-col gap-2 p-0">
+          <Rows list>
             {albums.data.map((album) => (
               <li key={album.album_id}>
-                <Button
-                  className="w-full justify-between"
+                <button
+                  type="button"
+                  className="flex min-h-11 w-full cursor-pointer items-center justify-between gap-3 border-0 bg-transparent px-3.5 py-1.5 text-left text-ink hover:bg-hover focus-visible:-outline-offset-2 rail:pointer-fine:min-h-9"
                   onClick={() => onChosen({ album_id: album.album_id, title: album.title })}
                 >
                   <span translate="no" className="min-w-0 break-words text-left">
                     {album.title}
                   </span>
-                  <span className="text-muted">{t("common.photos", { count: album.count })}</span>
-                </Button>
+                  <span className="flex-none text-muted">{t("common.photos", { count: album.count })}</span>
+                </button>
               </li>
             ))}
-          </ul>
+          </Rows>
         ) : albums.data ? (
           <p className="text-muted">{t("organise.albumsEmpty")}</p>
         ) : albums.isError ? (
@@ -69,7 +70,7 @@ export function AlbumDialog({
               <input {...props} className={inputClass} value={title} onChange={(event) => setTitle(event.target.value)} />
             )}
           </Field>
-          <div className="flex flex-wrap justify-end gap-2">
+          <div className="flex flex-wrap justify-end gap-3">
             <Button onClick={onClose}>{t("common.cancel")}</Button>
             <Button type="submit" variant="go" disabled={op.isPending}>
               <AddIcon />
