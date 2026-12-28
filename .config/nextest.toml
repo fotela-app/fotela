@@ -83,19 +83,40 @@ default-filter = """
 # With FOTELA_TEST_ENCRYPTED=1 and FOTELA_TEST_ORIGINALS=1: whole files, with
 # each original moved to a (pretend) storage as soon as it is written. A debug
 # build panics when the writer thread asks the storage, so a place that forgets
-# where originals can be is found. Without the backup, which does not know the
-# storage yet. The exceptions replace config.toml, which says where the
-# originals are, take a file out of the data directory by hand, or
+# where originals can be is found. The exceptions replace config.toml, which
+# says where the originals are, take a file out of the data directory by hand, or
 # kill the program between an original and its sidecar: only here is it moved by
 # then, as `serve` moves nothing that no sidecar names.
+# Of the backup's, some also kill a push or a server and make the next backup at
+# once, which waits ten minutes where originals are copied
+# (`..._killed_at_any_of_the_three_points_...`, `..._killed_after_an_external_part_...`,
+# `restic_does_not_outlive_...`); type a password alone, without the passphrase
+# before it (`the_password_is_in_no_output_...`); compare the copy's originals
+# with those in the data directory, which has none (`..._is_copied_beside_the_running_library_...`),
+# or look for them in a copy that was not finished (`a_server_killed_during_a_copy_...`);
+# or restore without an answer, which `Cli` gives here (`the_command_restores_a_backup_with_copies_...`).
+# `..._is_not_put_back_twice` is an exception for the same reason as with `encrypted`.
 [profile.stored]
 fail-fast = false
 slow-timeout = { period = "60s", terminate-after = 4 }
 default-filter = """
 ( (binary_id(fotela::integration)
-    & test(/^(batch|crash|device_cli|encrypted|external|family|guest_door|lease|listen_setting|locking|look_only|operator|originals|originals_bounds|originals_role|sign_in|trash_routes|watch_bulk|watch_cli|watch_serve)::/))
+    & test(/^(backup_cli|backup_external_cli|backup_keep|backup_restore|backup_restore_routes|backup_routes|backup_serve|batch|crash|device_cli|encrypted|external|family|guest_door|lease|listen_setting|locking|look_only|operator|originals|originals_bounds|originals_role|sign_in|trash_routes|watch_bulk|watch_cli|watch_serve)::/))
 | (binary_id(fotela-core::integration)
-    & test(/^(cache|changes|config|detail|encrypted|external|external_purge|external_verify|external_view|faces|follow|index_epoch|lease|made_elsewhere|pair|rescan|scan|search|sharing|stored|watch_apply|watch_config|watch_remove|watch_run|writer)::/)) )
+    & test(/^(backup|backup_external|backup_put_back|backup_restore|cache|changes|config|detail|encrypted|external|external_purge|external_verify|external_view|faces|follow|index_epoch|lease|made_elsewhere|pair|rescan|scan|search|sharing|stored|watch_apply|watch_config|watch_remove|watch_run|writer)::/)) )
+- test(=backup_cli::a_push_killed_at_any_of_the_three_points_leaves_the_earlier_backups_whole_and_the_next_push_succeeds)
+- test(=backup_cli::a_removed_and_a_damaged_original_give_exit_1_name_them_and_keep_the_last_complete_backup)
+- test(=backup_cli::the_password_is_in_no_output_no_error_and_no_process_argument)
+- test(=backup_external_cli::a_push_killed_after_an_external_part_leaves_earlier_backups_whole_and_the_next_push_succeeds)
+- test(=backup_keep::an_original_that_vanished_and_a_photo_backed_up_after_that_and_then_lost_are_both_restorable_after_a_prune)
+- test(=backup_put_back::a_photo_that_is_in_the_library_again_is_not_put_back_twice)
+- test(=backup_restore::a_restored_copy_has_every_table_of_the_original_s_place_set_aside_and_says_what_each_was_for)
+- test(=backup_restore::restoring_an_incomplete_backup_names_the_newest_complete_one)
+- test(=backup_restore::the_command_restores_a_backup_with_copies_with_originals_disk_and_refuses_without_it)
+- test(=backup_restore_routes::the_list_says_what_each_backup_added_and_one_is_copied_beside_the_running_library_and_its_cache_folder)
+- test(=backup_restore_routes::a_server_killed_during_a_copy_leaves_no_data_directory_there_and_its_own_as_it_was)
+- test(=backup_serve::an_incomplete_backup_names_its_problems_and_after_a_restart_only_that_it_was_incomplete)
+- test(=backup_serve::restic_does_not_outlive_a_server_that_is_killed_and_the_next_backup_works)
 - test(=config::port_0_a_read_only_instance_and_a_file_that_cannot_be_read_are_refused_and_nothing_is_written)
 - test(=config::saving_keeps_the_head_comment_and_the_keys_it_does_not_know_and_replaces_only_the_setting)
 - test(=config::saving_where_serve_listens_keeps_the_photo_workers)

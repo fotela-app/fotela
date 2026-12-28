@@ -1,7 +1,7 @@
 ---
 title: The encrypted mode's format
 status: draft
-last_reviewed: 2026-12-25
+last_reviewed: 2026-12-27
 applies_to: [crates/fotela-seal/]
 ---
 
@@ -152,7 +152,8 @@ L       sealed text ‖ tag (16)
 <data>/
   instance.json, config.toml        plain: an id, the mode and whether the originals are in a storage; what whoever runs the server set
   keys/keyring                      A.5
-  backup.json, watch.json           documents of no library; so is watch.json.restored, which a restore leaves
+  backup.json, watch.json           documents of no library; so are watch.json.restored, which a restore leaves,
+                                    and originals-key, the two lines of a storage's key file (its id, its secret)
   originals/<library_id>/
     xx/<blob_id>                    original
     .staging/                       uploads and what waits to become an original
@@ -169,6 +170,6 @@ L       sealed text ‖ tag (16)
 
 A file being written has a name that begins with `.tmp-`, or lies in `.staging/`, and holds nothing in the clear. The locator of an original is `e:` ‖ its `blob_id`.
 
-**A backup** ([backup](../architecture/backup.md)) holds the files under `originals/`, `meta/` and `keys/` byte for byte, under the names above, with `instance.json`, `config.toml` and `watch.json`. It has no `backup.json`, which can hold the backup's own password. So it needs no password of its own to hide what it holds, and it shows whoever has it what the disk shows: the library ids, how many files there are and their sizes. Beyond that it shows which files came or went between two backups, when each was made, and what restic notes with each: the path of the data directory and the name and number of the system's user that fotela runs as. A backup password hides those too. Each backup has the keyring as it was that day. It opens with the passphrase of that day, also when that was changed later because somebody had learnt it. The photos of an external library are readable files, so they go into the backup of an encrypted library only when the backup has a password.
+**A backup** ([backup](../architecture/backup.md)) holds the files under `originals/`, `meta/` and `keys/` byte for byte, under the names above, with `instance.json`, `config.toml` and `watch.json`. It has no `backup.json`, which can hold the backup's own password, and no `originals-key`. So it needs no password of its own to hide what it holds, and it shows whoever has it what the disk shows: the library ids, how many files there are and their sizes. Beyond that it shows which files came or went between two backups, when each was made, and what restic notes with each: the path of the data directory and the name and number of the system's user that fotela runs as. A backup password hides those too. Each backup has the keyring as it was that day. It opens with the passphrase of that day, also when that was changed later because somebody had learnt it. The photos of an external library are readable files, so they go into the backup of an encrypted library only when the backup has a password.
 
 **An external library** (its `library.json` names a folder, `external_root`) has no folder under `originals/`. Its originals stay in that folder as they are, readable, under locators that begin with `x:`. Everything else of it is sealed as above. The missing folder tells whoever has the disk that the library is an external one.

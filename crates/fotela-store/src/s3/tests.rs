@@ -470,3 +470,50 @@ fn the_check_ends_when_the_storage_is_away() {
     assert!(matches!(ended, Err(Fault::Unreachable(_))));
     assert_eq!(found, []);
 }
+
+#[test]
+fn the_short_check_asks_only_whether_files_are_replaced_and_leaves_nothing() {
+    for (trouble, expected) in [
+        (Trouble::default(), None),
+        (
+            Trouble {
+                replaces: true,
+                ..Default::default()
+            },
+            Some("A file that is there is not replaced"),
+        ),
+        (
+            Trouble {
+                replaces_parts: true,
+                ..Default::default()
+            },
+            Some("A large file does not replace one that is there"),
+        ),
+    ] {
+        let storage = Pretend::start();
+        storage.trouble(trouble);
+        let found = check_that_none_is_replaced(&client(&storage)).unwrap();
+        assert_eq!(found.map(|f| f.what), expected);
+        assert_eq!((storage.names(), storage.unfinished()), (Vec::new(), 0));
+    }
+}
+
+#[test]
+fn the_top_of_a_folder_is_listed_also_by_a_storage_that_knows_no_folders() {
+    let storage = Pretend::start();
+    for name in ["a/1", "a/2", "a/b/3", "b/1", "c", "d/1"] {
+        storage.set_file(&format!("home/photos/{name}"), Some(b"x"));
+    }
+    storage.set_file("home/photos-of-others/e/1", Some(b"x"));
+    for lists_no_folders in [false, true] {
+        storage.trouble(Trouble {
+            page: Some(2),
+            lists_no_folders,
+            ..Default::default()
+        });
+        let found = client(&storage).list_top().unwrap();
+        assert_eq!(found.into_iter().collect::<Vec<_>>(), ["a/", "b/", "c", "d/"]);
+        let asked = storage.asked().len();
+        assert_eq!(asked, if lists_no_folders { 3 } else { 2 });
+    }
+}

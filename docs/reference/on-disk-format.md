@@ -1,7 +1,7 @@
 ---
 title: The on-disk format (plaintext mode)
 status: current
-last_reviewed: 2026-12-25
+last_reviewed: 2026-12-27
 applies_to: [crates/fotela-protocol/src/, crates/fotela-store/src/plain.rs, crates/fotela/tests/fixtures/plain-v1/]
 ---
 
@@ -18,6 +18,7 @@ applies_to: [crates/fotela-protocol/src/, crates/fotela-store/src/plain.rs, crat
   config.toml.restored          only after `fotela backup restore`, when the original had a `[serve]`, `[search_helper]`, `[fixed]`, `[operator]`, `[sign_in]` or `[originals]` table or a `[[workers]]` entry: those tables, set aside, see §34
   watch.json                    truth: the watched folders, their libraries and delete switches, see §26
   backup.json                   truth: where backups go (if set), may hold the password; never backed up, see §34
+  originals-key                 truth, only in an encrypted directory whose `[originals]` says `key_file = "originals-key"`: the storage's key, sealed; never backed up, see [the encrypted mode](../architecture/encrypted-mode.md#originals-in-a-storage)
   watch.json.restored           only after `fotela backup restore`: the original's watched folders, set aside, see §34
   LOCK                          state: process lock, exclusive for writing commands, shared for verify / status
   .fotela-lock/                 state: the lock's own files, see §29
@@ -54,7 +55,7 @@ applies_to: [crates/fotela-protocol/src/, crates/fotela-store/src/plain.rs, crat
 ```
 
 **Truth** cannot be derived from anything else (plan §3.2.1); a backup copies all of it except
-`backup.json`, and the files of an external library only when asked to (§34). **State** belongs to a running or an interrupted command and is not backed
+`backup.json`, `originals-key` and the files of an external library only when asked to (§34). **State** belongs to a running or an interrupted command and is not backed
 up. **Cache** can be deleted and comes back. When `FOTELA_CACHE` is set, `db/` and `derived/`
 are not in the data directory but in `<cache>/<instance_id>/` (§29). `system` and `audit` cannot
 be library slugs, because `meta/system/` and `meta/audit/` are taken.

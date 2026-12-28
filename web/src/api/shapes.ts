@@ -442,6 +442,8 @@ export type Backup = Infer<typeof backup>;
 /** `GET /api/backup/backups`: the backups that can be restored, newest first, as last read; `looking`: they are being read. */
 export const backups = object({
   looking: bool,
+  /** This server can copy a backup into a storage. */
+  "into_storage?": bool,
   "backups?": list(
     object({
       backup_id: str,
@@ -450,6 +452,8 @@ export const backups = object({
       /** `bytes` is what it holds, `added` the room it takes: most was stored before. */
       "figures?": object({ files: num, bytes: num, added: num, seconds: num }),
       "external?": object({ libraries: list(str), bytes: num }),
+      /** The bytes of the originals in it, which `figures.bytes` includes. */
+      "originals_bytes?": num,
     }),
   ),
   "bytes?": num,
@@ -591,6 +595,7 @@ export type TrashFinding = Infer<typeof trashFinding>;
 const ended = { "library?": str, started: str, finished: str, ok: bool, summary: str } as const;
 
 const putBackFindings = object({ done: num, "bare?": num, left: list(object({ library: str, file: str, why: str })), left_count: num });
+const copyStorage = object({ endpoint: str, region: str, bucket: str, folder: str });
 /** `made`: the copy is a data directory; without it the job ended before that. */
 const copyFindings = object({
   dir: str,
@@ -607,11 +612,25 @@ const copyFindings = object({
   "sign_in_set_aside?": bool,
   "originals_set_aside?": bool,
   "external_not_restored?": list(str),
+  /** Where the photos of a copy go, when that is a storage. */
+  "storage?": copyStorage,
+  "not_sent?": list(object({ library: str, file: str, wrong: str })),
+  "not_sent_count?": num,
+  /** The rest are of a copy into a storage that was not made; `done` and `total` are bytes. */
+  "backup_id?": str,
+  "sent?": bool,
+  "silent?": bool,
+  "done?": num,
+  "total?": num,
 });
 
-/** `GET /api/admin/jobs`: the job that runs, and how the last of each kind ended; each kind finds its own things. */
+/** `storage`: of a copy into one. */
+const job = object({ kind: str, "library?": str, started: str, "step?": str, progress: object({ done: num, total: num }), "storage?": object({ bucket: str, folder: str }) });
+
+/** `GET /api/admin/jobs`: the job that runs, the putting back that goes on `beside` it, and how the last of each kind ended; each kind finds its own things. */
 export const jobs = object({
-  "running?": object({ kind: str, "library?": str, started: str, "step?": str, progress: object({ done: num, total: num }) }),
+  "running?": job,
+  "beside?": job,
   last: object({
     "backup?": object(ended),
     "scan?": object({ ...ended, "findings?": list(scanFinding) }),

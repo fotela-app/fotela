@@ -322,3 +322,33 @@ fn an_original_purged_while_a_full_verify_reads_is_no_finding_and_one_damaged_me
     assert_eq!(found, [("hash-mismatch", format!("p:{}", after[0]).as_str())], "{report:#?}");
     assert!(report.warnings.is_empty(), "{report:#?}");
 }
+
+#[test]
+fn sidecars_that_come_back_while_a_full_verify_reads_are_no_mismatch() {
+    let sb = healthy();
+    let (sidecar, key) = (sb.sidecar_files()[0].clone(), sb.sidecars()[0].clone());
+    let original = sb.original_of(&key);
+    let (photo, words) = (fs::read(&original).unwrap(), fs::read(&sidecar).unwrap());
+    fs::remove_file(&original).unwrap();
+    fs::remove_file(&sidecar).unwrap();
+    sb.open().rebuild_index().unwrap();
+    let inst = sb.open();
+    let mut run = inst.verify_begin(None, FULL).unwrap();
+    while run.step(&inst).unwrap() {}
+
+    // As putting back leaves them until the last is there and the index is built again.
+    let marker = sb.data().join("meta/family/.returning");
+    fs::write(&marker, b"now").unwrap();
+    fs::write(&original, &photo).unwrap();
+    fs::write(&sidecar, &words).unwrap();
+    while run.read() {}
+    let report = run.finish(&inst).unwrap();
+    assert_eq!(report.errors, [], "{report:#?}");
+
+    fs::remove_file(&marker).unwrap();
+    let mut run = inst.verify_begin(None, FULL).unwrap();
+    while run.step(&inst).unwrap() {}
+    while run.read() {}
+    let kinds: Vec<_> = run.finish(&inst).unwrap().errors.iter().map(|e| e.kind).collect();
+    assert!(kinds.contains(&"index-mismatch"), "without the marker it is one: {kinds:?}");
+}

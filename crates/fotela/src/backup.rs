@@ -2,18 +2,24 @@
 //! `backup-local-directory`).
 //!
 //! The cut is taken by one job of the writer thread; everything after it runs
-//! beside the server. Nothing may be purged until a backup has ended, so it
-//! and the emptying of the trash take the same lock ([`BackupDesk::purging`]);
-//! and while a backup folder is set up, nothing is purged until its newest
-//! backup is known to be complete ([`BackupDesk::purge_refusal`]).
+//! beside the server. Nothing may be purged while a backup takes the cut and
+//! pushes it, so that and the emptying of the trash take the same lock
+//! ([`BackupDesk::purging`]); and while a backup folder is set up, nothing is
+//! purged until its newest backup is known to be complete
+//! ([`BackupDesk::purge_refusal`]) and, where originals are in a storage, has
+//! the copies it lists ([`BackupDesk::copies_refusal`]).
+//!
+//! Those copies can take hours, so they are made first ([`Ahead`]), with
+//! neither that lock nor the desk of long jobs.
 //! Whatever goes wrong with a backup is kept here for the administrator to
 //! see; it never stops the writer. A backup is a job of the server's one desk
-//! ([`Jobs`]): it does not start while another job runs. Restic is this
+//! ([`Jobs`]): it does not start while another job runs, or, having copied
+//! ahead, waits for that job to end. Restic is this
 //! process's child: it is killed when the writer stops, and does not outlive
 //! the process.
 
 use crate::auth::Identity;
-use crate::console::{Jobs, Kind, time_now};
+use crate::console::{Jobs, Kind, Ticket, time_now};
 use crate::interim::Peer;
 use crate::login::{bad_request, password_again};
 use crate::serve::{App, Failure, Libraries, Message, code, fail_stop, only_keys};
@@ -22,7 +28,7 @@ use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use fotela_core::backup::{Progress, Report, Setup, Step, Target, View};
+use fotela_core::backup::{Ahead, Copied, Progress, Report, Setup, Step, Target, View};
 use fotela_core::{Error, Instance, Writer};
 use fotela_protocol::{BackupDoc, InstanceId, Mode, Timestamp};
 use std::path::PathBuf;
@@ -37,6 +43,8 @@ struct Running {
     started: Timestamp,
     step: Step,
     progress: Progress,
+    /// Copying ahead, or waiting for the desk after it: no job holds the desk for it.
+    ahead: bool,
 }
 
 struct Last {
@@ -73,6 +81,11 @@ pub(crate) struct Now {
 }
 
 impl Now {
+    /// Whether a backup runs that the desk of long jobs does not know of yet.
+    pub(crate) fn copying_ahead(&self) -> bool {
+        self.running.as_ref().is_some_and(|r| r.ahead)
+    }
+
     /// Why nothing may be purged now (OpenSpec `admin-console`, U6): a
     /// backup folder is set up and its newest backup is not known to be
     /// complete. `None` with no folder set up, or a complete newest backup.
@@ -108,7 +121,7 @@ impl Now {
 /// One backup at a time, and what is known of the last.
 pub(crate) struct BackupDesk {
     now: Mutex<Now>,
-    /// Held by whoever purges for a whole run, and by a backup for all of it.
+    /// Held by whoever purges for a whole run, and by a backup from its cut to its end.
     pub(crate) purging: Arc<tokio::sync::Mutex<()>>,
     /// What restic is, for a person; `None` when this build came without.
     pub(crate) tool: Option<String>,
@@ -120,6 +133,8 @@ pub(crate) struct BackupDesk {
     instance: InstanceId,
     /// Whether the data directory is encrypted, and the log so names no folder.
     encrypted: bool,
+    /// Whether originals are in a storage, and a backup so lists copies of them.
+    storing: bool,
     pub(crate) stop: Arc<AtomicBool>,
     /// The server's one desk of long jobs: a backup holds it while it runs.
     pub(crate) jobs: Arc<Jobs>,
@@ -170,6 +185,8 @@ impl BackupDesk {
             libraries,
             instance: instance.backup_instance(),
             encrypted: instance.mode() == Mode::Encrypted,
+            // Where it cannot be told, the copies are looked for.
+            storing: !matches!(instance.stores_beside(), Ok(stores) if !stores.is_storing()),
             stop: Arc::default(),
             jobs,
         };
@@ -188,6 +205,24 @@ impl BackupDesk {
     /// is not known to be complete. Asked by each emptying before each library.
     pub(crate) fn purge_refusal(&self) -> Option<String> {
         self.now().purge_refusal(self.tool.is_some())
+    }
+
+    /// Why the trash may not be emptied although [`BackupDesk::purge_refusal`]
+    /// allows it: a copy that the newest backup lists is not there. Runs restic
+    /// and reads the folder, so unlike that one it is not asked for showing.
+    pub(crate) async fn copies_refusal(&self) -> Option<String> {
+        if !self.storing || self.tool.is_none() {
+            return None;
+        }
+        let target = self.now().target.clone()?;
+        let dir = target.dir().display().to_string();
+        let why = match tokio::task::spawn_blocking(move || target.newest_is_whole()).await {
+            Ok(Ok(true)) => return None,
+            Ok(Ok(false)) => format!("the newest backup in {dir} lacks originals it had"),
+            Ok(Err(e)) => format!("the copies of the newest backup in {dir} cannot be looked for: {e}"),
+            Err(_) => format!("the copies of the newest backup in {dir} cannot be looked for: the look was abandoned"),
+        };
+        Some(format!("{why}; nothing is deleted for good until a backup is complete"))
     }
 
     /// What `GET /api/backup` answers. `settable`: whether whoever asks could set the folder.
@@ -379,9 +414,35 @@ pub(crate) enum Refused {
     Busy(String),
 }
 
+/// How a backup begins.
+enum Begin {
+    /// With the desk, as a job that takes the cut.
+    Cut(Ticket),
+    /// With the originals that are in a storage, which need no desk yet.
+    CopyAhead(Box<Ahead>),
+}
+
+/// What has to be copied before the cut; `None` where restic takes the
+/// originals. A failure is `None` too: taking the cut meets it again, and
+/// there it is recorded.
+async fn ahead_of(writer: &Writer) -> Option<Ahead> {
+    let writer = writer.clone();
+    let asked = tokio::task::spawn_blocking(move || {
+        writer.run(|inst| {
+            // Never an error of the job, a panic included: it would stop the writer.
+            let ahead = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inst.backup_ahead()));
+            Ok(ahead.ok().and_then(Result::ok).flatten())
+        })
+    })
+    .await;
+    asked.ok().and_then(Result::ok).flatten()
+}
+
 /// Start a backup; it goes on by itself.
-pub(crate) fn start(desk: &Arc<BackupDesk>, writer: &Writer) -> Result<(), Refused> {
-    let ticket = {
+pub(crate) async fn start(desk: &Arc<BackupDesk>, writer: &Writer) -> Result<(), Refused> {
+    let begin = loop {
+        let generation = desk.now().generation;
+        let ahead = ahead_of(writer).await;
         let mut now = desk.now();
         if desk.tool.is_none() {
             return Err(Refused::NoTool);
@@ -395,66 +456,156 @@ pub(crate) fn start(desk: &Arc<BackupDesk>, writer: &Writer) -> Result<(), Refus
         if now.view.is_none() {
             return Err(Refused::NotSet);
         }
-        let ticket = desk.jobs.begin(Kind::Backup, None).map_err(Refused::Busy)?;
+        // Another folder was set while the writer was asked: what it said is of the old one.
+        if now.generation != generation {
+            continue;
+        }
+        let (begin, step) = match ahead {
+            Some(ahead) => {
+                // Files may be put back from the same folder meanwhile.
+                let ahead = match &now.target {
+                    Some(target) => ahead.beside(target),
+                    None => ahead,
+                };
+                (Begin::CopyAhead(Box::new(ahead)), Step::Originals)
+            }
+            None => {
+                let ticket = desk.jobs.begin(Kind::Backup, None).map_err(Refused::Busy)?;
+                (Begin::Cut(ticket), Step::Files)
+            }
+        };
         now.running = Some(Running {
             started: time_now(),
-            step: Step::Files,
+            step,
             progress: Progress::default(),
+            ahead: matches!(begin, Begin::CopyAhead(_)),
         });
-        ticket
+        break begin;
     };
     let (desk, writer) = (desk.clone(), writer.clone());
     tokio::spawn(async move {
-        // An emptying of the trash ends first, and none begins until this has ended.
-        let _purging = desk.purging.clone().lock_owned().await;
-        let watched = tokio::spawn(stop_with(desk.stop.clone(), writer.clone()));
-        let (d, w) = (desk.clone(), writer.clone());
-        let done = tokio::task::spawn_blocking(move || {
-            // Quick, and refused rather than failed: it must not stop the writer.
-            // A panic in the cut would end the writer thread for good.
-            let made = w
-                .run(|inst| {
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inst.backup_begin()))
-                        .unwrap_or_else(|_| Err(Error::Rejected("the backup could not be set up".into())))
-                })
-                .and_then(|begun| {
-                    begun.run(
-                        &|step, progress| {
-                            ticket.progress(progress.files_done, progress.files_total);
-                            if let Some(r) = d.now().running.as_mut() {
-                                (r.step, r.progress) = (step, progress);
-                            }
-                        },
-                        &d.stop,
-                    )
-                });
-            (ticket, made)
-        })
-        .await;
-        watched.abort();
-        // The desk is free before the backup's own state says it ended, so
-        // that whoever sees it ended can start the next job.
-        match done {
-            Ok((ticket, Ok(report))) => {
-                let summary = format!(
-                    "{}; {} problems",
-                    if report.complete { "complete" } else { "incomplete" },
-                    report.problems.len()
-                );
-                // Before the job ends: whoever sees it ended is told that the list is being read.
-                crate::restore::refresh(&desk, true);
-                ticket.end(report.complete, summary);
-                desk.made(report)
+        match begin {
+            Begin::Cut(ticket) => {
+                // An emptying of the trash ends first, and none begins until this has ended.
+                let _purging = desk.purging.clone().lock_owned().await;
+                let watched = tokio::spawn(stop_with(desk.stop.clone(), writer.clone()));
+                cut_and_push(&desk, &writer, ticket, None).await;
+                watched.abort();
             }
-            Ok((ticket, Err(e))) => {
-                ticket.end(false, e.to_string());
-                desk.fail(e.to_string())
+            Begin::CopyAhead(ahead) => {
+                let watched = tokio::spawn(stop_with(desk.stop.clone(), writer.clone()));
+                match copy_ahead(&desk, *ahead).await {
+                    Ok(copied) => match take_desk(&desk).await {
+                        Some(ticket) => {
+                            // Only with the desk held: an emptying holds the desk and takes this.
+                            let _purging = desk.purging.clone().lock_owned().await;
+                            cut_and_push(&desk, &writer, ticket, Some(copied)).await;
+                        }
+                        None => {
+                            // Gives up the folder's copies, before the process may end.
+                            drop(copied);
+                            desk.fail("the backup was stopped before it was made".into());
+                        }
+                    },
+                    Err(message) => {
+                        // Listed with the jobs when the desk is free.
+                        if let Ok(ticket) = desk.jobs.begin(Kind::Backup, None) {
+                            ticket.end(false, message.clone());
+                        }
+                        desk.fail(message);
+                    }
+                }
+                watched.abort();
             }
-            // The ticket went with the task, and ended the job as abandoned.
-            Err(_) => desk.fail("the backup was abandoned".into()),
         }
     });
     Ok(())
+}
+
+/// Copy the originals that are in a storage, beside the server. On every way
+/// out but with `Ok`, the folder's copies are given up when this returns.
+async fn copy_ahead(desk: &Arc<BackupDesk>, ahead: Ahead) -> Result<Copied, String> {
+    let d = desk.clone();
+    let done = tokio::task::spawn_blocking(move || {
+        ahead.run(
+            &|step, progress| {
+                if let Some(r) = d.now().running.as_mut() {
+                    (r.step, r.progress) = (step, progress);
+                }
+            },
+            &d.stop,
+        )
+    })
+    .await;
+    match done {
+        Ok(copied) => copied.map_err(|e| e.to_string()),
+        Err(_) => Err("the backup was abandoned".into()),
+    }
+}
+
+/// The desk, once no other job holds it; `None` when told to stop first.
+async fn take_desk(desk: &Arc<BackupDesk>) -> Option<Ticket> {
+    while !desk.stop.load(Ordering::SeqCst) {
+        {
+            let mut now = desk.now();
+            if let Ok(ticket) = desk.jobs.begin(Kind::Backup, None) {
+                if let Some(r) = now.running.as_mut() {
+                    r.ahead = false;
+                }
+                return Some(ticket);
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    None
+}
+
+/// The job of a backup, holding the desk and `purging`: the cut, the push, and how it ended.
+async fn cut_and_push(desk: &Arc<BackupDesk>, writer: &Writer, ticket: Ticket, copied: Option<Copied>) {
+    let (d, w) = (desk.clone(), writer.clone());
+    let done = tokio::task::spawn_blocking(move || {
+        // Quick, and refused rather than failed: it must not stop the writer.
+        // A panic in the cut would end the writer thread for good.
+        let made = w
+            .run(|inst| {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inst.backup_begin()))
+                    .unwrap_or_else(|_| Err(Error::Rejected("the backup could not be set up".into())))
+            })
+            .and_then(|begun| {
+                begun.with(copied).run(
+                    &|step, progress| {
+                        ticket.progress(progress.files_done, progress.files_total);
+                        if let Some(r) = d.now().running.as_mut() {
+                            (r.step, r.progress) = (step, progress);
+                        }
+                    },
+                    &d.stop,
+                )
+            });
+        (ticket, made)
+    })
+    .await;
+    // The desk is free before the backup's own state says it ended, so
+    // that whoever sees it ended can start the next job.
+    match done {
+        Ok((ticket, Ok(report))) => {
+            let summary = format!(
+                "{}; {} problems",
+                if report.complete { "complete" } else { "incomplete" },
+                report.problems.len()
+            );
+            // Before the job ends: whoever sees it ended is told that the list is being read.
+            crate::restore::refresh(desk, true);
+            ticket.end(report.complete, summary);
+            desk.made(report)
+        }
+        Ok((ticket, Err(e))) => {
+            ticket.end(false, e.to_string());
+            desk.fail(e.to_string())
+        }
+        // The ticket went with the task, and ended the job as abandoned.
+        Err(_) => desk.fail("the backup was abandoned".into()),
+    }
 }
 
 /// Set `stop` once the writer has stopped: what the backup would go on reading
@@ -485,7 +636,7 @@ pub(crate) async fn start_route(State(app): State<Arc<App>>) -> Response {
     if app.writer.stopped() {
         return fail_stop(&app, &Error::Environment("the writer has stopped".into())).into_response();
     }
-    match start(&app.backup, &app.writer) {
+    match start(&app.backup, &app.writer).await {
         Ok(()) => answer(StatusCode::ACCEPTED, serde_json::json!({})),
         Err(Refused::Running) => Failure(StatusCode::CONFLICT, "a backup is running".into()).into_response(),
         Err(Refused::Setting) => Failure(StatusCode::CONFLICT, "the backup folder is being set".into()).into_response(),

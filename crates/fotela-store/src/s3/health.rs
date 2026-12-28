@@ -30,7 +30,7 @@ pub enum Cause {
 
 impl Cause {
     /// None when it says nothing of the storage.
-    fn of(fault: &Fault) -> Option<Self> {
+    pub fn of(fault: &Fault) -> Option<Self> {
         Some(match fault {
             // A piece after the end of a file, which is an answer.
             Fault::Missing | Fault::Local(_) | Fault::Refused { status: 416, .. } => return None,

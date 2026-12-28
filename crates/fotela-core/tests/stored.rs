@@ -1,6 +1,7 @@
 //! An encrypted library whose originals were moved to a storage: what asks for an original where
 //! nobody may wait for the network, and what is said when the storage does not answer. Every other
 //! test that holds on such a library is run on one with `FOTELA_TEST_ORIGINALS=1`.
+#![cfg(not(windows))]
 
 use crate::common;
 use common::*;
@@ -189,4 +190,19 @@ fn originals_go_to_a_storage_only_from_an_encrypted_library_and_not_in_this_vers
         refusal(true, OriginalsChoice::Moved).contains("/nowhere"),
         "its key is looked for"
     );
+}
+
+#[test]
+fn a_photo_whose_metadata_is_lost_is_taken_in_again_from_the_storage() {
+    let (sb, inst) = with_photos(2);
+    drop(inst);
+    fs::remove_file(sb.sidecar_files().remove(0)).unwrap();
+    fs::remove_dir_all(sb.data().join("db")).unwrap();
+    let inst = sb.open();
+    let report = inst.adopt_orphans(None).unwrap();
+    assert_eq!((report.adopted.len(), report.left.len()), (1, 0), "{report:?}");
+    drop(inst);
+    assert_eq!(storage(&sb).names().len(), 2);
+    let checked = sb.open().verify(None, FULL).unwrap();
+    assert!(checked.ok() && checked.warnings.is_empty(), "{checked:#?}");
 }

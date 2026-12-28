@@ -31,7 +31,9 @@ pub use fotela_seal::{Cost, Passphrase, RecoveryCode, SealError, Typed, WeakPass
 pub use fskind::{FsFamily, FsKind, fs_kind};
 pub use plain::{Durability, PlainStore};
 pub use probe::{FsChecks, PROBE_PREFIX, ProbeCheck, ProbeOps, RealOps, probe_dir};
-pub use sealed::{KEYRING, Keys, Known, Moved, Owner, Promised, SealedStore, Storage, Waiting, Waits};
+pub use sealed::{
+    InFolder, KEYRING, Keys, Known, Moved, ORIGINALS_KEY, Owner, Promised, SealedStore, Storage, Turn, Waiting, Waits,
+};
 pub use search_folder::SearchFolder;
 pub use session_file::SessionsFile;
 pub use stores::Stores;

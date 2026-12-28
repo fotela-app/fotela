@@ -1,7 +1,7 @@
 ---
 title: Overview
 status: current
-last_reviewed: 2026-12-25
+last_reviewed: 2026-12-27
 applies_to: [crates/, web/]
 ---
 
@@ -90,13 +90,17 @@ any original by year and month.
 
 **Left out of P0**: the HTTP server, thumbnails, accounts, sharing, ML, the encryption
 implementation, external libraries, watched folders. The server, thumbnails, accounts, external
-libraries and watched folders have since been built (§16, §22, §24, §26, §27); sharing beyond
-per-library grants, ML and the encryption implementation have not. But the **interfaces and
-on-disk formats these features need were fixed for good in P0**; see §11.
+libraries and watched folders have since been built (§16, §22, §24, §26, §27), and so have
+shared albums, [faces](faces.md), [search](search.md) and [the encrypted mode](encrypted-mode.md),
+whose format is a draft. The **interfaces and on-disk formats these features need were fixed for
+good in P0**; see §11.
 
-**Not done in the project as a whole**: E2EE, two-way sync, object storage as the main storage.
-Native phone apps are not built yet, but they are planned (plan D4 and D19): device
-tokens, the upload routes and the version 1 interface (§28, §30, §31) exist for them.
+**Not done in the project as a whole**: E2EE (the server of an encrypted library reads the
+photos while it runs), two-way sync. Keeping the originals of an encrypted library in an
+S3-compatible storage is built and not switched on yet
+([the encrypted mode](encrypted-mode.md#originals-in-a-storage)). The phone apps are a project of
+their own (plan D4 and D19): device tokens, the upload routes and the version 1 interface (§28,
+§30, §31) exist for them.
 
 ---
 

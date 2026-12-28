@@ -2,19 +2,22 @@
 //! from the user's folder, everything else from the plain store.
 
 use crate::backup::places::Places;
+use crate::backup::{Copies, CopyDone, CopySent};
+use crate::plain::EXTERNAL_LOCATOR_PREFIX;
 use crate::s3::{Cause, Ill};
 use crate::upload::Area;
 use crate::vectors::Tables;
 use crate::{
     BlobRead, BlobStat, BlobStore, Capabilities, Committed, DerivedStore, DocScope, Durability, ExternalStore, Fence,
     JournalEntry, JournalInfo, Keys, Known, MetaStore, Moved, NameHint, Owner, PlainStore, Promised, Result, SealedStore,
-    SearchFolder, SegmentText, SessionsFile, Staged, StoreError, UploadArea, UploadId, Waiting, Waits,
+    SearchFolder, SegmentText, SessionsFile, Staged, StoreError, Turn, UploadArea, UploadId, Waiting, Waits,
 };
 use crate::{FsChecks, ProbeOps, probe_dir};
 use fotela_protocol::{AssetId, ContentHash, LibraryDoc, LibraryId, Locator, SidecarKey};
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
@@ -370,8 +373,17 @@ impl Stores {
     /// Room for `bytes` more in `lib` among the originals that wait for the storage; none while too
     /// many wait. Where originals stay in the data directory there is always room.
     pub fn promise(&self, lib: &LibraryId, bytes: u64) -> Result<Option<Promised>> {
+        self.promise_in(lib, bytes, Turn::Usual)
+    }
+
+    /// The same for one that lets what else comes in go first ([`Turn::Last`]).
+    pub fn promise_last(&self, lib: &LibraryId, bytes: u64) -> Result<Option<Promised>> {
+        self.promise_in(lib, bytes, Turn::Last)
+    }
+
+    fn promise_in(&self, lib: &LibraryId, bytes: u64, turn: Turn) -> Result<Option<Promised>> {
         match self.stored() {
-            Some(store) if self.has_storage(lib) => store.promise(bytes),
+            Some(store) if self.has_storage(lib) => store.promise(bytes, turn),
             _ => Ok(Some(Promised::default())),
         }
     }
@@ -443,6 +455,74 @@ impl Stores {
     /// See [`SealedStore::send_original`].
     pub fn send_original(&self, lib: &LibraryId, loc: &Locator) -> Result<Moved> {
         self.storing(lib)?.send_original(lib, loc)
+    }
+
+    /// Copies the original `loc` there. Waits for the network. `Err(StoreError::Unreachable)`: the
+    /// storage did not answer. `Ok(None)`: `stop` was set.
+    pub fn copy_original(
+        &self,
+        to: &Copies,
+        lib: &LibraryId,
+        loc: &Locator,
+        hash: &ContentHash,
+        stop: &AtomicBool,
+    ) -> Result<Option<CopyDone>> {
+        self.copying(lib)?.copy_original(to, lib, loc, hash, stop)
+    }
+
+    /// Reads the copy that is there and checks it the same way. Nothing is moved or renamed.
+    pub fn check_copy(
+        &self,
+        at: &Copies,
+        lib: &LibraryId,
+        loc: &Locator,
+        hash: &ContentHash,
+        stop: &AtomicBool,
+    ) -> Result<Option<CopyDone>> {
+        self.copying(lib)?.check_copy(at, lib, loc, hash, stop)
+    }
+
+    /// Sends an original from its copy in a backup folder to the storage, once the copy was read and
+    /// is the photo. Nothing comes into the data directory. The folder in the storage has to be this
+    /// data directory's: a file of another length under the name is replaced. None when `stop` was
+    /// set. Waits for the network.
+    pub fn send_copy(
+        &self,
+        from: &Copies,
+        lib: &LibraryId,
+        loc: &Locator,
+        hash: &ContentHash,
+        stop: &AtomicBool,
+    ) -> Result<Option<CopySent>> {
+        self.storing(lib)?.send_copy(from, lib, loc, hash, stop)
+    }
+
+    /// The content of an original's copy, or of the one that is called damaged, read where it lies.
+    /// None when there is none that can be opened.
+    pub(crate) fn open_copied(
+        &self,
+        from: &Copies,
+        lib: &LibraryId,
+        loc: &Locator,
+        damaged: bool,
+    ) -> Result<Option<Box<dyn Read>>> {
+        self.copying(lib)?.open_copied(from, lib, loc, damaged)
+    }
+
+    /// The name an original's copy has.
+    pub fn copy_name(&self, loc: &Locator) -> Result<String> {
+        match &self.mode {
+            Mode::Sealed(store) if !loc.as_str().starts_with(EXTERNAL_LOCATOR_PREFIX) => store.copy_name(loc),
+            _ => Err(StoreError::Unsupported("copying an original")),
+        }
+    }
+
+    /// The store whose originals can be copied: with or without a storage.
+    fn copying(&self, lib: &LibraryId) -> Result<&SealedStore> {
+        match &self.mode {
+            Mode::Sealed(store) if !self.external.contains_key(lib) => Ok(store),
+            _ => Err(StoreError::Unsupported("copying an original")),
+        }
     }
 
     /// See [`SealedStore::drop_sent`].

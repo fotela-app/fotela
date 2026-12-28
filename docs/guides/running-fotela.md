@@ -1,7 +1,7 @@
 ---
 title: Running fotela
 status: current
-last_reviewed: 2026-12-26
+last_reviewed: 2026-12-27
 applies_to: [crates/fotela/src/main.rs, scripts/build-heif-bundle.sh, scripts/build-video-bundle.sh, scripts/fetch-restic.sh, scripts/fetch-face-models.sh, scripts/convert-edgeface.sh, scripts/probe-nfs-target.sh, scripts/test-nfs.sh, crates/fotela/src/backup_cli.rs, crates/fotela/src/faces_cli.rs, crates/fotela/src/search_cli.rs, crates/fotela/src/migrate_cli.rs, scripts/build-search-pack.sh]
 ---
 
@@ -23,7 +23,7 @@ target/release/fotela watch add ~/PhoneSync --library family [--delete-after-imp
 target/release/fotela watch run [--once]   # import what appears there, without the web server (`serve` does the same while it runs)
 target/release/fotela verify --full   # while `serve` runs, an administrator's POST /api/admin/verify {"full": true} does it; also `rebuild`, `repair [--adopt-orphans]`, `status`; `debug routes` prints every route and what it needs
 target/release/fotela backup set <dir> [--external] [--password-stdin]   # where backups go (an existing folder, empty or already holding this data directory's backup); also `backup unset|push [--accept-gone]|status`; only while no server runs (the page has a button)
-target/release/fotela backup list|verify [--full]|prune [--apply] --from <dir>   # the backup folder alone, also while a server runs; `backup restore --from <dir> <new-data-dir> [--at ID] [--external-to DIR] [--full]` (while `serve` runs, Settings › Backup › Restore… does it too, and puts back single missing files)
+target/release/fotela backup list|verify [--full]|prune [--apply] --from <dir>   # the backup folder alone, also while a server runs; `backup restore --from <dir> <new-data-dir> [--at ID] [--external-to DIR] [--originals disk|storage] [--full]` (while `serve` runs, Settings › Backup › Restore… does it too, and puts back single missing files)
 target/release/fotela serve [--no-login] # where `listen set` saved, else http://127.0.0.1:8470; the only process using the data directory while it runs; --no-login lets anyone on this computer in as the administrator for that run
 target/release/fotela serve --listen 0.0.0.0:8470 --origin http://nas.local:8470   # for this run, whatever is saved (`--port N` for this computer only): reachable from other devices it needs an account and every name it is reached by; behind a reverse proxy: --listen 127.0.0.1:8470 --origin https://photos.example --trust-proxy 127.0.0.1
 target/release/fotela serve --share-listen 0.0.0.0:8471 --share-origin https://share.example   # a second address for people with a collect link and no account: the guest routes are served there and nothing else, and not at the main address; needs an account, a port of its own and, unless it is this computer's own, --share-origin; for this run (saved from the page: `share_listen` and `share_origins` in the `[serve]` table of config.toml, used at start when no flag is given)
@@ -40,6 +40,13 @@ target/release/fotela repair --pair-live-photos [--apply]    # merge Live Photo 
 target/release/fotela faces status --library family   # whether faces are on, the model, and how many photos have been looked at; also `faces detect` (look at the rest now, as `serve` does in the background) and `faces clear` (remove what was found, under every model; names and answers stay); only while no server runs. An administrator turns faces on and chooses the model on the page (POST /api/admin/libraries/family/faces)
 target/release/fotela search status   # the model packs the search helper knows, which is installed, and how many photos of each library have their vector; also `search install <file>...` (the pack's files, checked against their SHA-256), `search index --library family` (give the rest their vector now, under the model chosen when it is installed, else the one `serve` answers with), `search query --library family "a dog on a beach"` and `search clear --library family`; only while no server runs
 ```
+
+`backup restore --originals` says where the originals of an encrypted backup go. At a terminal the
+command asks. Without one, it is needed for a backup that has the originals beside restic's files.
+`--originals storage` takes `--take-over` and `--key-file`. For another storage than the backup
+names, it takes `--endpoint` with `--bucket` and `--key-file` (and `--folder`, `--region`). **This version
+refuses it**, as it cannot keep originals in a storage yet ([backup](../architecture/backup.md)
+§34.8).
 
 Which way in is for what:
 

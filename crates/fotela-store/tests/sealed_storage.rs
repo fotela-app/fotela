@@ -8,7 +8,7 @@ use std::time::Duration;
 use fotela_protocol::Locator;
 use fotela_store::s3::pretend::{Pretend, Trouble};
 use fotela_store::s3::{Access, Client, Patience};
-use fotela_store::{BlobStore, Durability, Fence, Known, Moved, Owner, SealedStore, Storage, StoreError, Stores};
+use fotela_store::{BlobStore, Durability, Fence, InFolder, Known, Moved, Owner, SealedStore, Storage, StoreError, Stores};
 
 use crate::sealed::{Disk, put, read};
 
@@ -482,4 +482,57 @@ fn of_two_that_take_the_folder_at_once_one_has_it() {
     });
     let owners = stores.iter().filter(|store| store.owner().unwrap() == Owner::This).count();
     assert_eq!(owners, 1);
+}
+
+#[test]
+fn looking_at_a_folder_says_whose_it_may_be_and_changes_nothing() {
+    let look = |storage: &Pretend| {
+        let before = storage.names();
+        let client = Client::new(storage.access("photos"), PATIENCE).unwrap();
+        let found = Storage::new(client).look().unwrap();
+        assert_eq!(storage.names(), before);
+        found
+    };
+    let nothing = InFolder::default();
+    let storage = Pretend::start();
+    assert_eq!(look(&storage), nothing);
+
+    // What a killed check leaves, and what makes a folder in some programs.
+    storage.set_file("photos/fotela-check-0123456789ab/kept", Some(b"the first"));
+    storage.set_file("photos/", Some(b""));
+    storage.set_file("photographs/somebody.txt", Some(b"next to it"));
+    assert_eq!(look(&storage), nothing);
+
+    let (_, disk, _) = begin();
+    let stores = open(&disk, storage.access("photos"));
+    stores.owner().unwrap();
+    let owned = InFolder {
+        has_owner: true,
+        ..Default::default()
+    };
+    assert_eq!(look(&storage), owned);
+    let loc = put(&stores, &disk.lib, &photo(10), 0).locator;
+    stores.move_original(&disk.lib, &loc).unwrap();
+    let used = InFolder {
+        libraries: vec![disk.lib.clone()],
+        ..owned.clone()
+    };
+    assert_eq!(look(&storage), used);
+
+    storage.set_file("photos/holiday.txt", Some(b"mine"));
+    storage.set_file("photos/zebra/1", Some(b"mine"));
+    let strange = Some("holiday.txt".to_owned());
+    assert_eq!(look(&storage), InFolder { strange, ..used });
+}
+
+#[test]
+fn a_listing_that_is_late_hides_no_owner() {
+    let (storage, _disk, stores) = begin();
+    storage.trouble(Trouble {
+        old_listing: true,
+        ..Default::default()
+    });
+    stores.owner().unwrap();
+    let client = Client::new(storage.access("photos"), PATIENCE).unwrap();
+    assert!(Storage::new(client).look().unwrap().has_owner);
 }

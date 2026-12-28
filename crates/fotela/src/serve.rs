@@ -451,6 +451,19 @@ pub(crate) mod code {
     pub(crate) const STORAGE_AWAY: &str = "storage_away";
     /// Too many originals wait for it.
     pub(crate) const STORAGE_BEHIND: &str = "storage_behind";
+    /// 400 to a copy into a storage, about what was typed: nothing answers at the address ...
+    pub(crate) const STORAGE_SILENT: &str = "storage_silent";
+    /// ... or the address, the region or the bucket is wrong ...
+    pub(crate) const STORAGE_ADDRESS: &str = "storage_address";
+    pub(crate) const STORAGE_REGION: &str = "storage_region";
+    pub(crate) const STORAGE_BUCKET: &str = "storage_bucket";
+    /// ... or somebody's originals are in the folder, or it cannot be used ...
+    pub(crate) const STORAGE_USED: &str = "storage_used";
+    pub(crate) const STORAGE_FOLDER: &str = "storage_folder";
+    /// ... or the key is refused ...
+    pub(crate) const STORAGE_KEY: &str = "storage_key";
+    /// ... or the storage writes over files it has.
+    pub(crate) const STORAGE_REPLACES: &str = "storage_replaces";
     /// 403 to a guest whose collect link is switched off.
     pub(crate) const LINK_OFF: &str = "link_off";
     /// 403 to a guest whose collect link has ended.

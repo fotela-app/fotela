@@ -724,8 +724,8 @@ function refreshAfterJob(client: QueryClient): void {
 }
 
 /**
- * The job that runs and how the last of each kind ended. It is read again every 2 s while a job runs,
- * and not otherwise. A job that has ended since the last reading (a short one may begin and end
+ * The job that runs, the one beside it and how the last of each kind ended. It is read again every 2 s
+ * while either runs, and not otherwise. A job that has ended since the last reading (a short one may begin and end
  * between two) has what it changed read again.
  */
 export function useJobs({ enabled = true }: Options = {}) {
@@ -739,7 +739,7 @@ export function useJobs({ enabled = true }: Options = {}) {
       if (before !== undefined && jobEnded(before, now)) refreshAfterJob(client);
       return now;
     },
-    refetchInterval: (query) => (query.state.data?.running !== undefined ? 2000 : false),
+    refetchInterval: (query) => (query.state.data?.running !== undefined || query.state.data?.beside !== undefined ? 2000 : false),
   });
 }
 
@@ -958,7 +958,8 @@ export function usePutBack() {
   );
 }
 
-export type BackupCopy = { backup_id: string; dir: string; external_dir?: string; password: string };
+export type BackupStorage = { endpoint: string; region: string; bucket: string; folder: string; key_id: string; secret: string };
+export type BackupCopy = { backup_id: string; dir: string; external_dir?: string; password: string; storage?: BackupStorage };
 
 export function useCopyBackup() {
   return useStartJob(

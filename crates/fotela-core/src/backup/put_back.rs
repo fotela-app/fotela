@@ -20,23 +20,32 @@
 //! journal, and the rebuild had skipped it. A sidecar no backup has is made
 //! again from its photo: under its old id while the index knows it, else as
 //! `repair --adopt-orphans` does.
+//!
+//! Where the originals are in a storage, the look lists it once and asks it for each that is not
+//! there as it should be. One that is put back goes into the data directory with a delete note
+//! before it, and the mover does the rest; so no more come back at a time than may wait for the
+//! storage. A backup that has a list has its originals as copies beside restic's files, which are
+//! read where they lie.
 
-use super::{Listed, Target, tool_error};
+use super::originals::Desk;
+use super::{Listed, Shared, Target, lists, tool_error};
 use crate::instance::RETURNING;
 use crate::repair::{Orphan, examine};
 use crate::{Error, Instance, Result, Writer, failpoint};
 use fotela_index as index;
 use fotela_protocol::sidecar::{SIDECAR_VERSION, role};
 use fotela_protocol::{
-    AssetId, BlobEntry, ContentHash, EXTRACTOR_VERSION, Exif, LibraryDoc, LibraryId, Locator, Sidecar, SidecarFile, SidecarKey,
-    Source, Stub, Timestamp,
+    AssetId, BlobEntry, ContentHash, CopyState, EXTRACTOR_VERSION, Exif, LibraryDoc, LibraryId, Locator, Sidecar, SidecarFile,
+    SidecarKey, Source, Stub, Timestamp,
 };
-use fotela_store::backup::{Candidate, PutBackSource, Repo, Scratch, ToolError};
-use fotela_store::{DocScope, Staged, StoreError};
+use fotela_store::backup::{Candidate, Copies, PutBackSource, Repo, Scratch, ToolError};
+use fotela_store::{DocScope, Promised, Staged, StoreError, Stores, Waits};
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 /// At most this many files, or about this many bytes, come out at a time.
 const BATCH_FILES: usize = 64;
@@ -50,6 +59,17 @@ const READ_FILES: usize = 200;
 
 /// Above this many sidecars restic is given the libraries' whole folders of them, once.
 const READ_WHOLE: usize = 1000;
+
+/// Originals a storage is asked for at a time, and those that are read from it.
+const ASKED_AT_ONCE: usize = 8;
+const READ_AT_ONCE: usize = 4;
+
+/// Without room among the originals that wait for the storage: so many pauses until one that is
+/// away is given up, and until one of which nothing is known but that nothing moves.
+const PAUSES_AWAY: u32 = 5;
+const PAUSES_STILL: u32 = 60;
+/// Between two looks whether there is room.
+const LOOK_FOR_ROOM: Duration = Duration::from_millis(500);
 
 const IN_NO_BACKUP: &str = "in no backup";
 
@@ -85,6 +105,14 @@ struct Wanted {
     first: Option<usize>,
     /// A sidecar in no backup that can be made again from the index and the photo.
     remade: bool,
+    /// Its copy beside restic's files was read and is not it: the older backups have the same one.
+    copy_is_wrong: bool,
+}
+
+impl Wanted {
+    fn is_original(&self) -> bool {
+        matches!(self.what, What::Original { .. })
+    }
 }
 
 /// A sidecar a backup has and neither the data directory nor the index has.
@@ -134,8 +162,11 @@ pub struct Look {
     loose: Vec<Loose>,
     again: usize,
     backups: Vec<Listed>,
+    /// Those of the backups, by their place in the list, that have their originals as copies.
+    beside: BTreeSet<usize>,
     source: PutBackSource,
     scratch: PathBuf,
+    pause: Duration,
 }
 
 /// How a putting-back ended.
@@ -146,6 +177,9 @@ pub struct PutBack {
     pub bare: u64,
     /// What is still missing or damaged, each with why.
     pub left: Vec<Left>,
+    /// Why it ended before everything was tried. The look has the rest, and can be put back again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -428,18 +462,35 @@ pub fn look(
     progress: &(dyn Fn(u64, u64) + Sync),
     stop: &AtomicBool,
 ) -> Result<Look> {
-    let (source, ids, scratch) = on_writer(writer, |inst| {
+    let (source, ids, scratch, pause) = on_writer(writer, |inst| {
         inst.writable()?;
         let ids: Vec<LibraryId> = inst.own_libraries().map(|l| l.library_id.clone()).collect();
-        Ok((inst.stores().put_back_source()?, ids, inst.cache_dir.join("db")))
+        let pause = Duration::from_millis(inst.tuning().originals_pause_ms);
+        Ok((inst.stores().put_back_source()?, ids, inst.cache_dir.join("db"), pause))
     })?;
     // The originals first, the rows after: an import in between is then in
     // the rows and is not taken for a photo without metadata.
     let mut there: HashMap<LibraryId, Vec<Locator>> = HashMap::new();
+    let mut lengths: Lengths = HashMap::new();
     for id in &ids {
-        let listed = source.blobs().list(id)?.collect::<std::result::Result<_, _>>()?;
+        let listed = if source.stores().has_storage(id) {
+            let found = patiently(pause, stop, || Ok(source.stores().lengths(id)?))?;
+            let mut listed: Vec<Locator> = found.keys().cloned().collect();
+            listed.sort();
+            lengths.insert(id.clone(), found);
+            listed
+        } else {
+            source.blobs().list(id)?.collect::<std::result::Result<_, _>>()?
+        };
         there.insert(id.clone(), listed);
     }
+    let check = Check {
+        source: &source,
+        lengths,
+        full,
+        pause,
+        stop,
+    };
     // After the list: an upload settled since then is in the rows.
     let mut uploading: HashMap<LibraryId, HashSet<ContentHash>> = HashMap::new();
     for id in &ids {
@@ -454,16 +505,22 @@ pub fn look(
     })?;
 
     let total = libraries.iter().map(|l| l.blobs.len() as u64).sum();
-    let mut done = 0;
+    let done = AtomicU64::new(0);
+    let looked = || progress(done.fetch_add(1, Ordering::SeqCst) + 1, total);
     let mut wanted = Vec::new();
     for lib in &libraries {
         let mut sidecars: BTreeMap<&str, &SidecarKey> = lib.aliases.iter().map(|(id, key)| (id.as_str(), key)).collect();
-        for blob in &lib.blobs {
-            if stop.load(Ordering::SeqCst) {
-                return Err(stopped());
-            }
+        let sought: Vec<Sought> = (lib.blobs.iter())
+            .map(|blob| Sought {
+                library: &lib.id,
+                locator: &blob.locator,
+                size: blob.size,
+                hash: &blob.content_hash,
+            })
+            .collect();
+        for (blob, wrong) in lib.blobs.iter().zip(check.all(&sought, &looked)?) {
             sidecars.insert(&blob.asset_id, &blob.sidecar_key);
-            if let Some(wrong) = wrong(&source, &lib.id, &blob.locator, blob.size, &blob.content_hash, full, stop)? {
+            if let Some(wrong) = wrong {
                 wanted.push(Wanted {
                     library: lib.id.clone(),
                     slug: lib.slug.clone(),
@@ -477,10 +534,9 @@ pub fn look(
                     wrong,
                     first: None,
                     remade: false,
+                    copy_is_wrong: false,
                 });
             }
-            done += 1;
-            progress(done, total);
         }
         for (asset_id, key) in sidecars {
             if !source.has_sidecar(&lib.id, key)? {
@@ -496,6 +552,7 @@ pub fn look(
                     wrong: "missing",
                     first: None,
                     remade: false,
+                    copy_is_wrong: false,
                 });
             }
         }
@@ -544,8 +601,16 @@ pub fn look(
     wanted.extend(unread);
     for f in &forgotten {
         let SidecarFile::Asset(sidecar) = &f.file else { continue };
-        for blob in &sidecar.blobs {
-            if let Some(wrong) = wrong(&source, &f.library, &blob.locator, blob.size, &blob.content_hash, full, stop)? {
+        let sought: Vec<Sought> = (sidecar.blobs.iter())
+            .map(|blob| Sought {
+                library: &f.library,
+                locator: &blob.locator,
+                size: blob.size,
+                hash: &blob.content_hash,
+            })
+            .collect();
+        for (blob, wrong) in sidecar.blobs.iter().zip(check.all(&sought, &|| {})?) {
+            if let Some(wrong) = wrong {
                 wanted.push(Wanted {
                     library: f.library.clone(),
                     slug: f.slug.clone(),
@@ -559,16 +624,48 @@ pub fn look(
                     wrong,
                     first: None,
                     remade: false,
+                    copy_is_wrong: false,
                 });
             }
         }
     }
 
+    let copies = target.copies();
+    let has_copies = Copies::is_there(target.dir())?;
+    let mut beside = BTreeSet::new();
     for (n, backup) in backups.iter().enumerate() {
-        let Some(snapshot) = files_of(backup) else { continue };
-        let open: Vec<&Candidate> = wanted.iter().filter(|w| w.first.is_none()).map(|w| &w.at).collect();
-        if open.is_empty() {
+        // Where the folder has copies, an older backup is asked for its list also then: putting
+        // back goes on to it when what a newer one holds is damaged.
+        if wanted.iter().all(|w| w.first.is_some()) && !(has_copies && wanted.iter().any(Wanted::is_original)) {
             break;
+        }
+        let cut = part_of(backup, "cut").filter(|_| has_copies);
+        let list = match cut.map(|cut| lists::list(&repo, cut, stop)) {
+            // One that cannot be read says of no original that it is there.
+            None | Some(Err(ToolError::Failed { .. })) => None,
+            Some(list) => list.map_err(trouble)?,
+        };
+        if let Some(list) = list {
+            beside.insert(n);
+            let named: HashSet<(&LibraryId, &str)> = (list.0.iter())
+                .filter(|one| !matches!(one.state, CopyState::Absent))
+                .map(|one| (&one.library, one.name.as_str()))
+                .collect();
+            for w in wanted.iter_mut().filter(|w| w.first.is_none()) {
+                let (What::Original { locator, .. }, Some(size)) = (&w.what, w.size) else {
+                    continue;
+                };
+                let name = source.stores().copy_name(locator)?;
+                if named.contains(&(&w.library, name.as_str())) && source.has_copy(&copies, &w.library, locator, size)? {
+                    w.first = Some(n);
+                }
+            }
+        }
+        let Some(snapshot) = files_of(backup) else { continue };
+        let in_restic = |w: &&Wanted| w.first.is_none() && !(w.is_original() && beside.contains(&n));
+        let open: Vec<&Candidate> = wanted.iter().filter(in_restic).map(|w| &w.at).collect();
+        if open.is_empty() {
+            continue;
         }
         let held: HashMap<Candidate, u64> = source.held(&repo, snapshot, &open, stop).map_err(trouble)?;
         for w in wanted.iter_mut().filter(|w| w.first.is_none()) {
@@ -621,9 +718,12 @@ pub fn look(
             if stop.load(Ordering::SeqCst) {
                 return Err(stopped());
             }
-            // Gone since it was listed, or unreadable: nothing to say of it here.
-            let Ok(orphan) = examine(source.blobs(), &lib.id, locator.clone()) else {
-                continue;
+            let orphan = match patiently(pause, stop, || examine(source.blobs(), &lib.id, locator.clone())) {
+                Ok(orphan) => orphan,
+                Err(e) if e.is_storage_away() => return Err(e),
+                Err(_) if stop.load(Ordering::SeqCst) => return Err(stopped()),
+                // Gone since it was listed, or unreadable: nothing to say of it here.
+                Err(_) => continue,
             };
             let hash = orphan.hash.as_str();
             if orphan.media.is_none()
@@ -648,8 +748,10 @@ pub fn look(
         loose,
         again,
         backups,
+        beside,
         source,
         scratch,
+        pause,
     })
 }
 
@@ -660,16 +762,123 @@ impl Library {
     }
 }
 
-/// What is wrong with an original, if anything.
-fn wrong(
-    source: &PutBackSource,
-    lib: &LibraryId,
-    locator: &Locator,
+/// What the storage has of each library that has one: from its listing.
+type Lengths = HashMap<LibraryId, HashMap<Locator, Option<u64>>>;
+
+/// An original there should be.
+struct Sought<'a> {
+    library: &'a LibraryId,
+    locator: &'a Locator,
     size: u64,
-    hash: &ContentHash,
+    hash: &'a ContentHash,
+}
+
+/// How originals are looked at.
+struct Check<'a> {
+    source: &'a PutBackSource,
+    lengths: Lengths,
     full: bool,
-    stop: &AtomicBool,
-) -> Result<Option<&'static str>> {
+    pause: Duration,
+    stop: &'a AtomicBool,
+}
+
+impl Check<'_> {
+    /// What is wrong with each, if anything. An error when the storage is away: nothing is missing
+    /// because nobody could be asked. `looked` is called after each.
+    fn all(&self, sought: &[Sought], looked: &(dyn Fn() + Sync)) -> Result<Vec<Option<&'static str>>> {
+        let mut out = vec![None; sought.len()];
+        let mut to_ask = Vec::new();
+        for (n, one) in sought.iter().enumerate() {
+            match self.lengths.get(one.library) {
+                None => {
+                    if self.stop.load(Ordering::SeqCst) {
+                        return Err(stopped());
+                    }
+                    out[n] = self.one(one)?;
+                    looked();
+                }
+                Some(listed) if !self.full && listed.get(one.locator) == Some(&Some(one.size)) => looked(),
+                // A listing may be late: whether one is missing is known once it was asked for.
+                Some(_) => to_ask.push(n),
+            }
+        }
+        let desk = Desk::new(self.pause, vec![None; to_ask.len()]);
+        let away = Mutex::new(None);
+        let most = if self.full { READ_AT_ONCE } else { ASKED_AT_ONCE };
+        std::thread::scope(|scope| {
+            for _ in 0..most.min(to_ask.len()) {
+                scope.spawn(|| {
+                    while let Some(n) = desk.next() {
+                        while !desk.is_over(true) {
+                            if self.stop.load(Ordering::SeqCst) {
+                                desk.lock().fatal.get_or_insert(stopped());
+                                return;
+                            }
+                            match self.one(&sought[to_ask[n]]) {
+                                Ok(wrong) => {
+                                    desk.worked();
+                                    desk.lock().got[n] = wrong;
+                                    looked();
+                                    break;
+                                }
+                                Err(e) if e.is_storage_away() => {
+                                    *away.lock().unwrap() = Some(e);
+                                    desk.failed();
+                                    desk.wait(self.stop);
+                                }
+                                Err(e) => {
+                                    desk.lock().fatal.get_or_insert(e);
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        let is_away = desk.lock().away;
+        let found = desk.end()?;
+        if let Some(e) = away.into_inner().unwrap().filter(|_| is_away) {
+            return Err(e);
+        }
+        for (n, wrong) in to_ask.into_iter().zip(found) {
+            out[n] = wrong;
+        }
+        Ok(out)
+    }
+
+    fn one(&self, one: &Sought) -> Result<Option<&'static str>> {
+        wrong(self.source, one, self.full, self.stop)
+    }
+}
+
+/// Asks again, a few times with a pause, when the storage does not answer.
+fn patiently<T>(pause: Duration, stop: &AtomicBool, ask: impl Fn() -> Result<T>) -> Result<T> {
+    let desk = Desk::new(pause, vec![()]);
+    loop {
+        match ask() {
+            Err(e) if e.is_storage_away() => {
+                desk.failed();
+                if desk.is_over(true) {
+                    return Err(e);
+                }
+                desk.wait(stop);
+                if stop.load(Ordering::SeqCst) {
+                    return Err(stopped());
+                }
+            }
+            got => return got,
+        }
+    }
+}
+
+/// What is wrong with an original, if anything.
+fn wrong(source: &PutBackSource, sought: &Sought, full: bool, stop: &AtomicBool) -> Result<Option<&'static str>> {
+    let Sought {
+        library: lib,
+        locator,
+        size,
+        hash,
+    } = *sought;
     let stat = match source.stat(lib, locator) {
         // Of a length no encrypted file has.
         Err(e) if e.is_damage() => {
@@ -683,7 +892,7 @@ fn wrong(
         Some(stat) if stat.len != size => Some("damaged"),
         Some(_) if full => match source.hash(lib, locator, stop) {
             Ok(None) => return Err(stopped()),
-            Ok(Some(found)) if &found == hash => None,
+            Ok(Some(found)) if found == *hash => None,
             Err(e @ StoreError::Unreachable(_)) => return Err(e.into()),
             // Read or not, these are not its bytes.
             Ok(Some(_)) | Err(_) => Some("damaged"),
@@ -827,6 +1036,7 @@ impl<'a> Seeker<'a> {
                 wrong: "missing",
                 first: None,
                 remade: false,
+                copy_is_wrong: false,
             })
             .collect();
         (out, again, unread)
@@ -834,27 +1044,70 @@ impl<'a> Seeker<'a> {
 }
 
 fn files_of(backup: &Listed) -> Option<&str> {
-    backup.parts.iter().find(|p| p.part == "files").map(|p| p.snapshot.as_str())
+    part_of(backup, "files")
 }
 
-/// Files that come out together.
-fn batches(wanted: Vec<Wanted>) -> Vec<Vec<Wanted>> {
-    let mut out: Vec<Vec<Wanted>> = Vec::new();
-    let mut bytes = 0;
-    for w in wanted {
+fn part_of<'a>(backup: &'a Listed, part: &str) -> Option<&'a str> {
+    backup.parts.iter().find(|p| p.part == part).map(|p| p.snapshot.as_str())
+}
+
+/// Takes from `wanted` the files that come out together, and the room their originals need among
+/// those that wait for the storage. None when there is no room for the first.
+fn batch(source: &PutBackSource, wanted: &mut VecDeque<Wanted>) -> Result<Option<(Vec<Wanted>, Vec<Promised>)>> {
+    let (mut out, mut room, mut bytes) = (Vec::new(), Vec::new(), 0u64);
+    while let Some(w) = wanted.front() {
         let size = w.size.unwrap_or(0);
-        match out.last_mut() {
-            Some(batch) if batch.len() < BATCH_FILES && bytes + size <= BATCH_BYTES => {
-                bytes += size;
-                batch.push(w);
-            }
-            _ => {
-                bytes = size;
-                out.push(vec![w]);
-            }
+        if !out.is_empty() && (out.len() == BATCH_FILES || bytes.saturating_add(size) > BATCH_BYTES) {
+            break;
         }
+        if w.is_original() {
+            let Some(promised) = source.stores().promise_last(&w.library, size)? else {
+                break;
+            };
+            room.push(promised);
+        }
+        bytes = bytes.saturating_add(size);
+        out.extend(wanted.pop_front());
     }
-    out
+    Ok((!out.is_empty()).then_some((out, room)))
+}
+
+/// Until there is room again among the originals that wait for the storage.
+struct Patience {
+    pause: Duration,
+    /// What waits, and since when it is the same.
+    waits: Option<(Waits, Instant)>,
+    away: Option<Instant>,
+}
+
+impl Patience {
+    /// Waits a little. Says why it is given up.
+    fn wait(&mut self, stores: &Stores) -> Result<Option<String>> {
+        let (now, waits) = (Instant::now(), stores.waits()?);
+        let still = match &self.waits {
+            Some((before, since)) if *before == waits => *since,
+            _ => now,
+        };
+        self.waits = Some((waits, still));
+        let ill = stores.storage_ill().filter(|ill| !ill.at_times);
+        self.away = ill.as_ref().map(|_| self.away.unwrap_or(now));
+        if let (Some(ill), Some(since)) = (ill, self.away)
+            && now - since >= self.pause * PAUSES_AWAY
+        {
+            return Ok(Some(format!(
+                "no more originals may wait here for the storage, and it does not answer ({})",
+                ill.why
+            )));
+        }
+        if now - still >= self.pause * PAUSES_STILL {
+            return Ok(Some(
+                "no more originals may wait here for the storage, and none of them has moved for a while".into(),
+            ));
+        }
+        stores.stir_mover();
+        std::thread::sleep(LOOK_FOR_ROOM.min(self.pause));
+        Ok(None)
+    }
 }
 
 impl Look {
@@ -900,96 +1153,61 @@ impl Look {
     /// Put back what the look found in a backup, and make the metadata again
     /// of photos that have it nowhere. Blocks; not on the writer thread.
     /// `Err`: the whole of it ended early, and what was put back until then
-    /// stays. `progress` is told files: dealt with, of how many.
+    /// stays. [`PutBack::ended`]: so it did, and this can be called again for
+    /// the rest. `progress` is told files: dealt with, of how many.
     pub fn put_back(
-        self,
+        &mut self,
         target: &Target,
         writer: &Writer,
         progress: &(dyn Fn(u64, u64) + Sync),
         stop: &AtomicBool,
     ) -> Result<PutBack> {
-        let dir = target.doc.dir.clone();
         let mut report = PutBack::default();
         let left = |slug: &str, at: &Candidate, why: &str| Left {
             library: slug.to_owned(),
             file: at.shown().to_owned(),
             why: why.to_owned(),
         };
-        let (held, none): (Vec<Wanted>, Vec<Wanted>) = self.wanted.into_iter().partition(|w| w.first.is_some());
+        let (held, none): (Vec<Wanted>, Vec<Wanted>) =
+            std::mem::take(&mut self.wanted).into_iter().partition(|w| w.first.is_some());
         let (mut remade, none): (Vec<Wanted>, Vec<Wanted>) = none.into_iter().partition(|w| w.remade);
-        let (forgotten, part): (Vec<Forgotten>, Vec<Forgotten>) = self.forgotten.into_iter().partition(|f| f.whole);
+        // Originals first: a sidecar never names a file that is not there yet.
+        let (originals, sidecars): (Vec<Wanted>, Vec<Wanted>) = held.into_iter().partition(Wanted::is_original);
+        let whole = self.forgotten.iter().filter(|f| f.whole).count();
+        let total = (originals.len() + sidecars.len() + remade.len() + whole + self.loose.len()) as u64;
         report.left.extend(none.iter().map(|w| left(&w.slug, &w.at, IN_NO_BACKUP)));
+        let part = self.forgotten.iter().filter(|f| !f.whole);
         report
             .left
-            .extend(part.iter().map(|f| left(&f.slug, &f.at, "its photo is in no backup")));
-        let total = (held.len() + remade.len() + forgotten.len() + self.loose.len()) as u64;
+            .extend(part.map(|f| left(&f.slug, &f.at, "its photo is in no backup")));
         if total == 0 {
             return Ok(report);
         }
         let before = report.left.len() as u64;
         let tell = |report: &PutBack| progress((report.done + report.left.len() as u64 - before).min(total), total);
-        // Originals first: a sidecar never names a file that is not there yet.
-        let (sidecars, originals): (Vec<Wanted>, Vec<Wanted>) =
-            held.into_iter().partition(|w| matches!(w.what, What::Sidecar { .. }));
-        let mut tools = None;
-        for mut open in [originals, sidecars] {
-            for (n, backup) in self.backups.iter().enumerate() {
-                if open.is_empty() {
-                    break;
-                }
-                let Some(snapshot) = files_of(backup) else { continue };
-                if tools.is_none() {
-                    tools = Some((target.look_only()?, Scratch::new(&self.scratch)?));
-                }
-                let (repo, scratch) = tools.as_ref().expect("made above");
-                let (now, later): (Vec<Wanted>, Vec<Wanted>) = open.into_iter().partition(|w| w.first.is_some_and(|f| f <= n));
-                open = later;
-                let whole: BTreeSet<LibraryId> = match now.first() {
-                    Some(Wanted {
-                        what: What::Sidecar { .. },
-                        ..
-                    }) if now.len() > READ_WHOLE => now.iter().map(|w| w.library.clone()).collect(),
-                    _ => BTreeSet::new(),
-                };
-                if !whole.is_empty() {
-                    let folders = whole.iter().map(|id| self.source.all_sidecars(id));
-                    let folders: Vec<Candidate> = folders.collect::<std::result::Result<_, _>>()?;
-                    let names: Vec<&Candidate> = folders.iter().collect();
-                    bring(&self.source, repo, snapshot, &names, scratch, stop).map_err(|e| tool_error(&dir, e))?;
-                }
-                for batch in batches(now) {
-                    if stop.load(Ordering::SeqCst) {
-                        return Err(stopped());
-                    }
-                    let came = fetch(&self.source, repo, snapshot, batch, scratch, !whole.is_empty(), stop)
-                        .map_err(|e| tool_error(&dir, e))?;
-                    let mut right = Vec::new();
-                    for (w, found) in came {
-                        match found {
-                            Some(found) => right.push((w, found)),
-                            // Not there, or not the right bytes: an older one may have it.
-                            None => open.push(w),
-                        }
-                    }
-                    for (w, put) in put(writer, right)? {
-                        match put {
-                            Ok(true) => report.done += 1,
-                            Ok(false) => {}
-                            Err(why) => report.left.push(left(&w.slug, &w.at, &why)),
-                        }
-                    }
-                    failpoint::hit("backup.put_back_batch");
-                    tell(&report);
-                }
-            }
-            for w in open {
-                match w.what {
-                    // No backup had it readable; its photo still says most of it.
-                    What::Sidecar { .. } => remade.push(w),
-                    What::Original { .. } => report.left.push(left(&w.slug, &w.at, IN_NO_BACKUP)),
-                }
-            }
+        let mut hand = Hand {
+            look: self,
+            target,
+            writer,
+            stop,
+            tools: None,
+            claim: None,
+            failed: Vec::new(),
+        };
+        let open = hand.bring_back(originals, &mut report, &tell)?;
+        // Given back at once: nothing below reads a copy.
+        hand.claim = None;
+        if report.ended.is_some() {
+            // Those that went wrong are tried again with the rest.
+            let failed = std::mem::take(&mut hand.failed);
+            self.wanted = [open, failed, sidecars, remade, none].into_iter().flatten().collect();
+            return Ok(report);
         }
+        report.left.extend(open.iter().map(|w| left(&w.slug, &w.at, IN_NO_BACKUP)));
+        // No backup had them readable; their photos still say most of it.
+        remade.extend(hand.bring_back(sidecars, &mut report, &tell)?);
+        let forgotten = std::mem::take(&mut self.forgotten).into_iter().filter(|f| f.whole);
+        let loose = std::mem::take(&mut self.loose);
         for w in remade {
             if stop.load(Ordering::SeqCst) {
                 return Err(stopped());
@@ -1017,15 +1235,15 @@ impl Look {
             }
             tell(&report);
         }
-        if !self.loose.is_empty() {
-            let libraries: HashSet<LibraryId> = self.loose.iter().map(|l| l.library.clone()).collect();
+        if !loose.is_empty() {
+            let libraries: HashSet<LibraryId> = loose.iter().map(|l| l.library.clone()).collect();
             // A kill, or a failure, between a sidecar and its row: the index is built again.
             on_writer(writer, move |inst| {
                 inst.changeable()?;
                 libraries.iter().try_for_each(|lib| inst.mark_returning(lib))
             })?;
             let mut failed = false;
-            for l in self.loose {
+            for l in loose {
                 if stop.load(Ordering::SeqCst) {
                     return Err(stopped());
                 }
@@ -1047,7 +1265,7 @@ impl Look {
             }
         }
         let mut coming = HashSet::new();
-        let mut forgotten = forgotten.into_iter().peekable();
+        let mut forgotten = forgotten.peekable();
         while forgotten.peek().is_some() {
             if stop.load(Ordering::SeqCst) {
                 return Err(stopped());
@@ -1079,6 +1297,164 @@ impl Look {
         progress(total, total);
         Ok(report)
     }
+}
+
+/// Brings files out of the backups and hands them to the writer.
+struct Hand<'a> {
+    look: &'a Look,
+    target: &'a Target,
+    writer: &'a Writer,
+    stop: &'a AtomicBool,
+    tools: Option<(Repo, Scratch)>,
+    /// On the folder's copies of originals, from the first that is read to the last.
+    claim: Option<Shared>,
+    /// Those the writer could not put back.
+    failed: Vec<Wanted>,
+}
+
+impl Hand<'_> {
+    /// Puts back what the backups have of these, the newest first, and returns the others: those
+    /// that no backup has right, and once `report` says that it ended, all that were not put back.
+    fn bring_back(&mut self, mut open: Vec<Wanted>, report: &mut PutBack, tell: &dyn Fn(&PutBack)) -> Result<Vec<Wanted>> {
+        let dir = &self.target.doc.dir;
+        let trouble = |e| tool_error(dir, e);
+        let look = self.look;
+        let reads_copies = |w: &Wanted| w.is_original() && w.first.is_some_and(|n| look.beside.range(n..).next().is_some());
+        if open.iter().any(reads_copies) {
+            match self.target.claim.take(dir, "put-back")? {
+                Ok(busy) => self.claim = Some(busy),
+                Err(held) => {
+                    report.ended = Some(super::held(dir, &held).to_string());
+                    return Ok(open);
+                }
+            }
+        }
+        let copies = self.target.copies();
+        for (n, backup) in look.backups.iter().enumerate() {
+            if open.is_empty() {
+                break;
+            }
+            let from_copies = open[0].is_original() && look.beside.contains(&n);
+            let snapshot = files_of(backup).filter(|_| !from_copies);
+            if snapshot.is_none() && !from_copies {
+                continue;
+            }
+            let is_due = |w: &Wanted| w.first.is_some_and(|f| f <= n) && !(from_copies && w.copy_is_wrong);
+            let (now, later): (Vec<Wanted>, Vec<Wanted>) = open.into_iter().partition(is_due);
+            open = later;
+            if now.is_empty() {
+                continue;
+            }
+            if self.tools.is_none() {
+                self.tools = Some((self.target.look_only()?, Scratch::new(&look.scratch)?));
+            }
+            let (repo, scratch) = self.tools.as_ref().expect("made above");
+            let brought = !now[0].is_original() && now.len() > READ_WHOLE;
+            if let Some(snapshot) = snapshot.filter(|_| brought) {
+                let libraries: BTreeSet<&LibraryId> = now.iter().map(|w| &w.library).collect();
+                let folders = libraries.into_iter().map(|id| look.source.all_sidecars(id));
+                let folders: Vec<Candidate> = folders.collect::<std::result::Result<_, _>>()?;
+                let names: Vec<&Candidate> = folders.iter().collect();
+                bring(&look.source, repo, snapshot, &names, scratch, self.stop).map_err(trouble)?;
+            }
+            let mut now = VecDeque::from(now);
+            let mut patience = Patience {
+                pause: look.pause,
+                waits: None,
+                away: None,
+            };
+            while !now.is_empty() {
+                if self.stop.load(Ordering::SeqCst) {
+                    return Err(stopped());
+                }
+                let next = match self.claim_lost()? {
+                    Some(why) => Err(why),
+                    None => match batch(&look.source, &mut now)? {
+                        Some(next) => Ok(next),
+                        None => match patience.wait(look.source.stores())? {
+                            Some(why) => Err(why),
+                            None => continue,
+                        },
+                    },
+                };
+                // The room is kept until the writer has them: then they wait themselves.
+                let (batch, _room) = match next {
+                    Ok(next) => next,
+                    Err(why) => {
+                        report.ended = Some(why);
+                        open.extend(now);
+                        return Ok(open);
+                    }
+                };
+                // There was room: whatever waits and ails from here on is counted anew.
+                (patience.waits, patience.away) = (None, None);
+                let mut came = match snapshot {
+                    Some(snapshot) => fetch(&look.source, repo, snapshot, batch, scratch, brought, self.stop).map_err(trouble)?,
+                    None => read_copies(&look.source, &copies, batch)?,
+                };
+                // A copy that could not be read says nothing when the folder has gone away, which is
+                // an error here, or is no longer ours.
+                if snapshot.is_none()
+                    && came.iter().any(|(_, found)| found.is_none())
+                    && let Some(why) = self.claim_lost()?
+                {
+                    report.ended = Some(why);
+                    came.iter_mut().for_each(|(w, _)| w.copy_is_wrong = false);
+                    open.extend(came.into_iter().map(|(w, _)| w).chain(now));
+                    return Ok(open);
+                }
+                let mut right = Vec::new();
+                for (w, found) in came {
+                    match found {
+                        Some(found) => right.push((w, found)),
+                        // Not there, or not the right bytes: an older one may have it.
+                        None => open.push(w),
+                    }
+                }
+                for (w, put) in put(self.writer, right)? {
+                    match put {
+                        Ok(true) => report.done += 1,
+                        Ok(false) => {}
+                        Err(why) => {
+                            report.left.push(Left {
+                                library: w.slug.clone(),
+                                file: w.at.shown().to_owned(),
+                                why,
+                            });
+                            self.failed.push(w);
+                        }
+                    }
+                }
+                failpoint::hit("backup.put_back_batch");
+                tell(report);
+            }
+        }
+        Ok(open)
+    }
+
+    /// Why the folder's copies are not this one's any more. An error when the folder is away.
+    fn claim_lost(&self) -> Result<Option<String>> {
+        let dir = &self.target.doc.dir;
+        Ok(match &self.claim {
+            Some(claim) if !claim.busy().is_ours()? => Some(format!(
+                "backup folder {dir}: this stood still for so long that another program took the originals there over"
+            )),
+            _ => None,
+        })
+    }
+}
+
+/// Stages a batch of originals from their copies beside restic's files.
+fn read_copies(source: &PutBackSource, copies: &Copies, batch: Vec<Wanted>) -> Result<Came> {
+    let read = batch.into_iter().map(|mut w| {
+        let What::Original { locator, hash, .. } = &w.what else {
+            unreachable!("only originals have copies")
+        };
+        let staged = source.staged_copy(copies, &w.library, locator, hash)?;
+        w.copy_is_wrong = staged.is_none();
+        Ok((w, staged.map(Found::Original)))
+    });
+    read.collect()
 }
 
 /// One file's work on the writer thread; what goes wrong with it is that file's.

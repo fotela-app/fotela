@@ -54,6 +54,8 @@ pub struct Trouble {
     pub replaces_parts: bool,
     /// A digest that does not fit is not noticed.
     pub takes_damage: bool,
+    /// A listing names every file, also where only the folders are asked for.
+    pub lists_no_folders: bool,
     /// So many names to a page of a listing, in place of 1,000.
     pub page: Option<usize>,
 }
@@ -551,12 +553,27 @@ fn list(asked: &Asked, state: &State) -> Answer {
     let now = || state.files.iter().map(|(n, b)| (n.clone(), b.len() as u64)).collect();
     let files = state.listing.clone().unwrap_or_else(now);
     let page = state.trouble.page.unwrap_or(1000);
-    let mut found: Vec<_> = files.iter().filter(|(n, _)| n.starts_with(&prefix) && **n > after).collect();
+    let delimiter = asked.parameter("delimiter").filter(|_| !state.trouble.lists_no_folders);
+    let mut found: BTreeMap<String, Option<u64>> = BTreeMap::new();
+    for (name, len) in files.iter().filter(|(n, _)| n.starts_with(&prefix)) {
+        let folder = (delimiter.as_deref()).and_then(|d| {
+            name[prefix.len()..]
+                .find(d)
+                .map(|at| name[..prefix.len() + at + d.len()].to_owned())
+        });
+        match folder {
+            Some(folder) => found.insert(folder, None),
+            None => found.insert(name.clone(), Some(*len)),
+        };
+    }
+    let mut found: Vec<_> = found.into_iter().filter(|(n, _)| *n > after).collect();
     let more = found.len() > page;
     found.truncate(page);
-    let entries: String = found
-        .iter()
-        .map(|(n, len)| format!("<Contents><Key>{}</Key><Size>{len}</Size></Contents>", xml::escape(n)))
+    let entries: String = (found.iter())
+        .map(|(n, len)| match len {
+            Some(len) => format!("<Contents><Key>{}</Key><Size>{len}</Size></Contents>", xml::escape(n)),
+            None => format!("<CommonPrefixes><Prefix>{}</Prefix></CommonPrefixes>", xml::escape(n)),
+        })
         .collect();
     let next = match found.last() {
         Some((last, _)) if more => format!("<NextContinuationToken>{}</NextContinuationToken>", xml::escape(last)),

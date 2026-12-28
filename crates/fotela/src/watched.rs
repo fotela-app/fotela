@@ -12,6 +12,7 @@
 use crate::auth::Identity;
 use crate::interim::Peer;
 use crate::login::{bad_request, password_again};
+use crate::restore::refuse_copying_to;
 use crate::serve::{App, Failure, fail_stop, only_keys};
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, State};
@@ -209,12 +210,17 @@ pub(crate) async fn add(
         Ok(around) => around,
         Err(failure) => return failure.into_response(),
     };
-    let looked = match tokio::task::spawn_blocking(move || (Named::look(&dir), around())).await {
+    let looked = tokio::task::spawn_blocking(move || (Named::look(&dir), around(), dir.canonicalize().ok()));
+    let (named, around, real) = match looked.await {
         Ok(looked) => looked,
         Err(_) => return abandoned().into_response(),
     };
+    let desk = app.backup.clone();
     match commit(app, move |inst| {
-        inst.watch_add(&looked.0, &library, delete_after_import, &looked.1)
+        if let Some(real) = &real {
+            refuse_copying_to(&desk, real)?;
+        }
+        inst.watch_add(&named, &library, delete_after_import, &around)
     })
     .await
     {

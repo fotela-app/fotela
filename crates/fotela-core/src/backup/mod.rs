@@ -9,22 +9,33 @@
 //! writes it readable by its owner only.
 
 mod keep;
+mod lists;
+mod originals;
 mod push;
 mod put_back;
 mod restore;
+mod restore_storage;
 
-use crate::{Error, Instance, Result, io_err};
+use crate::{Error, Instance, OriginalsChoice, Result, Tuning, io_err};
 use fotela_protocol::backup::{BACKUP_DOC, BACKUP_VERSION, BackupTags, Part};
 use fotela_protocol::{BackupDoc, InstanceId, LibraryDoc, Mode, Slug};
 pub use fotela_store::backup::Progress;
-use fotela_store::backup::{BackupTool, Repo, ToolError};
+use fotela_store::backup::{BackupTool, Busy, Copies, Held, Repo, Snapshot, Taken, ToolError};
+use fotela_store::s3::Access;
 use fotela_store::{DocScope, Keys};
 pub use keep::{Backup, Figures, Kept, Listed, ListedPart, Listing, Plan, Pruned, Reason, Verified, list, plan, prune, verify};
+pub use originals::{Ahead, Copied, ToFetch};
 pub use push::{Begun, Problem, Report, Step};
 pub use put_back::{Look, Lost, PutBack, look};
-pub use restore::{Copying, RestoreOptions, RestoreReport, Watched, restore, restore_with};
+pub use restore::{
+    Asked, At, Copying, NotMade, OriginalsPlace, OriginalsTo, Prepared, Refused, RestoreOptions, RestoreReport, ToStorage,
+    Watched, restore, restore_look, restore_storage_look, restore_with,
+};
+pub use restore_storage::{InStorage, NotSent, Whose};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// What a person is told about the backup that is set up. Never the password.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -152,6 +163,16 @@ pub struct Newest {
     pub complete: bool,
 }
 
+impl Newest {
+    fn of(cut: &Snapshot, tags: &BackupTags) -> Newest {
+        Newest {
+            backup_id: tags.backup.clone(),
+            time: utc(&cut.time),
+            complete: tags.complete == Some(true),
+        }
+    }
+}
+
 /// `fotela backup status`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BackupStatus {
@@ -160,6 +181,9 @@ pub struct BackupStatus {
     pub external: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub newest: Option<Newest>,
+    /// The newest backup was complete, and copies of originals that it needs are gone since.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub lacks_copies: bool,
     /// Why the folder could not be read, when it could not.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
@@ -344,12 +368,22 @@ impl Instance {
 
     /// The backup that is set up, if any, for looking at on another thread.
     pub fn backup_target(&self) -> Result<Option<Target>> {
+        let own = self.originals_settings()?;
         Ok(self.backup_doc()?.map(|doc| Target {
             tool_dir: self.env.storage.backup_tool.clone(),
             memory_dir: self.env.storage.memory_dir.clone(),
             instance: self.doc.instance_id.clone(),
             keys: self.keys(),
+            originals: self.env.storage.originals,
+            own: own.map(|own| OriginalsPlace {
+                endpoint: own.endpoint,
+                region: own.region,
+                bucket: own.bucket,
+                folder: own.folder,
+            }),
+            tuning: self.env.tuning.clone(),
             doc,
+            claim: Claim::default(),
         }))
     }
 
@@ -363,12 +397,23 @@ impl Instance {
             password: doc.password.is_some(),
             external: doc.external,
             newest: None,
+            lacks_copies: false,
             problem: None,
         };
         let instance = &self.doc.instance_id;
-        match newest(self.env.storage.backup_tool.as_deref(), instance, &doc) {
-            Ok(found) => status.newest = found,
-            Err(e) => status.problem = Some(e.to_string()),
+        let tool_dir = self.env.storage.backup_tool.as_deref();
+        let looked = looking(tool_dir, &doc).and_then(|repo| {
+            let Some((snapshot, tags)) = newest_cut(&repo, instance, &doc)? else {
+                return Ok(());
+            };
+            let newest = status.newest.insert(Newest::of(&snapshot, &tags));
+            if newest.complete {
+                status.lacks_copies = !is_whole(&repo, &doc, snapshot, tags)?;
+            }
+            Ok(())
+        });
+        if let Err(e) = looked {
+            status.problem = Some(e.to_string());
         }
         Ok(Some(status))
     }
@@ -388,6 +433,20 @@ pub(crate) fn own_snapshots(
             (&tags.instance == instance).then_some((s, tags))
         })
         .collect())
+}
+
+/// Why the copies of originals in the folder cannot be worked on now.
+fn held(dir: &str, held: &Held) -> Error {
+    let what = match held.what.as_str() {
+        "" => "another program".to_owned(),
+        what => format!("another program ({what})"),
+    };
+    let since = held.since.map_or(String::new(), |at| {
+        format!(" since {}", fotela_protocol::Timestamp::from_unix_seconds(at))
+    });
+    Error::Rejected(format!(
+        "backup folder {dir}: {what} has been working on the originals there{since}; if it was killed, try again ten minutes after that"
+    ))
 }
 
 /// A time restic wrote, as fotela writes times; as it is when it cannot be read.
@@ -411,7 +470,84 @@ pub struct Target {
     instance: InstanceId,
     /// What a copy of an encrypted data directory is opened with: nobody is there to be asked.
     keys: Option<Keys>,
+    originals: OriginalsChoice,
+    /// The storage this library has its originals in.
+    own: Option<OriginalsPlace>,
+    tuning: Tuning,
     doc: BackupDoc,
+    claim: Claim,
+}
+
+/// The claim on the folder's copies ([`Busy`]) that a backup and a putting back or a copy of one
+/// server share: neither moves or removes a copy the other reads. It is given back with the later of the two.
+/// Whoever does remove some, and every other program, is kept out as ever.
+#[derive(Clone, Default)]
+struct Claim(Arc<Mutex<Slot>>);
+
+/// The claim as it is held, and by how many.
+type Slot = Option<(Arc<Busy>, usize)>;
+
+/// One holder's part of a [`Claim`].
+struct Shared {
+    claim: Claim,
+    /// `None` only while it is dropped.
+    busy: Option<Arc<Busy>>,
+}
+
+impl Claim {
+    fn slot(&self) -> MutexGuard<'_, Slot> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `Err` inside: who has it.
+    fn take(&self, dir: impl AsRef<Path>, what: &str) -> Result<std::result::Result<Shared, Held>> {
+        let mut slot = self.slot();
+        let shared = |busy: Arc<Busy>| Shared {
+            claim: self.clone(),
+            busy: Some(busy),
+        };
+        if let Some((busy, holders)) = slot.as_mut()
+            && busy.is_ours()?
+        {
+            *holders += 1;
+            return Ok(Ok(shared(busy.clone())));
+        }
+        Ok(match Busy::take(dir.as_ref(), what)? {
+            Taken::Got(busy) => {
+                let busy = Arc::new(busy);
+                *slot = Some((busy.clone(), 1));
+                Ok(shared(busy))
+            }
+            Taken::Held(held) => Err(held),
+        })
+    }
+}
+
+impl Shared {
+    /// For what works in the copies. It must not outlive this.
+    fn busy(&self) -> &Arc<Busy> {
+        self.busy.as_ref().expect("there until it is dropped")
+    }
+}
+
+impl Drop for Shared {
+    /// The last one gives the folder back before the claim is free for another to ask: who came in
+    /// between would find the file not yet `done`, and be refused.
+    fn drop(&mut self) {
+        let mut slot = self.claim.slot();
+        let Some(mine) = self.busy.take() else { return };
+        // Another claim is there when this one was lost and the folder taken anew.
+        if let Some((busy, holders)) = slot.as_mut()
+            && Arc::ptr_eq(busy, &mine)
+        {
+            *holders -= 1;
+            let last = *holders == 0;
+            drop(mine);
+            if last {
+                *slot = None;
+            }
+        }
+    }
 }
 
 impl Target {
@@ -420,8 +556,23 @@ impl Target {
         newest(self.tool_dir.as_deref(), &self.instance, &self.doc)
     }
 
+    /// Whether every copy that the newest backup calls whole is there: it counts as complete only
+    /// then, whatever it was when it was made. False without a backup.
+    pub fn newest_is_whole(&self) -> Result<bool> {
+        let repo = self.look_only()?;
+        match newest_cut(&repo, &self.instance, &self.doc)? {
+            Some((snapshot, tags)) => is_whole(&repo, &self.doc, snapshot, tags),
+            None => Ok(false),
+        }
+    }
+
     pub fn dir(&self) -> &Path {
         Path::new(&self.doc.dir)
+    }
+
+    /// The originals beside restic's files, to be read.
+    fn copies(&self) -> Copies {
+        Copies::at(self.dir(), false)
     }
 
     /// The repository that was set up, for reading only.
@@ -459,9 +610,34 @@ impl Target {
         below(self.dir()).map_err(io_err(self.dir()))
     }
 
-    /// Restore the backup `at` into a new data directory beside the one that
-    /// is being served (see [`restore_with`]).
-    pub fn copy(&self, at: &str, target: &Path, external_to: Option<&Path>, how: &Copying<'_>) -> Result<RestoreReport> {
+    /// Whether a copy may keep its originals in a storage.
+    pub fn may_copy_into_storage(&self) -> bool {
+        self.keys.is_some() && self.originals != OriginalsChoice::Refused
+    }
+
+    /// The bytes of the originals in `backup`. Runs restic for one that has them among restic's files.
+    pub fn originals_bytes(&self, backup: &Listed) -> Result<u64> {
+        match backup.originals_bytes {
+            Some(bytes) => Ok(bytes),
+            None => Ok(restore::originals_in(&self.look_only()?, &self.doc.dir, backup, &AtomicBool::new(false))?.1),
+        }
+    }
+
+    /// Asks everything that can be refused of a copy: restoring a backup into a new data directory
+    /// beside the one that is being served. The copies are held together with a backup of this
+    /// server. Waits for the storage, when there is one.
+    pub fn prepare_copy(&self, to: CopyTo<'_>, stop: &AtomicBool) -> std::result::Result<Prepared, Refused> {
+        if let Some(access) = &to.storage {
+            restore_storage::can_be_asked(access)?;
+        }
+        if let (Some(access), Some(own)) = (&to.storage, &self.own)
+            && restore_storage::meet(&OriginalsPlace::of(access), own)
+        {
+            return Err(Refused {
+                at: Some(At::Used),
+                error: Error::Rejected("this library has its own originals in that folder of the storage".into()),
+            });
+        }
         // The running server's own cache folder is this instance's: the copy
         // keeps its index in itself, whatever FOTELA_CACHE and FOTELA_LOCK say.
         let env = crate::Env {
@@ -469,27 +645,39 @@ impl Target {
                 backup_tool: self.tool_dir.clone(),
                 memory_dir: self.memory_dir.clone(),
                 command: Some("backup restore".into()),
+                originals: self.originals,
                 ..Default::default()
             },
+            tuning: self.tuning.clone(),
             ..Default::default()
         };
         // It may be another repository by now: a disk that was swapped.
         self.look_only()?;
-        restore_with(
-            env,
-            RestoreOptions {
-                from: self.dir().to_path_buf(),
-                target: target.to_path_buf(),
-                at: Some(at.to_owned()),
-                external_to: external_to.map(Path::to_path_buf),
-                password: self.doc.password.clone(),
-                keys: self.keys.clone(),
-                recovery_code: false,
-                full: true,
-            },
-            how,
-        )
+        let options = RestoreOptions {
+            from: self.dir().to_path_buf(),
+            target: to.target.to_path_buf(),
+            at: Some(to.at.to_owned()),
+            external_to: to.external_to.map(Path::to_path_buf),
+            password: self.doc.password.clone(),
+            keys: self.keys.clone(),
+            recovery_code: false,
+            // Reading everything back from a storage would take as long as sending it, and may cost.
+            full: to.storage.is_none(),
+            originals: Some(to.storage.map_or(OriginalsTo::Disk, OriginalsTo::Typed)),
+        };
+        restore::prepare(env, options, &self.claim, stop)
     }
+}
+
+/// A copy that is asked for.
+pub struct CopyTo<'a> {
+    /// The backup's id.
+    pub at: &'a str,
+    pub target: &'a Path,
+    /// See [`RestoreOptions::external_to`].
+    pub external_to: Option<&'a Path>,
+    /// Where its originals go, when not into the new data directory.
+    pub storage: Option<Access>,
 }
 
 /// The repository `doc` names, for reading only; refused when the folder holds another.
@@ -508,17 +696,31 @@ fn looking(tool_dir: Option<&Path>, doc: &BackupDoc) -> Result<Repo> {
     Ok(repo)
 }
 
-fn newest(tool_dir: Option<&Path>, instance: &InstanceId, doc: &BackupDoc) -> Result<Option<Newest>> {
-    let repo = looking(tool_dir, doc)?;
-    Ok(own_snapshots(&repo, &doc.dir, instance)?
+/// The cut of this instance's newest backup, the one with the highest id.
+fn newest_cut(repo: &Repo, instance: &InstanceId, doc: &BackupDoc) -> Result<Option<(Snapshot, BackupTags)>> {
+    Ok(own_snapshots(repo, &doc.dir, instance)?
         .into_iter()
         .filter(|(_, t)| t.part == Part::Cut)
-        .max_by(|a, b| a.1.backup.cmp(&b.1.backup))
-        .map(|(s, t)| Newest {
-            backup_id: t.backup,
-            time: utc(&s.time),
-            complete: t.complete == Some(true),
-        }))
+        .max_by(|a, b| a.1.backup.cmp(&b.1.backup)))
+}
+
+/// Whether every copy that the list of this cut calls whole is there.
+fn is_whole(repo: &Repo, doc: &BackupDoc, snapshot: Snapshot, tags: BackupTags) -> Result<bool> {
+    let dir = Path::new(&doc.dir);
+    let mut one = [(
+        snapshot,
+        Some(BackupTags {
+            complete: Some(true),
+            ..tags
+        }),
+    )];
+    lists::Lists::read(repo, dir, &one)?.judge(&Copies::at(dir, true), &mut one)?;
+    Ok(one[0].1.as_ref().is_some_and(|tags| tags.complete == Some(true)))
+}
+
+fn newest(tool_dir: Option<&Path>, instance: &InstanceId, doc: &BackupDoc) -> Result<Option<Newest>> {
+    let repo = looking(tool_dir, doc)?;
+    Ok(newest_cut(&repo, instance, doc)?.map(|(snapshot, tags)| Newest::of(&snapshot, &tags)))
 }
 
 /// Off the writer thread: open the repository in the folder, or make one in an
@@ -599,4 +801,49 @@ pub fn prepare(
         encrypted: false,
     };
     prepare_known(env_tool, instance, dir, setup, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn outsider(dir: &Path) -> bool {
+        matches!(Busy::take(dir, "prune").unwrap(), Taken::Got(_))
+    }
+
+    #[test]
+    fn a_shared_claim_keeps_others_out_until_the_later_of_the_two_gives_it_back() {
+        let folder = tempfile::tempdir().unwrap();
+        let (dir, claim) = (folder.path(), Claim::default());
+        let text = dir.to_str().unwrap();
+        for first_goes_first in [true, false] {
+            let first = claim.take(text, "put-back").unwrap().ok().unwrap();
+            let second = claim.take(text, "backup").unwrap().ok().unwrap();
+            let (one, other) = match first_goes_first {
+                true => (first, second),
+                false => (second, first),
+            };
+            drop(one);
+            assert!(!outsider(dir));
+            drop(other);
+            assert!(outsider(dir));
+        }
+    }
+
+    #[test]
+    fn a_claim_taken_while_the_other_holder_gives_it_back_is_not_refused() {
+        let folder = tempfile::tempdir().unwrap();
+        let (text, claim) = (folder.path().to_str().unwrap(), Claim::default());
+        std::thread::scope(|scope| {
+            for what in ["put-back", "backup"] {
+                let claim = &claim;
+                scope.spawn(move || {
+                    for _ in 0..200 {
+                        let taken = claim.take(text, what).unwrap();
+                        assert!(taken.is_ok(), "{what} was refused: {}", taken.err().unwrap().what);
+                    }
+                });
+            }
+        });
+    }
 }

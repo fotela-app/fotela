@@ -4,7 +4,7 @@
 
 use crate::common;
 use common::*;
-use fotela_core::backup::{self, RestoreOptions};
+use fotela_core::backup::{self, OriginalsTo, RestoreOptions};
 use fotela_core::{Env, Instance, StorageOptions};
 use fotela_store::backup::BackupTool;
 use std::fs;
@@ -76,6 +76,7 @@ fn a_backup_made_while_an_import_ran_restores_with_a_clean_full_verify() {
             keys: None,
             recovery_code: false,
             full: true,
+            originals: stored().then_some(OriginalsTo::Disk),
         },
     )
     .unwrap();

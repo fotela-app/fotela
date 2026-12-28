@@ -13,17 +13,21 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Cursor, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::SystemTime;
 
 use fotela_protocol::{AssetId, BACKUP_DOC, ContentHash, LibraryDoc, LibraryId, Locator, SidecarKey, Timestamp};
 use fotela_seal::{ContainerReader, ContainerWriter, Kind, Scope, SealError, plain_len};
+use zeroize::Zeroizing;
 
+use crate::backup::{Copies, CopyDone, CopySent};
 use crate::fsutil::{
     atomic_write, atomic_write_private, clear_staging, folders, io_err, list_folder, read_optional, remove_optional, safe_join,
     sync_dir, unique_name, valid_kind,
 };
 use crate::plain::{EXTERNAL_LOCATOR_PREFIX, LIBRARY_DOC, STAGING};
+use crate::s3::{Access, Key};
 use crate::stores::Own;
 use crate::upload::{Area, space_at};
 use crate::waiting::stage_in;
@@ -33,8 +37,12 @@ use crate::{
 };
 use folder::Folder;
 pub use keys::{KEYRING, Keys};
-pub use originals::{Known, Moved, Promised, Storage};
-pub use owner::Owner;
+pub use originals::{Known, Moved, Promised, Storage, Turn};
+pub use owner::{InFolder, Owner};
+
+/// The document with the key of the storage the originals are in, for a data directory that was
+/// given it on the page: the two lines of a key file. No backup has it.
+pub const ORIGINALS_KEY: &str = "originals-key";
 
 /// What the storage has yet to do.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -182,6 +190,13 @@ impl SealedStore {
         Ok(store)
     }
 
+    /// The key in [`ORIGINALS_KEY`]; none when there is none, or no key in it.
+    pub fn storage_key(&self) -> Result<Option<Key>> {
+        let text = self.get_doc(&DocScope::Instance, ORIGINALS_KEY)?.map(Zeroizing::new);
+        let text = text.as_ref().and_then(|text| std::str::from_utf8(text).ok());
+        Ok(text.and_then(Access::parse_key))
+    }
+
     /// Has the originals in this storage too.
     pub fn with_storage(mut self, storage: Option<Arc<Storage>>) -> Result<Self> {
         self.storage = storage;
@@ -266,12 +281,13 @@ impl SealedStore {
     }
 
     /// See [`Storage::promise`].
-    pub fn promise(&self, bytes: u64) -> Result<Option<Promised>> {
+    pub fn promise(&self, bytes: u64, turn: Turn) -> Result<Option<Promised>> {
         let Some(storage) = &self.storage else {
             return Ok(Some(Promised::default()));
         };
         storage.promise(
             bytes,
+            turn,
             || self.waits().map(|w| w.bytes + w.sent_bytes),
             || Ok(space_at(&self.root)?.map(|(free, _)| free)),
         )
@@ -282,6 +298,77 @@ impl SealedStore {
         self.fence.check()?;
         let library = self.library(lib)?;
         library.originals.send(&library.scope, blob_id(loc)?, self.flush, &self.fence)
+    }
+
+    /// See [`Stores::copy_original`](crate::Stores::copy_original).
+    pub fn copy_original(
+        &self,
+        to: &Copies,
+        lib: &LibraryId,
+        loc: &Locator,
+        hash: &ContentHash,
+        stop: &AtomicBool,
+    ) -> Result<Option<CopyDone>> {
+        let (library, id) = (self.library(lib)?, blob_id(loc)?);
+        let Some(source) = library.originals.open_sealed(id)? else {
+            return Ok(Some(CopyDone::Missing));
+        };
+        let from = library.originals.local.path(id)?;
+        to.take(lib, id, &library.scope, source, &from, hash, stop)
+    }
+
+    /// See [`Stores::check_copy`](crate::Stores::check_copy).
+    pub fn check_copy(
+        &self,
+        at: &Copies,
+        lib: &LibraryId,
+        loc: &Locator,
+        hash: &ContentHash,
+        stop: &AtomicBool,
+    ) -> Result<Option<CopyDone>> {
+        at.check(lib, blob_id(loc)?, false, &self.library(lib)?.scope, hash, stop)
+    }
+
+    /// See [`Stores::send_copy`](crate::Stores::send_copy).
+    pub fn send_copy(
+        &self,
+        from: &Copies,
+        lib: &LibraryId,
+        loc: &Locator,
+        hash: &ContentHash,
+        stop: &AtomicBool,
+    ) -> Result<Option<CopySent>> {
+        self.fence.check()?;
+        let (library, id) = (self.library(lib)?, blob_id(loc)?);
+        let mut found = CopySent::Missing;
+        // One that was put aside may be whole after all.
+        for damaged in [false, true] {
+            match from.check(lib, id, damaged, &library.scope, hash, stop)? {
+                None => return Ok(None),
+                Some(CopyDone::Missing) => {}
+                Some(CopyDone::Damaged { .. }) => found = CopySent::Damaged,
+                Some(CopyDone::Whole { len, .. }) => {
+                    library.originals.send_from(id, &mut from.open(lib, id, damaged)?, len)?;
+                    return Ok(Some(CopySent::Sent { len }));
+                }
+            }
+        }
+        Ok(Some(found))
+    }
+
+    /// See [`Stores::open_copied`](crate::Stores::open_copied).
+    pub fn open_copied(&self, from: &Copies, lib: &LibraryId, loc: &Locator, damaged: bool) -> Result<Option<Box<dyn Read>>> {
+        let (library, id) = (self.library(lib)?, blob_id(loc)?);
+        let Ok(file) = from.open(lib, id, damaged) else {
+            return Ok(None);
+        };
+        let content = ContainerReader::open(&library.scope, Kind::Original, id, file).ok();
+        Ok(content.map(|content| Box::new(content) as Box<dyn Read>))
+    }
+
+    /// The name an original's copy has.
+    pub fn copy_name(&self, loc: &Locator) -> Result<String> {
+        Ok(blob_id(loc)?.to_owned())
     }
 
     /// Removes an original here that is known to be in the storage. Says whether it did.
@@ -394,7 +481,9 @@ impl SealedStore {
             DocScope::Instance => {
                 let sealed = match name {
                     "instance.json" | "config.toml" => None,
-                    BACKUP_DOC | "watch.json" | "watch.json.restored" => Some((self.keys.system().clone(), name.to_owned())),
+                    BACKUP_DOC | ORIGINALS_KEY | "watch.json" | "watch.json.restored" => {
+                        Some((self.keys.system().clone(), name.to_owned()))
+                    }
                     _ => return Err(StoreError::Unsupported("this document in an encrypted data directory")),
                 };
                 Ok((safe_join(&self.root, name)?, sealed))

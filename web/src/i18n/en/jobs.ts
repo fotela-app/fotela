@@ -14,7 +14,6 @@ export const jobs = {
   busyTrash: "The trash is being emptied. Another job can start once it ends.",
   busyDownload: "The search model is being downloaded. Another job can start once it ends.",
   busyLook: "Missing files are being looked for. Another job can start once it ends.",
-  busyPutBack: "Missing files are being put back. Another job can start once it ends.",
   busyCopy: "A backup is being copied. Another job can start once it ends.",
   yourPassword: "Your password",
   yourPasswordEmpty: "Type your own password.",

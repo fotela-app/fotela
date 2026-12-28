@@ -16,6 +16,7 @@ mod tests;
 mod xml;
 
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -26,7 +27,8 @@ use ureq::tls::{Certificate, RootCerts, TlsConfig, TlsProvider};
 use ureq::{Agent, Body, SendBody};
 use zeroize::Zeroizing;
 
-pub use check::{Finding, Grade, SENDS, check};
+pub(crate) use check::CHECKS;
+pub use check::{Finding, Grade, SENDS, check, check_that_none_is_replaced};
 pub(crate) use file::{RemoteFile, fault_in};
 pub use health::{Cause, Ill};
 use health::{Health, Use};
@@ -55,7 +57,7 @@ pub fn forbid_on_this_thread() {
 }
 
 /// Where the files go and the key that opens it.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Access {
     /// `https://` and a name, with a port if need be. `http://` only for this computer itself.
     pub endpoint: String,
@@ -67,17 +69,53 @@ pub struct Access {
     pub secret: Zeroizing<String>,
 }
 
+/// Without the key.
+impl std::fmt::Debug for Access {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Access({}/{}/{})", self.endpoint, self.bucket, self.folder)
+    }
+}
+
 impl Access {
     /// The key in the file at `path`: its id on the first line and its secret on the second.
-    pub fn read_key(path: &std::path::Path) -> std::result::Result<(String, Zeroizing<String>), String> {
+    pub fn read_key(path: &std::path::Path) -> std::result::Result<Key, String> {
         let shown = path.display();
         let text = std::fs::read_to_string(path).map_err(|e| format!("{shown}: {e}"))?;
         Self::parse_key(&Zeroizing::new(text))
             .ok_or_else(|| format!("{shown}: it has to have two lines, the key's id and its secret"))
     }
 
+    /// The two lines of a key file with this key.
+    pub fn key_text(&self) -> Zeroizing<String> {
+        Zeroizing::new(format!("{}\n{}\n", self.key_id, *self.secret))
+    }
+
+    /// What cannot be asked with, and why. Nothing is asked of the storage.
+    pub fn wrong(&self) -> Option<(Part, String)> {
+        let label = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_graphic() && b != b'/' && b != b',');
+        if let Err(why) = parse_endpoint(&self.endpoint) {
+            return Some((Part::Endpoint, why));
+        }
+        if !is_name(&self.bucket) || self.bucket.contains('/') {
+            return Some((Part::Bucket, format!("{:?} is no name of a bucket", self.bucket)));
+        }
+        if !is_name(&self.folder) {
+            let why = "is no folder: letters, digits, '-', '.' and '_', with '/' between folders";
+            return Some((Part::Folder, format!("{:?} {why}", self.folder)));
+        }
+        if !label(&self.region) {
+            let why = "is no region; many storages take \"auto\"";
+            return Some((Part::Region, format!("{:?} {why}", self.region)));
+        }
+        let (id, secret) = (&self.key_id, self.secret.as_str());
+        if !label(id) || secret.is_empty() || secret.trim() != secret || secret.contains(char::is_control) {
+            return Some((Part::Key, "the key needs an id and a secret, each on one line".into()));
+        }
+        None
+    }
+
     /// The key's id and its secret from the two lines of a key file.
-    pub fn parse_key(text: &str) -> Option<(String, Zeroizing<String>)> {
+    pub fn parse_key(text: &str) -> Option<Key> {
         let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
         let (id, secret) = (lines.next()?, lines.next()?);
         lines
@@ -85,6 +123,19 @@ impl Access {
             .is_none()
             .then(|| (id.to_owned(), Zeroizing::new(secret.to_owned())))
     }
+}
+
+/// A key's id and its secret.
+pub type Key = (String, Zeroizing<String>);
+
+/// A part of an [`Access`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Endpoint,
+    Region,
+    Bucket,
+    Folder,
+    Key,
 }
 
 /// Why a request was not answered as asked.
@@ -138,6 +189,18 @@ pub struct Patience {
     pub piece: Duration,
     /// Before a part is sent again.
     pub pause: Duration,
+}
+
+impl Patience {
+    /// For somebody who typed the address and looks at the page meanwhile.
+    pub fn of_a_person() -> Self {
+        Self {
+            connect: Duration::from_secs(10),
+            stall: Duration::from_secs(30),
+            answer: Duration::from_secs(60),
+            ..Self::default()
+        }
+    }
 }
 
 impl Default for Patience {
@@ -261,23 +324,10 @@ impl Read for Watched<'_> {
 impl Client {
     /// Connects to nothing yet. The error is for whoever wrote the settings.
     pub fn new(access: Access, patience: Patience) -> std::result::Result<Self, String> {
+        if let Some((_, why)) = access.wrong() {
+            return Err(why);
+        }
         let (scheme, host) = parse_endpoint(&access.endpoint)?;
-        let label = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_graphic() && b != b'/' && b != b',');
-        if !is_name(&access.bucket) || access.bucket.contains('/') {
-            return Err(format!("{:?} is no name of a bucket", access.bucket));
-        }
-        if !is_name(&access.folder) {
-            return Err(format!(
-                "{:?} is no folder: letters, digits, '-', '.' and '_', with '/' between folders",
-                access.folder
-            ));
-        }
-        if !label(&access.region) {
-            return Err(format!("{:?} is no region; many storages take \"auto\"", access.region));
-        }
-        if !label(&access.key_id) || access.secret.is_empty() {
-            return Err("the key needs an id and a secret".into());
-        }
 
         #[allow(
             deprecated,
@@ -670,9 +720,9 @@ impl Client {
                     return Some(Ok(entry));
                 }
                 let mark = std::mem::replace(&mut next, Err(())).ok()?;
-                match this.list_page(&folder, &prefix, mark.as_deref()) {
+                match this.list_page(&folder, &prefix, None, mark.as_deref()) {
                     Err(fault) => return Some(Err(fault)),
-                    Ok((entries, mark)) => {
+                    Ok((entries, _, mark)) => {
                         page = entries.into_iter();
                         next = mark.map(Some).ok_or(());
                     }
@@ -681,9 +731,37 @@ impl Client {
         })
     }
 
-    #[allow(clippy::type_complexity, reason = "a page and the mark of the next, used in one place")]
-    fn list_page(&self, folder: &str, prefix: &str, mark: Option<&str>) -> Result<(Vec<(String, u64)>, Option<String>)> {
+    /// What lies directly in the folder: each file, and each folder with a `/` at its end. A storage
+    /// that knows no such question names every file instead, which takes longer.
+    pub fn list_top(&self) -> Result<BTreeSet<String>> {
+        let folder = format!("{}/", self.access.folder);
+        let (mut found, mut mark) = (BTreeSet::new(), None);
+        loop {
+            let (files, folders, next) = self.list_page(&folder, &folder, Some("/"), mark.as_deref())?;
+            let files = files.into_iter().map(|(name, _)| match name.split_once('/') {
+                Some((first, _)) => format!("{first}/"),
+                None => name,
+            });
+            found.extend(files.chain(folders));
+            match next {
+                Some(next) => mark = Some(next),
+                None => return Ok(found),
+            }
+        }
+    }
+
+    /// The files, the folders if they are asked for by what ends their names, and the mark of the
+    /// next page.
+    #[allow(clippy::type_complexity, reason = "a page, used in two places")]
+    fn list_page(
+        &self,
+        folder: &str,
+        prefix: &str,
+        delimiter: Option<&str>,
+        mark: Option<&str>,
+    ) -> Result<(Vec<(String, u64)>, Vec<String>, Option<String>)> {
         let mut query = vec![("list-type", "2"), ("prefix", prefix)];
+        query.extend(delimiter.map(|d| ("delimiter", d)));
         query.extend(mark.map(|m| ("continuation-token", m)));
         let page = self.noted(
             Use::Read,
@@ -697,15 +775,18 @@ impl Client {
         };
         let entries: Option<Vec<_>> = xml::all(&page, "Contents").into_iter().map(entry).collect();
         let entries = entries.ok_or_else(|| Fault::Strange("it lists files without a name or a length".into()))?;
+        let name = |text: &str| Some(xml::text(text, "Prefix")?.strip_prefix(folder)?.to_owned());
+        let folders: Option<Vec<_>> = xml::all(&page, "CommonPrefixes").into_iter().map(name).collect();
+        let folders = folders.ok_or_else(|| Fault::Strange("it lists folders without a name".into()))?;
         if xml::text(&page, "IsTruncated").as_deref() != Some("true") {
             return match page.contains("<ListBucketResult") {
-                true => Ok((entries, None)),
+                true => Ok((entries, folders, None)),
                 false => Err(Fault::Strange("it gives no listing".into())),
             };
         }
         let next = xml::text(&page, "NextContinuationToken").filter(|n| Some(&**n) != mark);
         match next {
-            Some(next) => Ok((entries, Some(next))),
+            Some(next) => Ok((entries, folders, Some(next))),
             None => Err(Fault::Strange("a listing does not go on".into())),
         }
     }

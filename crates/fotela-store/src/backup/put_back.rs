@@ -2,6 +2,7 @@
 //! data directory has lost. Where a file lies in a snapshot is known here
 //! only: the layers above name it by its locator or its sidecar's key.
 
+use super::copies::Copies;
 use super::places::Copied;
 use super::restic::{Repo, Restoring, ToolError};
 use super::set::{hash_original, is_missing, new_scratch, relative};
@@ -9,7 +10,7 @@ use crate::fsutil::io_err;
 use crate::{BlobStat, BlobStore, MetaStore, Result, Staged, Stores};
 use fotela_protocol::{AssetId, ContentHash, LibraryId, Locator, SidecarKey};
 use std::fs;
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
@@ -24,6 +25,17 @@ impl Scratch {
         Ok(Scratch {
             dir: new_scratch(below)?,
         })
+    }
+
+    /// The folder, which [`Copies::at`](super::Copies::at) reads what came out from.
+    pub fn folder(&self) -> &Path {
+        &self.dir
+    }
+
+    /// What a snapshot of the data directory calls the original that
+    /// [`Copies`](super::Copies) would call `name`: the two lay them out alike.
+    pub fn copy_place(library: &LibraryId, name: &str) -> String {
+        format!("originals/{library}/{}/{name}", &name[..2])
     }
 }
 
@@ -84,6 +96,10 @@ impl PutBackSource {
     /// Where the sidecar of a new asset with this original would be.
     pub fn sidecar_key(&self, lib: &LibraryId, locator: &Locator) -> Result<SidecarKey> {
         self.stores.sidecar_key(lib, locator, &AssetId::from_u128(0))
+    }
+
+    pub fn stores(&self) -> &Stores {
+        &self.stores
     }
 
     /// For reading originals.
@@ -211,6 +227,33 @@ impl PutBackSource {
         Ok(staged)
     }
 
+    /// Whether the backup folder has a copy of the original, or one that is called damaged, with a
+    /// content of `size` bytes.
+    pub fn has_copy(&self, copies: &Copies, lib: &LibraryId, locator: &Locator, size: u64) -> Result<bool> {
+        let have = copies.look(lib, &self.stores.copy_name(locator)?)?;
+        let mut lengths = [have.whole, have.damaged].into_iter().flatten();
+        Ok(lengths.any(|len| self.stores.places().content_len(len) == Some(size)))
+    }
+
+    /// An original staged from its copy in the backup folder, which stays as it is; `None` when no
+    /// copy there can be read and has this hash. One that is called damaged may be whole after all.
+    pub fn staged_copy(&self, copies: &Copies, lib: &LibraryId, locator: &Locator, hash: &ContentHash) -> Result<Option<Staged>> {
+        for damaged in [false, true] {
+            let Some(content) = self.stores.open_copied(copies, lib, locator, damaged)? else {
+                continue;
+            };
+            let mut content = Noting { content, failed: false };
+            match self.stores.stage(lib, &mut content) {
+                Ok(staged) if staged.content_hash() == hash => return Ok(Some(staged)),
+                Ok(_) => {}
+                // The copy's fault, and not that of the disk it is staged on.
+                Err(_) if content.failed => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(None)
+    }
+
     /// A sidecar that was fetched; `None` when it did not come out, or does not open.
     pub fn read(&self, lib: &LibraryId, file: &Candidate, scratch: &Scratch) -> Result<Option<Vec<u8>>> {
         self.with_copy(lib, Copied::Sidecar, file, scratch, |from| {
@@ -244,5 +287,19 @@ impl PutBackSource {
                 Ok(taken.ok())
             }
         }
+    }
+}
+
+/// Remembers whether it was the reading that failed.
+struct Noting {
+    content: Box<dyn Read>,
+    failed: bool,
+}
+
+impl Read for Noting {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.content
+            .read(buf)
+            .inspect_err(|e| self.failed |= e.kind() != ErrorKind::Interrupted)
     }
 }

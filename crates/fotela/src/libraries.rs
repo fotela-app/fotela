@@ -23,6 +23,7 @@ use crate::auth::Identity;
 use crate::console::{Kind, MAX_FINDINGS, Ticket};
 use crate::interim::Peer;
 use crate::login::{bad_request, password_again};
+use crate::restore::refuse_copying_to;
 use crate::serve::{App, Failure, fail_stop, only_keys};
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Path, State};
@@ -129,7 +130,10 @@ pub(crate) async fn create(
             // went wrong is this request's.
             let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let doc = match &folder {
-                    Some((folder, watched)) => inst.create_external_library(&slug, name.as_deref(), folder, watched)?,
+                    Some((folder, watched)) => {
+                        refuse_copying_to(&app.backup, folder.path())?;
+                        inst.create_external_library(&slug, name.as_deref(), folder, watched)?
+                    }
                     None => inst.create_library(&slug, name.as_deref())?,
                 };
                 app.add_library(doc.clone(), inst.upload_desk());

@@ -1,7 +1,7 @@
 ---
 title: What must never change
 status: current
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-27
 applies_to: [crates/fotela-protocol/src/, crates/fotela/tests/fixtures/plain-v1/]
 ---
 
@@ -21,6 +21,7 @@ Changing any of the following means existing data must be migrated. P0 is finish
 8. A `SidecarKey` never changes after it is created, and the meaning of stubs and aliases (§4.4, §5.3).
 9. The v1 format of the account document `meta/system/accounts.json` (§27.1, added 2026-11-28): it is only added to, never changed. A byte-for-byte test guards it.
 10. The backup tags, the content of the two snapshots, and v1 of `backup.json` (§34, added 2026-12-01). Byte-for-byte tests guard the tags and the document.
+11. Form 1 of `originals.txt`, the list of the originals that a backup holds beside restic's files (the line `fotela originals 1`, then `<library id> <name> <length> <whole|damaged|absent> <BLAKE3 of the sealed file, or ->` for each), and the tag `copies=` of a cut (§34.8, added 2026-12-26). Old backups carry them for good. Byte-for-byte tests guard both.
 
 Free to change: the database schema, the layout of `derived/`, command-line arguments, and every in-memory data structure.
 

@@ -465,11 +465,17 @@ impl Mover {
         if (recently && !deletes) || !self.asking.is_due() {
             return Ok(false);
         }
+        let ours = self.is_still_ours()?;
+        Ok(ours && deletes)
+    }
+
+    /// Asks whose the folder is now. False when that cannot be told.
+    fn is_still_ours(&mut self) -> std::result::Result<bool, Ended> {
         match self.stores.owner() {
             Ok(Owner::This) => {
                 self.owned = Some(Instant::now());
                 self.asking.worked();
-                Ok(deletes)
+                Ok(true)
             }
             Ok(Owner::Another) => {
                 self.taken_over.store(true, Ordering::SeqCst);
@@ -505,6 +511,9 @@ impl Mover {
             };
             for original in notes {
                 self.go_on()?;
+                if self.owned.is_none_or(|at| at.elapsed() >= LOOK_EVERY.min(self.pause)) && !self.is_still_ours()? {
+                    return Ok(());
+                }
                 if let Err(e) = self.stores.let_go(lib, &original) {
                     self.deleting.failed(told(e)?);
                     self.stores.greet_storage();

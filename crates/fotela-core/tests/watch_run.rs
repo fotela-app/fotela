@@ -208,6 +208,7 @@ fn a_reload_that_cannot_read_watch_json_says_why_and_the_folders_and_the_writer_
     assert_eq!(handle.problem(), None);
 }
 
+#[cfg(not(windows))]
 #[test]
 fn a_library_document_that_cannot_be_read_holds_the_import_back_and_the_writer_goes_on() {
     // Each batch has stores of its own, and an encrypted data directory's read this document.

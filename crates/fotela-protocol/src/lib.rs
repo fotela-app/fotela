@@ -11,6 +11,7 @@ pub mod ids;
 pub mod instance;
 pub mod journal;
 pub mod links;
+pub mod originals_list;
 pub mod sidecar;
 pub mod time;
 pub mod trash;
@@ -25,6 +26,7 @@ pub use ids::{
 pub use instance::{InstanceDoc, LibraryDoc, Mode};
 pub use journal::{Op, PrevSegment, Record, SegmentHeader};
 pub use links::{LINKS_VERSION, Link, LinkRelation, LinksDoc};
+pub use originals_list::{CopyState, ListedOriginal, ORIGINALS_LIST, OriginalsList};
 pub use sidecar::{BlobEntry, Exif, Exposure, Gps, Sidecar, SidecarFile, Source, Stub};
 pub use time::{LocalDateTime, Timestamp};
 pub use trash::{Leftover, Outcome, Planned, TRASH_FOLDER, TrashRun};

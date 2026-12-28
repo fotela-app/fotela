@@ -621,6 +621,8 @@ fn env() -> Result<Env, Failure> {
                 "upload_abandon_ms" => t.upload_abandon_ms = number,
                 "upload_sweep_every_ms" => t.upload_sweep_every_ms = number,
                 "originals_pause_ms" => t.originals_pause_ms = number,
+                "restore_wait_ms" => t.restore_wait_ms = number,
+                "restore_look_ms" => t.restore_look_ms = number,
                 "originals_waiting_bytes" => t.originals_waiting_bytes = Some(number),
                 "upload_recent_ms" => t.upload_recent_ms = number,
                 "trash_empty_first_ms" => t.trash_empty_first_ms = number,

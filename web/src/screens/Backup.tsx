@@ -2,7 +2,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { ApiError } from "../api/client";
-import { useBackup, useBackups, useJobs, useLibraries, useSession, useSetBackupFolder, useStartBackup } from "../api/queries";
+import { useBackup, useBackups, useJobs, useLibraries, useServerState, useSession, useSetBackupFolder, useStartBackup } from "../api/queries";
 import type { Backup as BackupAnswer, Library } from "../api/shapes";
 import { formatAgo, formatBytes, formatInstant, t } from "../i18n";
 import { ErrorText } from "../shell/ErrorText";
@@ -190,8 +190,8 @@ function Ago({ iso }: { iso: string }) {
 }
 
 
-/** The line under the state: when, how far, or what went wrong. */
-function StatusLine({ status }: { status: Status }): ReactNode {
+/** The line under the state: when, how far, or what went wrong. `fetches`: the bytes a backup reads from the storage of the originals. */
+function StatusLine({ status, fetches }: { status: Status; fetches: number | undefined }): ReactNode {
   switch (status.kind) {
     case "running":
       return status.total > 0 ? (
@@ -211,7 +211,7 @@ function StatusLine({ status }: { status: Status }): ReactNode {
     case "none":
       return status.settable ? null : <p>{t("backup.needLogin")}</p>;
     case "notYet":
-      return null;
+      return fetches === undefined ? null : <p>{t("backup.firstFetches", { size: formatBytes(fetches) })}</p>;
     case "incomplete":
       return <p>{status.count > 0 ? t("backup.notCopied", { count: status.count }) : <Moment iso={status.time} />}</p>;
     case "done":
@@ -229,7 +229,8 @@ function Progress({ status }: { status: Extract<Status, { kind: "running" }> }) 
   return <progress aria-label={t("backup.progressName")} className={`${progressBar} w-full`} {...(known ? { value: Math.min(status.done, status.total), max: status.total } : {})} />;
 }
 
-function Settings({ answer, fixed, onChange }: { answer: BackupAnswer; fixed: boolean; onChange: () => void }) {
+/** `putting`: missing files are being put back or a backup copied, and the server refuses another folder until it ends. */
+function Settings({ answer, fixed, putting, onChange }: { answer: BackupAnswer; fixed: boolean; putting: boolean; onChange: () => void }) {
   const set = answer.dir !== undefined;
   const encrypted = useEncrypted();
   return (
@@ -243,7 +244,7 @@ function Settings({ answer, fixed, onChange }: { answer: BackupAnswer; fixed: bo
           <span className="text-muted">{t("backup.folderKinds")}</span>
         )}
         {set && !fixed && answer.settable && answer.running === undefined ? (
-          <Button variant="bare" aria-label={t("backup.changeFolder")} className="-my-2 -mr-3 min-h-11 flex-none px-3 rail:min-h-9" onClick={onChange}>
+          <Button variant="bare" aria-label={t("backup.changeFolder")} className="-my-2 -mr-3 min-h-11 flex-none px-3 rail:min-h-9" disabled={putting} onClick={onChange}>
             {t("backup.change")}
           </Button>
         ) : null}
@@ -351,6 +352,10 @@ export function Backup() {
   const set = administrator && backup.data?.supported === true && backup.data.dir !== undefined;
   const jobs = useJobs({ enabled: set });
   const list = useBackups({ enabled: set });
+  const server = useServerState({ enabled: administrator }).data;
+  // Only where the originals are in a storage: reading them all from there may cost money.
+  const far = server?.originals === undefined ? 0 : (server.resources.originals_bytes ?? 0);
+  const fetches = far > 0 ? far : undefined;
 
   // As in Accounts: whoever the server says may not leave, but not while it is being asked again.
   const forbidden = !backup.isFetching && backup.error instanceof ApiError && backup.error.status === 403;
@@ -393,18 +398,20 @@ export function Backup() {
   const status = statusOf(answer);
   const look = LOOK[status.kind];
   const busy = jobs.data?.running !== undefined;
+  // A backup starts beside a putting back or a copy; nothing that restores does.
+  const putting = jobs.data?.beside !== undefined;
   return (
     <SettingsPage title={t("backup.title")}>
       <StatusCard
         tone={look.tone}
         icon={<look.Icon size={24} />}
         title={t(look.title)}
-        detail={<StatusLine status={status} />}
+        detail={<StatusLine status={status} fetches={fetches} />}
         action={
           answer.running !== undefined ? null : dir !== undefined ? (
             <>
               {status.kind === "incomplete" ? (
-                <Button disabled={busy} onClick={() => setRestoring(true)}>
+                <Button disabled={busy || putting} onClick={() => setRestoring(true)}>
                   {t("backup.putBack")}
                 </Button>
               ) : null}
@@ -425,13 +432,21 @@ export function Backup() {
       </StatusCard>
       {left.length > 0 ? <LeftOut slugs={left} libraries={known} /> : null}
       <Busy jobs={jobs.data} shown={["backup", ...RESTORE_KINDS]} />
-      {dir !== undefined ? <Backups list={list.data} jobs={jobs.data} libraries={known} onRestore={() => setRestoring(true)} /> : null}
+      {dir !== undefined ? <Backups dir={dir} list={list.data} jobs={jobs.data} libraries={known} onRestore={() => setRestoring(true)} /> : null}
       <Group title={t("backup.where")}>
-        <Settings answer={answer} fixed={fixed} onChange={() => setChanging(true)} />
+        <Settings answer={answer} fixed={fixed} putting={putting} onChange={() => setChanging(true)} />
         {dir !== undefined && !fixed ? <Prune dir={dir} password={answer.password === true} /> : null}
       </Group>
       {changing ? <FolderDialog current={answer} onClose={() => setChanging(false)} /> : null}
-      {restoring ? <RestoreDialog backups={list.data?.backups ?? []} settable={answer.settable} onClose={() => setRestoring(false)} /> : null}
+      {restoring ? (
+        <RestoreDialog
+          backups={list.data?.backups ?? []}
+          settable={answer.settable}
+          intoStorage={list.data?.into_storage === true}
+          fetches={fetches}
+          onClose={() => setRestoring(false)}
+        />
+      ) : null}
     </SettingsPage>
   );
 }

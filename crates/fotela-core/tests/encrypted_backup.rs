@@ -3,7 +3,7 @@
 #![cfg(not(windows))]
 
 use crate::common::{PASSPHRASE, Sandbox, env, folder_snapshot, list, photo};
-use fotela_core::backup::{self, Copying, Report, RestoreOptions, RestoreReport, Setup};
+use fotela_core::backup::{self, CopyTo, Copying, Report, RestoreOptions, RestoreReport, Setup};
 use fotela_core::watch::config::Named;
 use fotela_core::{
     Env, Error, ExternalFolder, Instance, Opener, RecoveryCode, Resolved, Result, ScanOptions, StorageOptions, Typed,
@@ -123,6 +123,7 @@ impl World {
                 keys: None,
                 recovery_code,
                 full: true,
+                originals: None,
             },
         )
     }
@@ -237,6 +238,7 @@ fn a_backup_is_restored_with_the_recovery_code_which_then_sets_a_new_passphrase(
             keys: None,
             recovery_code: true,
             full: true,
+            originals: None,
         };
         backup::restore(env, options)
     };
@@ -260,10 +262,18 @@ fn a_copy_made_by_the_server_opens_with_the_passphrase_of_today() {
     let keyring = w.sb.data().join("keys/keyring");
     let before = fs::read(&keyring).unwrap();
     let how = Copying {
+        waiting: &|_| {},
         progress: &|_| {},
         stop: &AtomicBool::new(false),
     };
-    let copy = target.copy(&backup, &w.to("copy"), None, &how).unwrap();
+    let to = w.to("copy");
+    let asked = CopyTo {
+        at: &backup,
+        target: &to,
+        external_to: None,
+        storage: None,
+    };
+    let copy = target.prepare_copy(asked, how.stop).unwrap().make(&how).unwrap();
     assert!(copy.verify.ok(), "{:?}", copy.verify);
     assert_eq!(copy.not_checked, None);
     assert_eq!(
@@ -393,7 +403,7 @@ fn a_file_put_back_is_sealed_anew_and_opens() {
     let target = w.open(PASSPHRASE).backup_target().unwrap().unwrap();
     let writer = fotela_core::Writer::start(w.open(PASSPHRASE));
     let stop = AtomicBool::new(false);
-    let look = backup::look(&writer, &target, true, &|_, _| {}, &stop).unwrap();
+    let mut look = backup::look(&writer, &target, true, &|_, _| {}, &stop).unwrap();
     assert_eq!((look.lost().len(), look.held()), (2, 2), "{:?}", look.lost());
     let report = look.put_back(&target, &writer, &|_, _| {}, &stop).unwrap();
     writer.shutdown();
@@ -444,6 +454,7 @@ fn the_files_of_an_external_library_go_in_with_a_password_and_come_out_under_its
             keys: None,
             recovery_code: false,
             full: true,
+            originals: None,
         };
         backup::restore(w.env(PASSPHRASE), options).unwrap()
     };

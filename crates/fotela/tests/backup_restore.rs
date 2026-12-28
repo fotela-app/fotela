@@ -6,6 +6,8 @@
 use crate::common;
 use common::*;
 use fotela_store::DocScope;
+#[cfg(not(windows))]
+use fotela_store::s3::pretend::Pretend;
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,7 +20,7 @@ const PASSWORD: &str = "correct horse battery staple";
 const OTHER_INSTANCE: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 
 /// The folder holding the real restic, or `None` after saying `NOT TESTED`.
-fn restic() -> Option<PathBuf> {
+pub(crate) fn restic() -> Option<PathBuf> {
     let dir = std::env::var_os("FOTELA_BACKUP_TOOL_DIR").map(PathBuf::from);
     let works = dir.as_ref().is_some_and(|d| {
         Command::new(d.join("restic"))
@@ -114,10 +116,10 @@ fn folder_snapshot(root: &Path) -> Vec<(String, u64, std::time::SystemTime, Vec<
     out
 }
 
-struct Set {
-    cli: Cli,
-    tool: PathBuf,
-    repo: PathBuf,
+pub(crate) struct Set {
+    pub(crate) cli: Cli,
+    pub(crate) tool: PathBuf,
+    pub(crate) repo: PathBuf,
 }
 
 impl Set {
@@ -139,7 +141,7 @@ impl Set {
         Some(Set { cli, tool, repo })
     }
 
-    fn push(&self) -> String {
+    pub(crate) fn push(&self) -> String {
         let run = self.cli.run_with_input(&["backup", "push", "--json"], "");
         assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
         let report = run.json();
@@ -147,11 +149,11 @@ impl Set {
         report["backup_id"].as_str().unwrap().to_owned()
     }
 
-    fn copy(&self, name: &str) -> PathBuf {
+    pub(crate) fn copy(&self, name: &str) -> PathBuf {
         self.cli.dir.path().join(name)
     }
 
-    fn restore(&self, target: &Path, extra: &[&str]) -> Run {
+    pub(crate) fn restore(&self, target: &Path, extra: &[&str]) -> Run {
         let mut args = vec![
             "backup",
             "restore",
@@ -175,7 +177,7 @@ impl Set {
 }
 
 /// Run a command on another data directory than the source's.
-fn on(cli: &Cli, data: &Path, args: &[&str]) -> Run {
+pub(crate) fn on(cli: &Cli, data: &Path, args: &[&str]) -> Run {
     cli.run_with(args, &[("FOTELA_DATA", data.as_os_str())])
 }
 
@@ -249,13 +251,17 @@ fn the_copy_has_the_sources_index_tags_albums_trash_and_accounts_but_no_kept_ses
             "{name} holds a kept session"
         );
     }
-    // Nothing in this `config.toml` belongs to the original's place, so all of it is the copy's.
-    assert_eq!(set_aside(&report), Vec::<&str>::new());
-    assert!(!target.join("config.toml.restored").exists());
-    assert_eq!(
-        fs::read(target.join("config.toml")).unwrap(),
-        fs::read(s.cli.data().join("config.toml")).unwrap()
-    );
+    if s.cli.storage.is_some() {
+        assert_eq!(set_aside(&report), ["originals"]);
+    } else {
+        // Nothing in this `config.toml` belongs to the original's place, so all of it is the copy's.
+        assert_eq!(set_aside(&report), Vec::<&str>::new());
+        assert!(!target.join("config.toml.restored").exists());
+        assert_eq!(
+            fs::read(target.join("config.toml")).unwrap(),
+            fs::read(s.cli.data().join("config.toml")).unwrap()
+        );
+    }
 
     let again = on(&s.cli, &target, &["verify", "--full"]);
     assert_eq!(again.code, 0, "{}\n{}", again.stdout, again.stderr);
@@ -603,6 +609,7 @@ fn a_restored_copy_has_every_table_of_the_original_s_place_set_aside_and_says_wh
     assert!(human.contains("had fixed") && human.contains("on the socket"), "{human}");
 }
 
+#[cfg(not(windows))]
 #[test]
 fn a_restored_copy_keeps_its_originals_itself_and_asks_no_storage() {
     let Some(tool) = restic() else { return };
@@ -620,7 +627,7 @@ fn a_restored_copy_keeps_its_originals_itself_and_asks_no_storage() {
     waiting(&["backup", "set", s.repo.to_str().unwrap()]);
     waiting(&["backup", "push"]);
     let target = s.copy("copy");
-    let report = s.restore(&target, &["--json"]).ok().json();
+    let report = s.restore(&target, &["--originals", "disk", "--json"]).ok().json();
     assert_eq!(set_aside(&report), ["originals"]);
     let aside = fs::read_to_string(target.join("config.toml.restored")).unwrap();
     assert!(aside.contains("[originals]") && aside.contains("key_file"), "{aside}");
@@ -643,8 +650,236 @@ fn a_restored_copy_keeps_its_originals_itself_and_asks_no_storage() {
     );
     assert_eq!(refused.code, 2, "{}", refused.stderr);
     assert!(refused.stderr.contains("has its photos on the disk"), "{}", refused.stderr);
-    let human = s.restore(&s.copy("copy2"), &[]).ok();
-    assert!(human.stdout.contains("cannot be moved to a storage yet"), "{}", human.stdout);
+    let human = s.restore(&s.copy("copy2"), &["--originals", "disk"]).ok();
+    assert!(
+        human.stdout.contains("restore that backup with --originals storage"),
+        "{}",
+        human.stdout
+    );
+}
+
+#[cfg(not(windows))]
+#[test]
+fn the_command_restores_into_the_storage_of_the_backup_and_into_another_folder() {
+    let Some(tool) = restic() else { return };
+    let cli = Cli::with_storage();
+    let repo = cli.dir.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    let s = Set { cli, tool, repo };
+    s.cli
+        .run(&["import", s.cli.src().to_str().unwrap(), "--library", "family"])
+        .ok();
+    s.cli.run(&["backup", "set", s.repo.to_str().unwrap()]).ok();
+    s.push();
+    let storage = s.cli.storage.as_ref().unwrap();
+    let (there, access) = (storage.originals(), storage.access("elsewhere"));
+    let restore = |name: &str, extra: &[&str]| {
+        let target = s.copy(name);
+        let from = [
+            "backup",
+            "restore",
+            "--from",
+            s.repo.to_str().unwrap(),
+            target.to_str().unwrap(),
+        ];
+        let tuning = "durable=0,password_memory_kib=64,password_passes=1,restore_wait_ms=1000";
+        let args = [&from[..], &["--originals", "storage"], extra].concat();
+        let run = s
+            .cli
+            .run_with(&args, &[("FOTELA_DEBUG_TUNING", std::ffi::OsStr::new(tuning))]);
+        (target.clone(), run.ok())
+    };
+    let key = s.cli.dir.path().join("storage-key");
+    let elsewhere = [
+        "--endpoint",
+        &access.endpoint,
+        "--bucket",
+        &access.bucket,
+        "--folder",
+        "elsewhere",
+    ];
+    let (copy, said) = restore(
+        "copy",
+        &[&elsewhere[..], &["--key-file", key.to_str().unwrap(), "--full"]].concat(),
+    );
+    let count = there.len();
+    let sent = format!("in folder elsewhere of bucket bucket: 0 were there, {count} were sent");
+    assert!(said.stdout.contains(&sent), "{}", said.stdout);
+    assert!(said.stdout.contains("config.toml.restored"), "{}", said.stdout);
+    assert!(
+        said.stderr.contains(&format!("--full: at the end {count} originals")),
+        "{}",
+        said.stderr
+    );
+    assert!(!said.stderr.contains("waiting"), "nobody had it: {}", said.stderr);
+    on(&s.cli, &copy, &["verify", "--full"]).ok();
+    assert_eq!(storage.originals().len(), 2 * count);
+
+    let (_, said) = restore("copy2", &["--take-over"]);
+    let sent = format!("in folder photos of bucket bucket: {count} were there, 0 were sent");
+    assert!(said.stdout.contains(&sent), "{}", said.stdout);
+    assert!(said.stderr.contains("waiting 1 seconds"), "{}", said.stderr);
+    assert!(!said.stdout.contains("config.toml.restored"), "{}", said.stdout);
+    for text in [&said.stdout, &said.stderr] {
+        assert!(!text.contains(&access.key_id) && !text.contains(&*access.secret), "{text}");
+    }
+
+    // A damaged one does not come back into a storage, and the text does not say it did.
+    let mut below = vec![s.repo.join("originals")];
+    let copy_file = loop {
+        let path = below.pop().expect("a copy");
+        if path.ends_with(".busy") {
+        } else if path.is_dir() {
+            below.extend(fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+        } else {
+            break path;
+        }
+    };
+    let mut bytes = fs::read(&copy_file).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 1;
+    fs::write(&copy_file, bytes).unwrap();
+    let third = s.copy("copy3");
+    let extra = [
+        "--originals",
+        "storage",
+        "--endpoint",
+        &access.endpoint,
+        "--bucket",
+        &access.bucket,
+    ];
+    let more = ["--folder", "third", "--key-file", key.to_str().unwrap()];
+    let said = s.restore(&third, &[&extra[..], &more[..]].concat());
+    assert_eq!(said.code, 1, "{}{}", said.stdout, said.stderr);
+    assert!(said.stdout.contains("no damaged copy was sent"), "{}", said.stdout);
+    assert!(!said.stdout.contains("came back"), "{}", said.stdout);
+}
+
+#[cfg(not(windows))]
+#[test]
+fn the_command_restores_a_backup_with_copies_with_originals_disk_and_refuses_without_it() {
+    let Some(tool) = restic() else { return };
+    let cli = Cli::with_storage();
+    let repo = cli.dir.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    let s = Set { cli, tool, repo };
+    s.cli
+        .run(&["import", s.cli.src().to_str().unwrap(), "--library", "family"])
+        .ok();
+    s.cli.run(&["backup", "set", s.repo.to_str().unwrap()]).ok();
+    s.push();
+    let target = s.copy("copy");
+
+    for (extra, why) in [
+        (&[][..], "--originals disk or --originals storage"),
+        (&["--originals", "storage"][..], "--take-over"),
+        (&["--originals", "disk", "--take-over"][..], "are for --originals storage"),
+        (&["--key-file", "key"][..], "are for --originals storage"),
+        (&["--originals", "storage", "--bucket", "b"][..], "--endpoint"),
+        (
+            &["--originals", "storage", "--endpoint", "https://s3.example", "--bucket", "b"][..],
+            "--key-file",
+        ),
+    ] {
+        let refused = s.restore(&target, extra);
+        assert_eq!(refused.code, 2, "{}{}", refused.stdout, refused.stderr);
+        assert!(refused.stderr.contains(why), "{}", refused.stderr);
+        assert!(!target.exists());
+    }
+
+    // As long as a data directory may have no storage without this.
+    let from = [
+        "backup",
+        "restore",
+        "--from",
+        s.repo.to_str().unwrap(),
+        target.to_str().unwrap(),
+    ];
+    let refused = s.cli.run_with(
+        &[&from[..], &["--originals", "storage"]].concat(),
+        &[("FOTELA_DEBUG_ORIGINALS", std::ffi::OsStr::new(""))],
+    );
+    assert_eq!(refused.code, 2);
+    assert!(
+        refused
+            .stderr
+            .contains("this version of fotela cannot restore into a storage yet"),
+        "{}",
+        refused.stderr
+    );
+    assert!(!target.exists());
+
+    let report = s.restore(&target, &["--originals", "disk", "--full", "--json"]).ok().json();
+    no_nulls(&report);
+    assert_eq!(report["verify"]["errors"], json!([]));
+    assert!(report["verify"]["blobs_hashed"].as_u64().unwrap() > 0);
+    assert!(report.get("originals_missing").is_none() && report.get("originals_damaged").is_none());
+
+    // A copy that is gone: named, and the command says that something is wrong.
+    let copies = s.repo.join("originals");
+    let (gone, _) = folder_files(&copies)
+        .into_iter()
+        .find(|(name, _)| !name.starts_with(".busy"))
+        .unwrap();
+    fs::remove_file(copies.join(&gone)).unwrap();
+    let lacking = s.restore(&s.copy("copy2"), &["--originals", "disk"]);
+    assert_eq!(lacking.code, 1, "{}{}", lacking.stdout, lacking.stderr);
+    let name = gone.rsplit(['/', '\\']).next().unwrap();
+    assert!(
+        lacking.stdout.contains("1 originals are missing") && lacking.stdout.contains(name),
+        "{}",
+        lacking.stdout
+    );
+}
+
+#[cfg(not(windows))]
+#[test]
+fn a_backup_of_originals_on_the_disk_goes_to_a_storage_when_asked_and_else_to_the_disk() {
+    let Some(tool) = restic() else { return };
+    let cli = Cli::on_the_disk();
+    let repo = cli.dir.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    let s = Set { cli, tool, repo };
+    s.cli
+        .run(&["import", s.cli.src().to_str().unwrap(), "--library", "family"])
+        .ok();
+    s.cli.run(&["backup", "set", s.repo.to_str().unwrap()]).ok();
+    s.push();
+    let storage = Pretend::start();
+    let (access, key) = (storage.access("moved"), s.cli.dir.path().join("storage-key"));
+    fs::write(&key, format!("{}\n{}\n", access.key_id, *access.secret)).unwrap();
+
+    let count = s.cli.originals().len();
+    let target = s.copy("copy");
+    let from = [
+        "backup",
+        "restore",
+        "--from",
+        s.repo.to_str().unwrap(),
+        target.to_str().unwrap(),
+    ];
+    let to = ["--originals", "storage", "--endpoint", &access.endpoint];
+    let more = ["--bucket", &access.bucket, "--folder", "moved"];
+    let args = [&from[..], &to, &more, &["--key-file", key.to_str().unwrap()]].concat();
+    let tuning = "durable=0,password_memory_kib=64,password_passes=1,restore_wait_ms=1000";
+    let said = s
+        .cli
+        .run_with(&args, &[("FOTELA_DEBUG_TUNING", std::ffi::OsStr::new(tuning))])
+        .ok();
+    let sent = format!("in folder moved of bucket bucket: 0 were there, {count} were sent");
+    assert!(said.stdout.contains(&sent), "{}", said.stdout);
+    assert_eq!(storage.originals().len(), count);
+    assert_eq!(folder_files(&target.join("originals")), []);
+    on(&s.cli, &target, &["verify", "--full"]).ok();
+
+    // No terminal, and nobody said: to the disk, without a word.
+    storage.asked();
+    let disk = s.copy("copy2");
+    let said = s.restore(&disk, &[]).ok();
+    assert!(!said.stderr.contains("originals"), "{}", said.stderr);
+    assert_eq!(folder_files(&disk.join("originals")).len(), count);
+    on(&s.cli, &disk, &["verify", "--full"]).ok();
+    assert_eq!(storage.asked(), Vec::<String>::new());
 }
 
 #[test]
@@ -750,14 +985,15 @@ fn external_files_land_in_a_folder_per_library_under_external_to_and_the_origina
 
 #[test]
 fn a_restore_killed_at_either_point_leaves_a_folder_no_command_takes_for_a_data_directory() {
-    let Some(s) = Set::new(None) else { return };
-    let watched = s.cli.dir.path().join("phone");
-    fs::create_dir(&watched).unwrap();
-    s.cli
-        .run(&["watch", "add", watched.to_str().unwrap(), "--library", "family"])
-        .ok();
-    s.push();
     for point in ["backup.restored_files", "backup.restored_cut"] {
+        // A backup for each: a killed restore holds the copies of originals for ten minutes.
+        let Some(s) = Set::new(None) else { return };
+        let watched = s.cli.dir.path().join("phone");
+        fs::create_dir(&watched).unwrap();
+        s.cli
+            .run(&["watch", "add", watched.to_str().unwrap(), "--library", "family"])
+            .ok();
+        s.push();
         let target = s.copy(point);
         let crashed = s.cli.crash(
             point,

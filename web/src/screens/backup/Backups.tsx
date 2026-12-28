@@ -14,9 +14,13 @@ const UNSAFE = /["$`!]/;
 
 /** A command is the same in every language, so it is here and not in the catalogue. */
 const serveCommand = (dir: string): string => `fotela --data "${UNSAFE.test(dir) ? "<folder>" : dir}" serve`;
+/** `from`: the backup folder. */
+const restoreCommand = (from: string, backup: string, to: CopyStorage): string =>
+  `fotela backup restore "<new folder>" --from "${UNSAFE.test(from) ? "<backup folder>" : from}" --at ${backup} --originals storage --endpoint ${to.endpoint} --bucket ${to.bucket} --folder ${to.folder}${to.region === "auto" ? "" : ` --region ${to.region}`} --key-file <file with the key> --take-over`;
 
 type Running = NonNullable<Jobs["running"]>;
 type Last = Jobs["last"];
+type CopyStorage = NonNullable<NonNullable<NonNullable<Last["copy"]>["findings"]>["storage"]>;
 export const RESTORE_KINDS = ["look", "put_back", "copy"] as const;
 type Kind = (typeof RESTORE_KINDS)[number];
 
@@ -26,8 +30,9 @@ function Working({ running }: { running: Running }) {
   const { done, total } = running.progress;
   const bytes = running.kind === "copy" && running.step !== "check";
   const size = bytes ? formatBytes : formatNumber;
-  const title =
-    running.kind === "look" ? t("restore.looking") : running.kind === "put_back" ? t("restore.puttingBack") : running.step === "check" ? t("restore.checking") : t("restore.copying");
+  const copying =
+    running.step === "try" ? t("restore.trying") : running.step === "send" ? t("restore.sending") : running.step === "check" ? t("restore.checking") : t("restore.copying");
+  const title = running.kind === "look" ? t("restore.looking") : running.kind === "put_back" ? t("restore.puttingBack") : copying;
   return (
     <Row>
       <div className="flex w-full min-w-0 flex-col gap-2 py-1">
@@ -41,6 +46,9 @@ function Working({ running }: { running: Running }) {
         </div>
         <progress aria-label={title} className={`${progressBar} w-full`} {...(total > 0 ? { value: Math.min(done, total), max: total } : {})} />
         {running.kind === "look" ? <p className="text-sm text-muted">{t("restore.lookingHint")}</p> : null}
+        {running.step === "send" && running.storage !== undefined ? (
+          <p className="text-sm text-muted">{t("restore.sendingTo", { folder: running.storage.folder, bucket: running.storage.bucket })}</p>
+        ) : null}
       </div>
     </Row>
   );
@@ -171,41 +179,89 @@ function PutBack({ last, onRead, nameOf }: { last: NonNullable<Last["put_back"]>
   );
 }
 
-function Copied({ last, onRead, nameOf }: { last: NonNullable<Last["copy"]> } & End) {
+function Command({ children }: { children: string }) {
+  return (
+    <code translate="no" lang="en" className="block rounded bg-field px-3 py-2 text-sm break-words select-all">
+      {children}
+    </code>
+  );
+}
+
+/** `from`: the backup folder, for the command that goes on with a copy into a storage. */
+function Copied({ last, from, onRead, nameOf }: { last: NonNullable<Last["copy"]>; from: string } & End) {
   const read = <Button onClick={onRead}>{t("restore.done")}</Button>;
   const found = last.findings;
+  const to = found?.storage;
   if (found?.made !== true) {
+    const summary = <Said className="text-sm break-words">{last.summary}</Said>;
+    if (found === undefined || to === undefined) {
+      return (
+        <Ended good={false} title={t("restore.copyFailed")} actions={read}>
+          {summary}
+        </Ended>
+      );
+    }
     return (
-      <Ended good={false} title={t("restore.copyFailed")} actions={read}>
-        <Said className="text-sm break-words">{last.summary}</Said>
+      <Ended
+        good={false}
+        title={t("restore.copyFailed")}
+        actions={read}
+        more={
+          found.sent === true && found.backup_id !== undefined ? (
+            <Disclosure summary={t("restore.goOn")}>
+              <p className="text-sm">{t("restore.goOnHint")}</p>
+              <Command>{restoreCommand(from, found.backup_id, to)}</Command>
+            </Disclosure>
+          ) : undefined
+        }
+      >
+        {found.silent === true ? (
+          <p className="text-sm">{t("restore.stoppedSilent", { done: formatBytes(found.done ?? 0), total: formatBytes(found.total ?? 0) })}</p>
+        ) : (
+          summary
+        )}
+        <p className="text-sm text-muted">{found.sent === true ? t("restore.stays", { folder: to.folder, bucket: to.bucket }) : t("restore.nothingSent")}</p>
       </Ended>
     );
   }
   const errors = found.errors ?? 0;
   const left = found.external_not_restored ?? [];
   const aside = (found.watched ?? 0) > 0 || found.listening_set_aside === true;
+  const notSent = found.not_sent ?? [];
+  const unsent = found.not_sent_count ?? notSent.length;
+  // Of a copy into a storage, what is there says what "every file was checked" and the originals' own folder say of one into a folder.
+  const checked = found.not_checked != null ? t("restore.copyNotChecked") : to === undefined ? t("restore.copyChecked") : null;
   const said = [
-    errors > 0 ? t("restore.copyErrorsHint") : found.not_checked == null ? t("restore.copyChecked") : t("restore.copyNotChecked"),
+    errors > 0 ? t("restore.copyErrorsHint") : checked,
+    to === undefined ? null : t("restore.copyInStorage", { folder: to.folder, bucket: to.bucket }),
+    to === undefined ? null : unsent > 0 ? t("restore.restSized") : t("restore.eachSized"),
     found.complete === false ? t("restore.copyNotComplete") : null,
     aside ? t("restore.copyAside") : null,
     found.search_helper_set_aside === true ? t("restore.copySearch") : null,
     found.workers_set_aside === true ? t("restore.copyWorkers") : null,
     found.sign_in_set_aside === true ? t("restore.copySignIn") : null,
-    found.originals_set_aside === true ? t("restore.copyOriginals") : null,
+    found.originals_set_aside === true && to === undefined ? t("restore.copyOriginals") : null,
     left.length > 0 ? t("restore.copyExternal", { libraries: left.map(nameOf).join(", ") }) : null,
   ];
   return (
     <Ended
-      good={errors === 0}
-      title={errors > 0 ? t("restore.copyErrors", { count: errors }) : t("restore.copyReady")}
+      good={errors === 0 && unsent === 0}
+      title={errors > 0 ? t("restore.copyErrors", { count: errors }) : unsent > 0 ? t("restore.notSent", { count: unsent }) : t("restore.copyReady")}
       actions={read}
       more={
-        <Disclosure summary={t("restore.openCopy")}>
-          <p className="text-sm">{t("restore.openCopyHint")}</p>
-          <code translate="no" lang="en" className="block rounded bg-field px-3 py-2 text-sm break-words select-all">
-            {serveCommand(found.dir)}
-          </code>
-        </Disclosure>
+        <>
+          <Files shown={notSent.length} count={unsent}>
+            {notSent.map((one) => (
+              <File key={`${one.library}/${one.file}`} library={nameOf(one.library)} file={one.file}>
+                <span>{one.wrong === "damaged" ? t("restore.sentDamaged") : t("restore.sentMissing")}</span>
+              </File>
+            ))}
+          </Files>
+          <Disclosure summary={t("restore.openCopy")}>
+            <p className="text-sm">{t("restore.openCopyHint")}</p>
+            <Command>{serveCommand(found.dir)}</Command>
+          </Disclosure>
+        </>
       }
     >
       <p translate="no" className="break-all">
@@ -230,9 +286,11 @@ function latest(last: Last): { kind: Kind; finished: string } | undefined {
     .sort((a, b) => (a.finished < b.finished ? 1 : -1))[0];
 }
 
-function Work({ jobs, nameOf }: { jobs: Jobs; nameOf: (slug: string) => string }) {
+function Work({ jobs, from, nameOf }: { jobs: Jobs; from: string; nameOf: (slug: string) => string }) {
   const [read, setRead] = useReadJob();
   const look = useBackupLook();
+  // A putting back or a copy goes on beside the other jobs, and none of ours starts meanwhile.
+  if (jobs.beside !== undefined) return <Working running={jobs.beside} />;
   if (jobs.running !== undefined && isOurs(jobs.running.kind)) return <Working running={jobs.running} />;
   const end = latest(jobs.last);
   if (end === undefined || end.finished === read) return null;
@@ -252,7 +310,7 @@ function Work({ jobs, nameOf }: { jobs: Jobs; nameOf: (slug: string) => string }
     case "put_back":
       return <PutBack last={last as NonNullable<Last["put_back"]>} {...rest} />;
     case "copy":
-      return <Copied last={last as NonNullable<Last["copy"]>} {...rest} />;
+      return <Copied last={last as NonNullable<Last["copy"]>} from={from} {...rest} />;
   }
 }
 
@@ -303,8 +361,8 @@ function One({ one }: { one: OneBackup }) {
   );
 }
 
-/** The backups of the folder that is set. `onRestore` opens the dialog. */
-export function Backups({ list, jobs, libraries, onRestore }: { list: List | undefined; jobs: Jobs | undefined; libraries: Library[]; onRestore: () => void }) {
+/** The backups of the folder that is set, `dir`. `onRestore` opens the dialog. */
+export function Backups({ dir, list, jobs, libraries, onRestore }: { dir: string; list: List | undefined; jobs: Jobs | undefined; libraries: Library[]; onRestore: () => void }) {
   const [all, setAll] = useState(false);
   const backups = list?.backups ?? [];
   const shown = all ? backups : backups.slice(0, NEWEST);
@@ -316,7 +374,7 @@ export function Backups({ list, jobs, libraries, onRestore }: { list: List | und
       foot={backups.length > 1 ? t("restore.note") : undefined}
       action={
         backups.length > 0 ? (
-          <Button variant="bare" className="min-h-11 px-3 rail:min-h-9" disabled={jobs?.running !== undefined} onClick={onRestore}>
+          <Button variant="bare" className="min-h-11 px-3 rail:min-h-9" disabled={jobs?.running !== undefined || jobs?.beside !== undefined} onClick={onRestore}>
             {t("restore.open")}
           </Button>
         ) : undefined
@@ -324,7 +382,7 @@ export function Backups({ list, jobs, libraries, onRestore }: { list: List | und
     >
       {jobs === undefined ? null : (
         <div className="empty:hidden min-w-0 overflow-hidden rounded-xl border border-line bg-surface" aria-live="polite">
-          <Work jobs={jobs} nameOf={nameOf} />
+          <Work jobs={jobs} from={dir} nameOf={nameOf} />
         </div>
       )}
       <Rows>

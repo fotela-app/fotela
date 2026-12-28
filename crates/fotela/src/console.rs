@@ -3,9 +3,9 @@
 //! `/api/admin/`. Every one is an `Administrator` entry of the route table.
 //!
 //! A long job (a backup, a scan, a verify, emptying the trash, downloading the
-//! search model) runs one at a
-//! time, server-wide: a second start while one runs is refused with a
-//! sentence naming the one that runs.
+//! search model) runs one at a time, server-wide: a second start while one runs
+//! is refused with a sentence naming the one that runs. Putting files back from
+//! a backup, or copying one, is the job beside them ([`Jobs::begin_beside`]).
 //! The desk keeps what runs, how far it has come, and how the last job of
 //! each kind ended. What a job does is its own module's; the desk only
 //! knows that it runs. A change to what `serve` built at startup (a watched
@@ -69,6 +69,8 @@ struct Running {
     total: u64,
     /// What it is doing now, for a job of more than one part.
     step: Option<&'static str>,
+    /// Of a copy into a storage: its bucket and the folder there.
+    storage: Option<(String, String)>,
 }
 
 impl Running {
@@ -104,6 +106,9 @@ struct Last {
 #[derive(Default)]
 struct Now {
     running: Option<Running>,
+    /// Putting files back or copying a backup, which may take days and keeps nothing else waiting.
+    /// What works on the same files or the same backup folder asks the backup desk (`Known::busy`).
+    beside: Option<Running>,
     /// Changes being made now. They do not keep one another out: each is a
     /// job of the writer thread, which makes them one after the other.
     changes: usize,
@@ -113,7 +118,24 @@ struct Now {
 /// What a job that may not start while a change is made is told.
 const CHANGING: &str = "the server's settings are being changed; try again in a moment";
 
-/// One long job at a time, server-wide, and how the last of each kind ended.
+/// Where a job is written down while it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Desk,
+    Beside,
+}
+
+impl Now {
+    fn at(&mut self, place: Place) -> &mut Option<Running> {
+        match place {
+            Place::Desk => &mut self.running,
+            Place::Beside => &mut self.beside,
+        }
+    }
+}
+
+/// One long job at a time, server-wide, with putting files back or a copy beside it, and how the last
+/// of each kind ended.
 #[derive(Default)]
 pub(crate) struct Jobs {
     now: Mutex<Now>,
@@ -135,6 +157,16 @@ impl Jobs {
     /// Take the desk for a job of `kind`, about `library` when it is about
     /// one. `Err`: the sentence that names the job that runs.
     pub(crate) fn begin(self: &Arc<Self>, kind: Kind, library: Option<String>) -> Result<Ticket, String> {
+        self.begin_at(Place::Desk, kind, library)
+    }
+
+    /// Begin a job that keeps no other waiting. It is refused as [`Jobs::begin`] is, and leaves the
+    /// desk free. One at a time.
+    pub(crate) fn begin_beside(self: &Arc<Self>, kind: Kind) -> Result<Ticket, String> {
+        self.begin_at(Place::Beside, kind, None)
+    }
+
+    fn begin_at(self: &Arc<Self>, place: Place, kind: Kind, library: Option<String>) -> Result<Ticket, String> {
         let mut now = self.now();
         if let Some(running) = &now.running {
             return Err(running.sentence());
@@ -142,16 +174,21 @@ impl Jobs {
         if now.changes > 0 {
             return Err(CHANGING.into());
         }
-        now.running = Some(Running {
+        if let Some(there) = now.at(place) {
+            return Err(there.sentence());
+        }
+        *now.at(place) = Some(Running {
             kind,
             library,
             started: time_now(),
             done: 0,
             total: 0,
             step: None,
+            storage: None,
         });
         Ok(Ticket {
             jobs: self.clone(),
+            place,
             ended: false,
         })
     }
@@ -169,22 +206,26 @@ impl Jobs {
         Ok(Hold(self.clone()))
     }
 
-    /// What `GET /api/admin/jobs` answers: `running` while a job runs, and
-    /// `last`, by kind, how the last of each ended.
+    /// What `GET /api/admin/jobs` answers: `running` while a job runs, `beside`
+    /// while files are put back or a backup is copied, and `last`, by kind, how the last of each ended.
     pub(crate) fn answer(&self) -> serde_json::Value {
         let now = self.now();
         let mut out = serde_json::json!({ "last": {} });
-        if let Some(r) = &now.running {
-            out["running"] = serde_json::json!({
+        for (name, job) in [("running", &now.running), ("beside", &now.beside)] {
+            let Some(r) = job else { continue };
+            out[name] = serde_json::json!({
                 "kind": r.kind.name(),
                 "started": r.started,
                 "progress": { "done": r.done, "total": r.total },
             });
             if let Some(step) = r.step {
-                out["running"]["step"] = step.into();
+                out[name]["step"] = step.into();
             }
             if let Some(slug) = &r.library {
-                out["running"]["library"] = slug.as_str().into();
+                out[name]["library"] = slug.as_str().into();
+            }
+            if let Some((bucket, folder)) = &r.storage {
+                out[name]["storage"] = serde_json::json!({ "bucket": bucket, "folder": folder });
             }
         }
         for (kind, l) in &now.last {
@@ -214,9 +255,9 @@ impl Jobs {
         failed.map(|(kind, last)| (*kind, last.finished)).max_by_key(|(_, at)| *at)
     }
 
-    fn end(&self, ok: bool, summary: String, findings: Option<serde_json::Value>) {
+    fn end(&self, place: Place, ok: bool, summary: String, findings: Option<serde_json::Value>) {
         let mut now = self.now();
-        if let Some(r) = now.running.take() {
+        if let Some(r) = now.at(place).take() {
             let last = Last {
                 library: r.library,
                 started: r.started,
@@ -235,21 +276,29 @@ impl Jobs {
 /// job as abandoned, so the desk is never held by a job that is gone.
 pub(crate) struct Ticket {
     jobs: Arc<Jobs>,
+    place: Place,
     ended: bool,
 }
 
 impl Ticket {
     /// How far the job has come: `done` of `total`, in its own unit.
     pub(crate) fn progress(&self, done: u64, total: u64) {
-        if let Some(r) = self.jobs.now().running.as_mut() {
+        if let Some(r) = self.jobs.now().at(self.place) {
             (r.done, r.total) = (done, total);
         }
     }
 
     /// What the job does from now on, with its own count.
     pub(crate) fn step(&self, step: &'static str, done: u64, total: u64) {
-        if let Some(r) = self.jobs.now().running.as_mut() {
+        if let Some(r) = self.jobs.now().at(self.place) {
             (r.step, r.done, r.total) = (Some(step), done, total);
+        }
+    }
+
+    /// The job writes into this folder of this bucket.
+    pub(crate) fn storage(&self, bucket: String, folder: String) {
+        if let Some(r) = self.jobs.now().at(self.place) {
+            r.storage = Some((bucket, folder));
         }
     }
 
@@ -257,7 +306,7 @@ impl Ticket {
     /// and nothing is kept of it.
     pub(crate) fn withdraw(mut self) {
         self.ended = true;
-        self.jobs.now().running = None;
+        *self.jobs.now().at(self.place) = None;
     }
 
     /// The job ended: whether it did what it was for, and what to tell a person.
@@ -268,14 +317,14 @@ impl Ticket {
     /// As [`Ticket::end`], with what the job found for a person to look at.
     pub(crate) fn end_with(mut self, ok: bool, summary: String, findings: Option<serde_json::Value>) {
         self.ended = true;
-        self.jobs.end(ok, summary, findings);
+        self.jobs.end(self.place, ok, summary, findings);
     }
 }
 
 impl Drop for Ticket {
     fn drop(&mut self) {
         if !self.ended {
-            self.jobs.end(false, "the job was abandoned".into(), None);
+            self.jobs.end(self.place, false, "the job was abandoned".into(), None);
         }
     }
 }
@@ -510,6 +559,37 @@ mod tests {
         jobs.begin(Kind::Backup, None)
             .expect("the desk is free again")
             .end(true, "".into());
+    }
+
+    #[test]
+    fn a_job_beside_the_desk_keeps_nobody_waiting_and_its_end_is_kept_whatever_runs_then() {
+        let jobs = Arc::new(Jobs::default());
+        let busy = jobs.begin(Kind::Backup, None).unwrap();
+        assert_eq!(jobs.begin_beside(Kind::PutBack).err().unwrap(), "a backup is running");
+        busy.withdraw();
+        let beside = jobs.begin_beside(Kind::PutBack).unwrap();
+        beside.progress(1, 4);
+        assert_eq!(
+            jobs.begin_beside(Kind::PutBack).err().unwrap(),
+            "missing files are being put back"
+        );
+        drop(jobs.hold().expect("a change is made meanwhile"));
+        let backup = jobs.begin(Kind::Backup, None).expect("a backup is made meanwhile");
+        backup.progress(2, 3);
+        let answer = jobs.answer();
+        assert_eq!(answer["running"]["kind"], "backup");
+        assert_eq!(answer["running"]["progress"], serde_json::json!({ "done": 2, "total": 3 }));
+        assert_eq!(answer["beside"]["kind"], "put_back");
+        assert_eq!(answer["beside"]["progress"], serde_json::json!({ "done": 1, "total": 4 }));
+
+        let left = serde_json::json!({ "left_count": 1 });
+        beside.end_with(false, "3 put back, 1 not".into(), Some(left.clone()));
+        let answer = jobs.answer();
+        assert!(answer.get("beside").is_none(), "{answer}");
+        assert_eq!(answer["last"]["put_back"]["findings"], left);
+        assert_eq!(answer["running"]["kind"], "backup", "the other one goes on");
+        backup.end(true, "complete; 0 problems".into());
+        assert_eq!(jobs.answer()["last"]["backup"]["ok"], true);
     }
 
     #[test]

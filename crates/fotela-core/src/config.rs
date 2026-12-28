@@ -23,7 +23,8 @@
 //! [`MetaStore::put_doc`]: fotela_store::MetaStore::put_doc
 
 use crate::{Error, Instance, Result};
-use fotela_store::DocScope;
+use fotela_store::s3::{Access, Key};
+use fotela_store::{DocScope, ORIGINALS_KEY};
 use std::collections::BTreeSet;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -414,10 +415,28 @@ pub struct OriginalsSettings {
     /// The folder in the bucket.
     pub folder: String,
     /// The file its key is in, not in `config.toml`, which goes into backups: the key's id on the
-    /// first line and its secret on the second.
+    /// first line and its secret on the second. Or [`ORIGINALS_KEY`], the sealed document.
     pub key_file: PathBuf,
     /// How many gigabytes of originals may wait to be moved, where whoever runs the server has said.
     pub waiting_gb: Option<u64>,
+}
+
+impl OriginalsSettings {
+    /// The key is a document of the data directory itself.
+    pub fn has_key_inside(&self) -> bool {
+        self.key_file.as_os_str() == ORIGINALS_KEY
+    }
+
+    pub(crate) fn access(&self, (key_id, secret): Key) -> Access {
+        Access {
+            endpoint: self.endpoint.clone(),
+            region: self.region.clone(),
+            bucket: self.bucket.clone(),
+            folder: self.folder.clone(),
+            key_id,
+            secret,
+        }
+    }
 }
 
 /// The `[originals]` table of `table`, when there is one. A key it does not know is an error, as for
@@ -438,7 +457,7 @@ fn originals_of(table: &toml::Table) -> Result<Option<OriginalsSettings>> {
         (None, None) => Err(damaged(format!("[originals] has no {key}"))),
     };
     let key_file = PathBuf::from(text("key_file", None)?);
-    if !key_file.is_absolute() {
+    if !key_file.is_absolute() && key_file.as_os_str() != ORIGINALS_KEY {
         return Err(damaged("[originals] key_file is not an absolute path"));
     }
     let waiting_gb = match originals.get("waiting_gb") {
@@ -454,6 +473,45 @@ fn originals_of(table: &toml::Table) -> Result<Option<OriginalsSettings>> {
         key_file,
         waiting_gb,
     }))
+}
+
+/// The `[originals]` table that says `settings`.
+fn originals_table(settings: &OriginalsSettings) -> Result<toml::Value> {
+    let key_file = (settings.key_file.to_str())
+        .ok_or_else(|| Error::Rejected(format!("{}: the name is not UTF-8", settings.key_file.display())))?;
+    let texts = [
+        ("endpoint", settings.endpoint.as_str()),
+        ("region", &settings.region),
+        ("bucket", &settings.bucket),
+        ("folder", &settings.folder),
+        ("key_file", key_file),
+    ];
+    let mut table: toml::Table = texts.into_iter().map(|(key, text)| (key.to_owned(), text.into())).collect();
+    if let Some(gb) = settings.waiting_gb {
+        table.insert("waiting_gb".into(), toml::Value::Integer(gb as i64));
+    }
+    Ok(table.into())
+}
+
+/// `settings` as they are read once they were written.
+pub(crate) fn checked_originals(settings: &OriginalsSettings) -> Result<OriginalsSettings> {
+    let table = toml::Table::from_iter([(ORIGINALS.to_owned(), originals_table(settings)?)]);
+    originals_of(&table)?.ok_or_else(|| damaged("[originals] was not written"))
+}
+
+/// The `[originals]` table of a `config.toml` that is in no data directory yet.
+pub(crate) fn originals_settings_in(bytes: &[u8]) -> Result<Option<OriginalsSettings>> {
+    found_in(bytes, ORIGINALS, originals_of)
+}
+
+/// The file `bytes` with the `[originals]` table `settings`, or without one.
+pub(crate) fn with_originals(bytes: &[u8], settings: Option<&OriginalsSettings>) -> Result<Vec<u8>> {
+    let (head, mut table) = parse(bytes)?;
+    table.remove(ORIGINALS);
+    if let Some(settings) = settings {
+        table.insert(ORIGINALS.to_owned(), originals_table(settings)?);
+    }
+    render(&head, &table)
 }
 
 /// What `table` fixes: its `[fixed]` table, and with `[operator]` also where `serve` listens. That is
@@ -605,6 +663,14 @@ impl Instance {
         match self.meta().get_doc(&DocScope::Instance, CONFIG)? {
             None => Ok(None),
             Some(bytes) => serve_of(&parse(&bytes)?.1),
+        }
+    }
+
+    /// The `[originals]` table of `config.toml`, when there is one.
+    pub(crate) fn originals_settings(&self) -> Result<Option<OriginalsSettings>> {
+        match self.meta().get_doc(&DocScope::Instance, CONFIG)? {
+            Some(bytes) => originals_settings_in(&bytes),
+            None => Ok(None),
         }
     }
 
@@ -1000,14 +1066,19 @@ mod tests {
     #[test]
     fn originals_are_read_whole_and_what_is_not_known_or_missing_is_an_error() {
         let read = |text: &str| found_in(text.as_bytes(), ORIGINALS, originals_of);
-        let whole = "[originals]\nendpoint = \"https://s3.example\"\nbucket = \"photos\"\nkey_file = \"/etc/key\"\n";
+        let key = if cfg!(windows) { "C:/etc/key" } else { "/etc/key" };
+        let whole = &format!("[originals]\nendpoint = \"https://s3.example\"\nbucket = \"photos\"\nkey_file = \"{key}\"\n");
         assert_eq!(read("").unwrap(), None);
         let found = read(whole).unwrap().unwrap();
         assert_eq!((found.region.as_str(), found.folder.as_str()), ("auto", "fotela"));
+        assert!(!found.has_key_inside());
+        let inside = whole.replace(key, "originals-key");
+        assert!(read(&inside).unwrap().unwrap().has_key_inside());
         for (text, why) in [
             (format!("{whole}buckets = \"x\"\n"), "buckets"),
             (whole.replace("bucket = \"photos\"\n", ""), "has no bucket"),
-            (whole.replace("/etc/key", "key"), "not an absolute path"),
+            (whole.replace(key, "key"), "not an absolute path"),
+            (whole.replace(key, "./originals-key"), "not an absolute path"),
             (whole.replace("\"photos\"", "7"), "bucket is not a string"),
             (whole.replace("[originals]", "[originals"), "cannot be read"),
         ] {

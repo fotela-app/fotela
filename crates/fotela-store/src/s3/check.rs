@@ -6,8 +6,10 @@ use std::time::{Duration, Instant};
 
 use ring::rand::{SecureRandom, SystemRandom};
 
-use super::{Client, Fault, Put, Result, digest, hex};
+use super::{Cause, Client, Fault, Put, Result, digest, hex};
 
+/// What the names of a check's own folders begin with. One that was killed leaves its folder.
+pub(crate) const CHECKS: &str = "fotela-check-";
 /// About how much a check sends, and it reads as much again.
 pub const SENDS: u64 = 60 << 20;
 /// The least a storage takes for a part that is not the last.
@@ -31,6 +33,8 @@ pub struct Finding {
     pub grade: Grade,
     /// More about it, or nothing.
     pub detail: String,
+    /// For an answer that was a refusal: of what.
+    pub cause: Option<Cause>,
 }
 
 /// An answer to one question: how good it is, and more about it.
@@ -328,17 +332,20 @@ impl Check<'_> {
 
 type Question = (&'static str, fn(&Check) -> Told);
 
+const KEEPS: Question = ("A file that is there is not replaced", |c| c.not_replaced());
+const KEEPS_LARGE: Question = ("A large file does not replace one that is there", |c| {
+    c.parts_do_not_replace()
+});
+
 const QUESTIONS: &[Question] = &[
     ("A file is made and read back", |c| c.made_and_read()),
-    ("A file that is there is not replaced", |c| c.not_replaced()),
+    KEEPS,
     ("A file damaged on the way is refused", |c| c.damage()),
     ("A piece is read from the middle of a file", |c| c.pieces()),
     ("The length of a file is told, and that one is absent", |c| c.lengths()),
     ("A file cut off half way leaves nothing", |c| c.cut_off()),
     ("A large file is sent in parts", |c| c.in_parts()),
-    ("A large file does not replace one that is there", |c| {
-        c.parts_do_not_replace()
-    }),
+    KEEPS_LARGE,
     ("Parts of a file that is given up are found and removed", |c| {
         c.parts_given_up()
     }),
@@ -351,19 +358,44 @@ const QUESTIONS: &[Question] = &[
 /// Asks one question after the other and hands each finding to `say`. Ends when the storage lets
 /// nobody in with this key, and at the first fault that is no answer; what was made is removed in any case, and an error of that is told last.
 pub fn check(client: &Client, late: Duration, say: &mut dyn FnMut(Finding)) -> Result<()> {
+    ask_all(client, late, QUESTIONS, say)
+}
+
+/// Asks in a few seconds the one thing that sending originals into a folder others may have relies
+/// on. The answer, where the storage does not do it.
+pub fn check_that_none_is_replaced(client: &Client) -> Result<Option<Finding>> {
+    let mut wrong = None;
+    ask_all(client, Duration::ZERO, &[KEEPS, KEEPS_LARGE], &mut |found| {
+        if found.grade == Grade::Bad {
+            wrong.get_or_insert(found);
+        }
+    })?;
+    Ok(wrong)
+}
+
+fn ask_all(client: &Client, late: Duration, questions: &[Question], say: &mut dyn FnMut(Finding)) -> Result<()> {
     let check = Check {
         client,
-        folder: format!("fotela-check-{}", hex(&random(6))),
+        folder: format!("{CHECKS}{}", hex(&random(6))),
         late,
     };
     // A wrong key or bucket says nothing about the storage, and would fail every question.
     client.list(Some(&check.folder)).next().transpose()?;
-    let asked = QUESTIONS.iter().try_for_each(|(what, ask)| {
+    let asked = questions.iter().try_for_each(|(what, ask)| {
+        let mut cause = None;
         let (grade, detail) = match ask(&check) {
-            Err(fault @ (Fault::Refused { .. } | Fault::Missing | Fault::Strange(_))) => (Grade::Bad, fault.to_string()),
+            Err(fault @ (Fault::Refused { .. } | Fault::Missing | Fault::Strange(_))) => {
+                cause = Cause::of(&fault);
+                (Grade::Bad, fault.to_string())
+            }
             other => other?,
         };
-        say(Finding { what, grade, detail });
+        say(Finding {
+            what,
+            grade,
+            detail,
+            cause,
+        });
         Ok(())
     });
     asked.and(check.tidy())

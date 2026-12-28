@@ -4,12 +4,13 @@
 
 use crate::common;
 use common::*;
-use fotela_core::backup::{self, Copying, Listed, Look, PutBack, Target};
+use fotela_core::backup::{self, CopyTo, Copying, Listed, Look, PutBack, Target};
 use fotela_core::upload::{UploadId, UploadOutcome, UploadState};
 use fotela_core::watch::config::Named;
 use fotela_core::{Changes, Env, Error, Instance, Resolved, ScanOptions, StorageOptions, VerifyOptions, Writer, trash};
 use fotela_protocol::{ContentHash, InstanceId, Op};
 use fotela_store::backup::BackupTool;
+use fotela_store::s3::pretend::Pretend;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -97,6 +98,60 @@ impl World {
         self.sb.sidecar_files()[n].clone()
     }
 
+    /// The storage and the name there of the original at `file`, when it lies there.
+    fn there(&self, file: &Path) -> Option<(&Pretend, String)> {
+        let storage = self.sb.storage.as_ref().filter(|_| !file.exists())?;
+        let end = format!("/{}", file.file_name().unwrap().to_str().unwrap());
+        let name = storage.originals().into_iter().find(|name| name.ends_with(&end))?;
+        Some((storage, name))
+    }
+
+    /// Removes the original at `file`, where it lies.
+    fn lose(&self, file: &Path) {
+        match self.there(file) {
+            Some((storage, name)) => storage.set_file(&name, None),
+            None => fs::remove_file(file).unwrap(),
+        }
+    }
+
+    /// Has the original at `file` hold `bytes`, where it lies.
+    fn write(&self, file: &Path, bytes: &[u8]) {
+        match self.there(file) {
+            Some((storage, name)) => storage.set_file(&name, Some(bytes)),
+            None => fs::write(file, bytes).unwrap(),
+        }
+    }
+
+    /// Other bytes of the same length in the original at `file`.
+    fn spoil(&self, file: &Path) {
+        let mut bytes = match self.there(file) {
+            Some((storage, name)) => storage.file(&name).unwrap(),
+            None => fs::read(file).unwrap(),
+        };
+        for b in bytes.iter_mut().rev().take(8) {
+            *b ^= 0xff;
+        }
+        self.write(file, &bytes);
+    }
+
+    /// Has the original at `file` in the data directory, as an import that was cut off leaves it:
+    /// nothing moves an original that no sidecar names.
+    fn keep_here(&self, file: &Path) {
+        if let Some((storage, name)) = self.there(file) {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, storage.file(&name).unwrap()).unwrap();
+            storage.set_file(&name, None);
+        }
+    }
+
+    /// How many originals the library has, where they lie.
+    fn originals_held(&self) -> usize {
+        match &self.sb.storage {
+            Some(storage) => storage.originals().len(),
+            None => list(&self.sb.data().join("originals")).len(),
+        }
+    }
+
     fn look(&self, full: bool) -> Look {
         let target = self.target();
         let writer = Writer::start(self.open());
@@ -107,7 +162,7 @@ impl World {
     }
 
     /// Put back through a writer, as `serve` does; the writer goes on afterwards.
-    fn put_back(&self, look: Look) -> PutBack {
+    fn put_back(&self, mut look: Look) -> PutBack {
         let target = self.target();
         let writer = Writer::start(self.open());
         let report = look.put_back(&target, &writer, &|_, _| {}, &AtomicBool::new(false)).unwrap();
@@ -124,15 +179,6 @@ impl World {
         let report = self.open().verify(None, VerifyOptions { full: true }).unwrap();
         assert!(report.errors.is_empty(), "{:?}", report.errors);
     }
-}
-
-/// Other bytes of the same length.
-fn spoil(path: &Path) {
-    let mut bytes = fs::read(path).unwrap();
-    for b in bytes.iter_mut().rev().take(8) {
-        *b ^= 0xff;
-    }
-    fs::write(path, bytes).unwrap();
 }
 
 #[test]
@@ -155,38 +201,49 @@ fn a_backup_with_external_files_says_what_it_holds_is_copied_whole_and_puts_noth
     // A copy is a library of its own, with its index in it.
     let (to, theirs) = (w.sb.dir.path().join("copy"), w.sb.dir.path().join("theirs"));
     let last = std::sync::Mutex::new(backup::Progress::default());
-    let report = w
-        .target()
-        .copy(
-            &at,
-            &to,
-            Some(&theirs),
-            &Copying {
-                progress: &|p| *last.lock().unwrap() = p,
-                stop: &AtomicBool::new(false),
-            },
-        )
-        .unwrap();
+    let asked = CopyTo {
+        at: &at,
+        target: &to,
+        external_to: Some(&theirs),
+        storage: None,
+    };
+    let how = Copying {
+        waiting: &|_| {},
+        progress: &|p| *last.lock().unwrap() = p,
+        stop: &AtomicBool::new(false),
+    };
+    let report = w.target().prepare_copy(asked, how.stop).unwrap().make(&how).unwrap();
     assert!(report.verify.ok(), "{report:?}");
     assert_eq!(report.not_checked, None);
     let last = last.into_inner().unwrap();
     assert!(last.files_total > 0 && last.files_done == last.files_total, "{last:?}");
     assert!(to.join("db/index.db").exists());
     assert_eq!(fs::read(theirs.join("shared/theirs.jpg")).unwrap(), photo(50));
-    assert_eq!(list(&to.join("originals")).len(), list(&w.sb.data().join("originals")).len());
+    assert_eq!(list(&to.join("originals")).len(), w.originals_held());
 
     // One that is stopped says so and leaves no library behind.
     let to = w.sb.dir.path().join("stopped");
     let how = Copying {
+        waiting: &|_| {},
         progress: &|_| {},
         stop: &AtomicBool::new(true),
     };
-    assert!(w.target().copy(&at, &to, None, &how).is_err(), "a stopped copy");
+    let asked = CopyTo {
+        at: &at,
+        target: &to,
+        external_to: None,
+        storage: None,
+    };
+    let made = w
+        .target()
+        .prepare_copy(asked, how.stop)
+        .map(|prepared| prepared.make(&how).is_ok());
+    assert!(!matches!(made, Ok(true)), "a stopped copy");
     assert!(Instance::open(&to, w.env()).is_err(), "a stopped copy left a library");
 
     // An external library's lost file is not looked for.
     fs::remove_file(w.sb.external().join("theirs.jpg")).unwrap();
-    fs::remove_file(w.original(0)).unwrap();
+    w.lose(&w.original(0));
     let before = folder_snapshot(&w.sb.external());
     let look = w.look(true);
     assert_eq!(look.lost().len(), 1, "{:?}", look.lost());
@@ -222,10 +279,10 @@ fn a_look_finds_what_is_lost_and_changes_nothing_and_it_is_put_back_byte_for_byt
     let (before, dump) = (w.truth(), w.open().dump().unwrap());
     let [a, b, c, d] = [0, 1, 2, 3].map(|n| w.original(n));
     let sidecar = w.sidecar(0);
-    fs::remove_file(a).unwrap();
-    spoil(&b);
-    fs::write(c, b"short").unwrap();
-    fs::remove_file(d).unwrap();
+    w.lose(&a);
+    w.spoil(&b);
+    w.write(&c, b"short");
+    w.lose(&d);
     fs::remove_file(sidecar).unwrap();
     let damaged = w.truth();
     // Bytes of the right length are found wrong only by reading them.
@@ -254,7 +311,7 @@ fn damage_that_was_backed_up_is_passed_over_for_an_older_backup() {
     let Some(w) = World::new(false) else { return };
     w.push();
     let before = w.truth();
-    spoil(&w.original(0));
+    w.spoil(&w.original(0));
     // The size is the same, so only the bytes that come out tell.
     w.push();
     let look = w.look(true);
@@ -272,7 +329,7 @@ fn a_file_in_no_backup_is_named_and_stays_lost() {
     let before = w.sb.original_files();
     w.open().import("family", &w.sb.src()).unwrap();
     let late = w.sb.original_files().into_iter().find(|p| !before.contains(p)).unwrap();
-    fs::remove_file(late).unwrap();
+    w.lose(&late);
     let look = w.look(false);
     assert_eq!((look.lost().len(), look.held()), (1, 0));
     assert_eq!(look.lost()[0].backup, None);
@@ -287,7 +344,7 @@ fn what_was_purged_after_the_look_does_not_come_back() {
     w.push();
     let victim = w.sb.asset_ids()[0].clone();
     for _ in 0..4 {
-        fs::remove_file(w.original(0)).unwrap();
+        w.lose(&w.original(0));
     }
     let look = w.look(false);
     assert_eq!(look.held(), 4);
@@ -368,7 +425,7 @@ fn metadata_and_photo_lost_before_a_rebuild_both_come_back() {
     for _ in 0..2 {
         let key = w.sb.sidecars()[0].clone();
         fs::remove_file(w.sidecar(0)).unwrap();
-        fs::remove_file(w.sb.original_of(&key)).unwrap();
+        w.lose(&w.sb.original_of(&key));
     }
     rebuild(&w);
     let look = w.look(false);
@@ -465,7 +522,9 @@ fn an_original_an_interrupted_upload_left_is_the_sweeps_and_not_taken_for_a_lost
     let before = w.sb.sidecars();
     w.open().import("family", &w.sb.src()).unwrap();
     let late = w.sb.sidecars().iter().position(|p| !before.contains(p)).unwrap();
+    let original = w.sb.original_of(&w.sb.sidecars()[late]);
     fs::remove_file(w.sidecar(late)).unwrap();
+    w.keep_here(&original);
     rebuild(&w);
     let inst = w.open();
     let desk = inst.upload_desk();
@@ -573,7 +632,7 @@ fn metadata_given_up_still_comes_back_for_a_photo_that_is_here_and_not_for_one_t
     let before = w.truth();
     let key = w.sb.sidecars()[1].clone();
     fs::remove_file(w.sidecar(1)).unwrap();
-    fs::remove_file(w.sb.original_of(&key)).unwrap();
+    w.lose(&w.sb.original_of(&key));
     fs::remove_file(w.sidecar(0)).unwrap();
     rebuild(&w);
     let begun = w.open().backup_begin().unwrap().accept_gone(true);
@@ -615,7 +674,7 @@ fn a_reader_beside_sees_the_photo_come_back_and_no_old_position_goes_on() {
     w.push();
     fs::remove_file(w.sidecar(0)).unwrap();
     rebuild(&w);
-    let (look, target) = (w.look(false), w.target());
+    let (mut look, target) = (w.look(false), w.target());
     let inst = w.open();
     let viewer = fotela_core::Viewer::beside(&inst).unwrap();
     let photos = || viewer.library_counts().unwrap()[0].assets;
@@ -639,12 +698,12 @@ fn a_reader_beside_sees_the_photo_come_back_and_no_old_position_goes_on() {
 fn a_putting_back_without_the_backup_folder_or_under_look_only_changes_nothing_and_the_next_puts_all_back() {
     let Some(w) = World::new(false) else { return };
     w.push();
-    fs::remove_file(w.original(0)).unwrap();
+    w.lose(&w.original(0));
     fs::remove_file(w.sidecar(1)).unwrap();
     let before = w.truth();
 
     // The folder is gone: that ends the putting back, and not the writer.
-    let look = w.look(false);
+    let mut look = w.look(false);
     let away = w.sb.dir.path().join("away");
     fs::rename(w.folder(), &away).unwrap();
     let (target, writer) = (w.target(), Writer::start(w.open()));
@@ -656,7 +715,7 @@ fn a_putting_back_without_the_backup_folder_or_under_look_only_changes_nothing_a
     fs::rename(&away, w.folder()).unwrap();
 
     // Look only began after the look.
-    let look = w.look(false);
+    let mut look = w.look(false);
     let (target, writer) = (w.target(), Writer::start(w.open()));
     let throw = |on| {
         writer.run(move |inst| {

@@ -2,9 +2,11 @@
 //! folder, while no server runs. Brief 05.
 
 use crate::{Failure, env, human_bytes, print};
-use clap::Subcommand;
-use fotela_core::Instance;
-use fotela_core::backup::{Progress, Report, Setup, Step};
+use clap::{Subcommand, ValueEnum};
+use fotela_core::backup::{
+    Copying, InStorage, OriginalsPlace, OriginalsTo, Progress, Report, RestoreOptions, Setup, Step, ToStorage, Whose,
+};
+use fotela_core::{Instance, OriginalsChoice};
 use fotela_protocol::{InstanceId, Mode};
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -80,6 +82,12 @@ pub enum BackupCommand {
         /// Hash every original when verifying. Slow.
         #[arg(long)]
         full: bool,
+        /// Where the originals go. Needed for a backup that has them beside restic's files, when
+        /// there is no terminal to ask at.
+        #[arg(long, value_name = "WHERE")]
+        originals: Option<Originals>,
+        #[command(flatten)]
+        storage: Box<StorageArgs>,
     },
     /// Remove backups more than 30 days older than the newest: a dry run unless --apply. The newest
     /// backup and the newest complete one always stay, and while the newest is incomplete so does
@@ -95,7 +103,126 @@ pub enum BackupCommand {
     },
 }
 
+/// With `--originals storage`. None of them but `--take-over` where it is the storage the backup
+/// names and its key file is here.
+#[derive(clap::Args)]
+pub struct StorageArgs {
+    /// Use the folder in the storage although a server has it, which then stops. Where it
+    /// has libraries, at least one of them has to be in the backup.
+    #[arg(long)]
+    take_over: bool,
+    /// Another storage than the backup names: its address, e.g. https://s3.example.
+    #[arg(long, value_name = "URL", requires_all = ["bucket", "key_file"])]
+    endpoint: Option<String>,
+    #[arg(long, requires = "endpoint")]
+    bucket: Option<String>,
+    /// The folder in the bucket [default: fotela].
+    #[arg(long, requires = "endpoint")]
+    folder: Option<String>,
+    /// [default: auto]
+    #[arg(long, requires = "endpoint")]
+    region: Option<String>,
+    /// A file with the storage's key: its id on the first line and its secret on the second. The
+    /// new data directory reads it there from then on.
+    #[arg(long, value_name = "FILE")]
+    key_file: Option<PathBuf>,
+}
+
+impl StorageArgs {
+    fn is_empty(&self) -> bool {
+        !self.take_over && self.endpoint.is_none() && self.key_file.is_none()
+    }
+
+    fn to_storage(&self) -> ToStorage {
+        let place = self.endpoint.clone().zip(self.bucket.clone());
+        ToStorage {
+            place: place.map(|(endpoint, bucket)| OriginalsPlace {
+                endpoint,
+                bucket,
+                region: self.region.clone().unwrap_or_else(|| "auto".into()),
+                folder: self.folder.clone().unwrap_or_else(|| "fotela".into()),
+            }),
+            key_file: self.key_file.clone(),
+            take_over: self.take_over,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum Originals {
+    /// Into the new data directory
+    Disk,
+    /// Into a storage
+    Storage,
+}
+
 const PASSWORD_MIN: usize = 8;
+/// So many are named of the originals that are damaged or missing.
+const NAMED: usize = 100;
+
+/// Asked at a terminal only, for an encrypted backup.
+fn ask_originals(env: &fotela_core::Env, options: &RestoreOptions) -> Result<Option<OriginalsTo>, Failure> {
+    let asked = fotela_core::backup::restore_look(env, options)?;
+    if !asked.encrypted {
+        return Ok(None);
+    }
+    eprintln!(
+        "This backup has {} originals, {}{}.",
+        asked.originals,
+        human_bytes(asked.bytes),
+        if asked.copies { ", beside its files" } else { "" }
+    );
+    // Suggested is what the backup had, as far as this version can.
+    let storage = asked.had_storage && env.storage.originals != OriginalsChoice::Refused;
+    if storage {
+        eprintln!("They were in a storage. `storage` uses that one again; for another one see --endpoint.");
+    }
+    let question = format!("Where do the originals go? [{}] ", if storage { "storage" } else { "disk" });
+    let answer = crate::passphrase::line(&question)?;
+    match where_to(answer.as_ref().map(|line| line.as_str()), storage) {
+        Some(to) => Ok(Some(to)),
+        None => Err(Failure::Usage("the originals go to `disk` or to `storage`".into())),
+    }
+}
+
+/// `answer`: none for an empty line, which takes what was suggested.
+fn where_to(answer: Option<&str>, storage_suggested: bool) -> Option<OriginalsTo> {
+    let suggested = if storage_suggested { "storage" } else { "disk" };
+    match answer.map(str::trim).filter(|line| !line.is_empty()).unwrap_or(suggested) {
+        "disk" => Some(OriginalsTo::Disk),
+        "storage" => Some(OriginalsTo::Storage(ToStorage::default())),
+        _ => None,
+    }
+}
+
+/// Asked at a terminal only: whether the folder in the storage may be used although a server has it.
+fn ask_take_over(env: &fotela_core::Env, options: &RestoreOptions, storage: &mut ToStorage) -> Result<(), Failure> {
+    let look = fotela_core::backup::restore_storage_look(env, options, storage)?;
+    let Whose::Somebodys { libraries, unknown } = look else {
+        return Ok(());
+    };
+    match libraries {
+        0 => eprintln!(
+            "The folder in the storage has no originals, but somebody has it: a server that was just set up, or a restore that stopped early."
+        ),
+        1 => eprintln!("The folder in the storage has the originals of one library, and another server may use it."),
+        n => eprintln!("The folder in the storage has the originals of {n} libraries, and another server may use it."),
+    }
+    if unknown > 0 {
+        eprintln!("Not in this backup: {unknown} of them, made after it. They stay as they are there.");
+    }
+    eprintln!("If it is taken over, that server stops, and only this copy goes on.");
+    let answer = crate::passphrase::line("Take it over? [no] ")?;
+    match answer.as_ref().map(|line| line.trim()) {
+        Some("y" | "yes") => {
+            storage.take_over = true;
+            Ok(())
+        }
+        _ => Err(Failure::Usage(
+            "nothing was restored: the folder in the storage stays as it is".into(),
+        )),
+    }
+}
 
 /// The first line of standard input; `minimum` is for a password being chosen, not one that exists.
 fn read_password(minimum: bool) -> Result<String, Failure> {
@@ -207,10 +334,10 @@ pub fn run(command: BackupCommand, json: bool, data: Option<PathBuf>) -> Result<
         BackupCommand::Push { accept_gone } => {
             let inst = Instance::open(&data()?, env()?)?;
             note_recovery(&inst);
-            let begun = inst.backup_begin()?.accept_gone(accept_gone);
             let tty = !json && std::io::stderr().is_terminal();
             let progress = move |_: Step, p: Progress| {
-                if tty {
+                // A step that only begins says nothing to count.
+                if tty && p.files_total > 0 {
                     eprint!(
                         "\r{} of {} files, {} of {}   ",
                         p.files_done,
@@ -221,7 +348,26 @@ pub fn run(command: BackupCommand, json: bool, data: Option<PathBuf>) -> Result<
                 }
             };
             // The lock on the data directory is held until the push has ended.
-            let result = begun.run(&progress, &AtomicBool::new(false));
+            let stop = AtomicBool::new(false);
+            let push = || {
+                let copied = match inst.backup_ahead()? {
+                    Some(mut ahead) => {
+                        if tty {
+                            let to_fetch = ahead.to_fetch()?;
+                            eprintln!(
+                                "originals to be copied into the backup folder: {} ({})",
+                                to_fetch.originals,
+                                human_bytes(to_fetch.bytes)
+                            );
+                        }
+                        Some(ahead.run(&progress, &stop)?)
+                    }
+                    None => None,
+                };
+                let begun = inst.backup_begin()?.accept_gone(accept_gone);
+                begun.with(copied).run(&progress, &stop)
+            };
+            let result = push();
             if tty {
                 eprintln!();
             }
@@ -254,6 +400,11 @@ pub fn run(command: BackupCommand, json: bool, data: Option<PathBuf>) -> Result<
                     ),
                     None if status.problem.is_none() => println!("no backup has been made yet"),
                     None => {}
+                }
+                if status.lacks_copies {
+                    println!(
+                        "copies of originals that this backup needs are missing in the folder: make a backup, which copies them again"
+                    );
                 }
             });
         }
@@ -323,33 +474,86 @@ pub fn run(command: BackupCommand, json: bool, data: Option<PathBuf>) -> Result<
             password_stdin,
             recovery_code,
             full,
+            originals,
+            storage,
         } => {
+            let originals = match originals {
+                Some(Originals::Storage) => Some(OriginalsTo::Storage(storage.to_storage())),
+                _ if !storage.is_empty() => {
+                    return Err(Failure::Usage(
+                        "--take-over, --endpoint and --key-file are for --originals storage".into(),
+                    ));
+                }
+                Some(Originals::Disk) => Some(OriginalsTo::Disk),
+                None => None,
+            };
             let password = if password_stdin { Some(read_password(false)?) } else { None };
             let mut env = env()?;
             if recovery_code {
                 env.passphrase = Some(Box::new(crate::passphrase::ask_recovery_code));
             }
             let had_external_to = external_to.is_some();
-            let restored = fotela_core::backup::restore(
-                env,
-                fotela_core::backup::RestoreOptions {
-                    from,
-                    target: target.clone(),
-                    at,
-                    external_to,
-                    password,
-                    keys: None,
-                    recovery_code,
-                    full,
+            let mut options = RestoreOptions {
+                from,
+                target: target.clone(),
+                at,
+                external_to,
+                password,
+                keys: None,
+                recovery_code,
+                full,
+                originals,
+            };
+            if std::io::stdin().is_terminal() {
+                if options.originals.is_none() {
+                    options.originals = ask_originals(&env, &options)?;
+                }
+                if let Some(OriginalsTo::Storage(mut storage)) = options.originals.clone()
+                    && !storage.take_over
+                {
+                    ask_take_over(&env, &options, &mut storage)?;
+                    options.originals = Some(OriginalsTo::Storage(storage));
+                }
+            }
+            if full && matches!(options.originals, Some(OriginalsTo::Storage(_))) && !json {
+                let asked = fotela_core::backup::restore_look(&env, &options)?;
+                eprintln!(
+                    "--full: at the end {} originals, {}, are fetched from the storage to look at them",
+                    asked.originals,
+                    human_bytes(asked.bytes)
+                );
+            }
+            let tty = !json && std::io::stderr().is_terminal();
+            let how = Copying {
+                progress: &|p| {
+                    if tty && p.files_total == 0 && p.bytes_total > 0 {
+                        eprint!("\r{} of {}   ", human_bytes(p.bytes_done), human_bytes(p.bytes_total));
+                    }
                 },
-            )?;
+                waiting: &|time| {
+                    if !json {
+                        eprintln!(
+                            "the folder in the storage is taken over; waiting {} seconds, so that the server that had it sees that and stops",
+                            time.as_secs()
+                        );
+                    }
+                },
+                stop: &AtomicBool::new(false),
+            };
+            let restored = fotela_core::backup::restore_with(env, options, &how);
+            if tty {
+                eprintln!();
+            }
+            let restored = restored?;
             print(json, &restored, || {
                 print_restored(&restored, &target, had_external_to);
                 if recovery_code {
                     println!("set a new passphrase for the copy with: fotela passphrase reset --recovery-code");
                 }
             });
-            return Ok(restored.verify.ok());
+            // Also where the copy could not be checked.
+            let has_all = restored.originals_damaged.is_empty() && restored.originals_missing.is_empty();
+            return Ok(restored.verify.ok() && has_all);
         }
         BackupCommand::Prune {
             from,
@@ -417,11 +621,22 @@ fn print_restored(restored: &fotela_core::backup::RestoreReport, target: &std::p
             "nobody signs in to the copy with the sign-in service of the original, whose setting is in config.toml.restored; whoever did gets a password with `fotela account password <login>`"
         );
     }
-    if restored.originals_set_aside {
+    if let Some(there) = &restored.in_storage {
+        print_in_storage(there);
+    }
+    if restored.originals_set_aside && restored.in_storage.is_some() {
+        println!("the storage the original used is another one; its setting is in config.toml.restored");
+    } else if restored.originals_set_aside {
         println!(
-            "the copy keeps its originals in its own data directory and not in the storage of the original, whose setting is in config.toml.restored; it cannot be moved to a storage yet"
+            "the copy keeps its originals in its own data directory and not in the storage of the original, whose setting is in config.toml.restored; to move it to a storage, back it up and restore that backup with --originals storage"
         );
     }
+    let damaged = match restored.in_storage {
+        Some(_) => "are damaged: no damaged copy was sent to the storage, and the backup keeps them",
+        None => "came back damaged, as they are in the backup",
+    };
+    print_originals(&restored.originals_damaged, damaged);
+    print_originals(&restored.originals_missing, "are missing: the backup has no copy of them");
     for slug in &restored.external {
         println!(
             "the files of the external library {slug} are in its own folder below --external-to; library.json still names the original folder"
@@ -459,6 +674,39 @@ fn print_restored(restored: &fotela_core::backup::RestoreReport, target: &std::p
     );
 }
 
+fn print_in_storage(there: &InStorage) {
+    println!(
+        "the originals are in folder {} of bucket {}: {} were there, {} were sent ({})",
+        there.folder,
+        there.bucket,
+        there.there,
+        there.sent,
+        human_bytes(there.sent_bytes)
+    );
+    if there.taken_over {
+        println!("whoever had that folder deletes nothing there any more; stop that server if it still runs");
+    }
+    if there.newer > 0 {
+        println!(
+            "{} originals there are in no photo of this backup. Most are photos newer than it: `fotela repair --adopt-orphans` brings them back, without albums, tags and names. Some may have been deleted on purpose",
+            there.newer
+        );
+    }
+}
+
+fn print_originals(all: &[String], what: &str) {
+    if all.is_empty() {
+        return;
+    }
+    println!("{} originals {what} (library and name):", all.len());
+    for one in all.iter().take(NAMED) {
+        println!("  {one}");
+    }
+    if all.len() > NAMED {
+        println!("  and {} more", all.len() - NAMED);
+    }
+}
+
 fn print_pruned(pruned: &fotela_core::backup::Pruned) {
     for b in &pruned.remove {
         println!(
@@ -488,6 +736,17 @@ fn print_pruned(pruned: &fotela_core::backup::Pruned) {
     if pruned.foreign > 0 {
         println!("leaves {} snapshot(s) that are not fotela's alone", pruned.foreign);
     }
+    if pruned.copies > 0 {
+        println!(
+            "{} {} copies of originals that no backup needs any more ({})",
+            if pruned.applied { "removed" } else { "would remove" },
+            pruned.copies,
+            human_bytes(pruned.copies_bytes)
+        );
+    }
+    if let Some(why) = &pruned.copies_kept {
+        println!("keeps every copy of an original: {why}");
+    }
     if pruned.remove.is_empty() && pruned.orphans.is_empty() {
         println!("no backup to remove");
         if pruned.applied {
@@ -510,6 +769,9 @@ fn print_report(report: &Report) {
         human_bytes(report.bytes_added),
         seconds(report.seconds)
     );
+    if report.copied > 0 {
+        println!("{} originals copied ({})", report.copied, human_bytes(report.copied_bytes));
+    }
     for p in &report.problems {
         let library = p.library.as_deref().map(|l| format!("{l}: ")).unwrap_or_default();
         let asset = p.asset_id.as_deref().map(|a| format!(" (asset {a})")).unwrap_or_default();
@@ -533,5 +795,22 @@ fn print_report(report: &Report) {
     }
     for slug in &report.not_covered {
         println!("the originals of {slug} are not in this backup");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_answer_takes_what_was_suggested() {
+        let storage = Some(OriginalsTo::Storage(ToStorage::default()));
+        for empty in [None, Some(""), Some(" ")] {
+            assert_eq!(where_to(empty, true), storage);
+            assert_eq!(where_to(empty, false), Some(OriginalsTo::Disk));
+        }
+        assert_eq!(where_to(Some("disk"), true), Some(OriginalsTo::Disk));
+        assert_eq!(where_to(Some("storage "), false), storage);
+        assert_eq!(where_to(Some("yes"), true), None);
     }
 }

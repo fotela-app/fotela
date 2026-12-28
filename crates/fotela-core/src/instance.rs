@@ -1,6 +1,6 @@
 //! Opening a data directory, and the recovery that happens on the way.
 
-use crate::config::{CONFIG, DEFAULT_CONFIG, originals_settings_at};
+use crate::config::{CONFIG, DEFAULT_CONFIG, OriginalsSettings, originals_settings_at};
 use crate::dirlock::{DirLock, LockMode};
 use crate::env::OriginalsChoice;
 use crate::lease::PreviousIndex;
@@ -11,8 +11,8 @@ use fotela_protocol::{FORMAT_VERSION, InstanceDoc, InstanceId, LibraryDoc, Libra
 use fotela_store::lock_state::{cache_epoch_path, data_epoch_path, lease_epoch_path, read_epoch, record_epoch};
 use fotela_store::s3::{Access, Client, Patience};
 use fotela_store::{
-    BlobStore, Cost, DocScope, Durability, Fence, FsFamily, FsKind, Keys, Known, MetaStore, Passphrase, RealOps, RecoveryCode,
-    SealedStore, Storage, StoreError, Stores, Typed, Waits, fs_kind,
+    BlobStore, Cost, DocScope, Durability, Fence, FsFamily, FsKind, Keys, Known, MetaStore, ORIGINALS_KEY, Passphrase, RealOps,
+    RecoveryCode, SealedStore, Storage, StoreError, Stores, Typed, Waits, fs_kind,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -302,17 +302,19 @@ fn decode_in_memory(env: &Env) -> Result<()> {
     fotela_media::decode_in(dir.clone()).map_err(|e| refused(format!("cannot be written in ({e})")))
 }
 
-fn open_store(root: &Path, cache_dir: &Path, env: &Env, fence: Fence, keys: Option<Keys>) -> Result<Stores> {
+pub(crate) fn open_store(root: &Path, cache_dir: &Path, env: &Env, fence: Fence, keys: Option<Keys>) -> Result<Stores> {
     let durability = if env.tuning.durable {
         Durability::Flush
     } else {
         Durability::Skip
     };
-    let storage = open_storage(root, keys.is_some(), env)?;
-    Ok(match keys {
-        None => Stores::open_fenced(root, cache_dir, durability, fence)?,
-        Some(keys) => Stores::sealed(SealedStore::open(root, cache_dir, durability, fence, keys)?.with_storage(storage)?)?,
-    })
+    let settings = storage_settings(root, keys.is_some(), env)?;
+    let Some(keys) = keys else {
+        return Ok(Stores::open_fenced(root, cache_dir, durability, fence)?);
+    };
+    let store = SealedStore::open(root, cache_dir, durability, fence, keys)?;
+    let storage = settings.map(|settings| open_storage(&settings, &store, env)).transpose()?;
+    Ok(Stores::sealed(store.with_storage(storage)?)?)
 }
 
 /// Refuses where the originals are in a storage that `config.toml` no longer names, as every photo
@@ -345,38 +347,46 @@ fn has_photos(store: &Stores) -> Result<bool> {
     Ok(false)
 }
 
-/// The storage `[originals]` names. Nothing is asked of it here.
-fn open_storage(root: &Path, encrypted: bool, env: &Env) -> Result<Option<Arc<Storage>>> {
+/// The storage `[originals]` names, where this data directory may have one.
+fn storage_settings(root: &Path, encrypted: bool, env: &Env) -> Result<Option<OriginalsSettings>> {
     let Some(settings) = originals_settings_at(root)? else {
         return Ok(None);
     };
-    let refused = |why: String| Error::Environment(format!("[originals] in {CONFIG}: {why}"));
     if !encrypted {
-        return Err(refused(
+        return Err(no_storage(
             "only an encrypted data directory keeps its originals in a storage".into(),
         ));
     }
     if env.storage.originals == OriginalsChoice::Refused {
-        return Err(refused(
+        return Err(no_storage(
             "this version of fotela cannot keep originals in a storage yet".into(),
         ));
     }
-    let (key_id, secret) = Access::read_key(&settings.key_file).map_err(refused)?;
-    let access = Access {
-        endpoint: settings.endpoint,
-        region: settings.region,
-        bucket: settings.bucket,
-        folder: settings.folder,
-        key_id,
-        secret,
+    Ok(Some(settings))
+}
+
+pub(crate) fn no_storage(why: String) -> Error {
+    Error::Environment(format!("[originals] in {CONFIG}: {why}"))
+}
+
+/// Who asks the storage of `settings`, with the key from its file or from `store`. Nothing is asked
+/// of it here.
+fn open_storage(settings: &OriginalsSettings, store: &SealedStore, env: &Env) -> Result<Arc<Storage>> {
+    let key = match settings.has_key_inside() {
+        false => Access::read_key(&settings.key_file).map_err(no_storage)?,
+        true => store.storage_key()?.ok_or_else(|| {
+            no_storage(format!(
+                "its key is not in this data directory ({ORIGINALS_KEY}): name a file that has it in key_file"
+            ))
+        })?,
     };
-    let client = Client::new(access, Patience::default()).map_err(refused)?;
+    let client = Client::new(settings.access(key), Patience::default()).map_err(no_storage)?;
     let storage = match env.storage.originals {
         OriginalsChoice::AtOnce => Storage::moving_at_once(client),
         _ => Storage::new(client),
     };
     let limit = settings.waiting_gb.map(|gb| gb.saturating_mul(1_000_000_000));
-    Ok(Some(storage.limited(env.tuning.originals_waiting_bytes.or(limit))))
+    Ok(storage.limited(env.tuning.originals_waiting_bytes.or(limit)))
 }
 
 /// The index in `cache_dir`, encrypted when the data directory is.
