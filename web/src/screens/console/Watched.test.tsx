@@ -65,10 +65,10 @@ describe("the watched folders section", () => {
   });
 
   it("says when nothing is watched", async () => {
-    openAt(PATH, { "GET /api/watch": { body: { folders: [] } } });
+    openAt(PATH, { "GET /api/watch": { body: { folders: [] } }, "GET /api/admin/migrate": { body: { sources: [{ id: "takeout", service: "Google Photos" }] } } });
     expect(await screen.findByText("No folder is watched")).toBeTruthy();
-    const moving = within(screen.getByRole("main")).getByRole("link", { name: "From another service" });
-    expect(moving.getAttribute("href")).toBe("/admin/imports/last?library=family");
+    // The other way for photos to come in stands beside it.
+    expect(await screen.findByRole("heading", { name: "From another service" })).toBeTruthy();
   });
 
   it("leads to the libraries, for photos that are to stay where they are", async () => {

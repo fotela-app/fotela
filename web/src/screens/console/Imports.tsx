@@ -2,9 +2,8 @@
 import { Link } from "@tanstack/react-router";
 import { useWatch } from "../../api/queries";
 import { t } from "../../i18n";
-import { RowLink } from "../../shell/RowLink";
 import { useAdministrator } from "../../shell/SettingsFrame";
-import { DownloadIcon, Rows } from "../../ui";
+import { FromAnotherService } from "./Moving";
 import { ConsolePage } from "./parts";
 import { WatchedFolders } from "./Watched";
 
@@ -16,9 +15,7 @@ export function Imports() {
       {() => (
         <>
           <WatchedFolders />
-          <Rows>
-            <RowLink link={{ to: "/admin/imports/last", search: (search) => search }} icon={<DownloadIcon />} label={t("shell.fromService")} />
-          </Rows>
+          <FromAnotherService />
           <p className="px-1 text-xs text-muted">
             {t("watched.elsewhere")}{" "}
             <Link to="/admin/$section" params={{ section: "libraries" }} search={(search) => search} className="underline">

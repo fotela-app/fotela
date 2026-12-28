@@ -75,7 +75,7 @@ describe("an administrator's address", () => {
     ["/settings/time-zones?library=trips", "Account settings", "/settings/account?library=trips"],
     ["/admin/backup", "Administration", "/admin"],
     ["/admin/libraries/family", "Libraries", "/admin/libraries"],
-    ["/admin/imports/last?library=trips", "Administration", "/admin?library=trips"],
+    ["/admin/imports/last?library=trips", "Imports", "/admin/imports?library=trips"],
   ])("%s leads back to %s on a phone", async (path, name, href) => {
     openAt(path, { "GET /api/admin/server": { body: serverState() } });
     // Other links are named More and Administration too: the way back is the one in the page's toolbar.
