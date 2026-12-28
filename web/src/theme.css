@@ -14,11 +14,9 @@
   --ink: #1d1d1f; --muted: #636368; --line: rgb(0 0 0 / 0.1); --edge: #8a8a8f; --tile: #e9e9ec; --switch: #c9c9ce;
   --accent: #26705a; --on-accent: #ffffff; --tint: rgb(38 112 90 / 0.13); --tint-ink: #1b5443;
   --danger: #c4271c; --warn: #f9edd2; --warn-ink: #5c4310; --attention: #c27c0e; --good: #2f9e6b; --scrim: rgb(0 0 0 / 0.28);
-  --stage: var(--bg); --panel: var(--group); --panel-field: var(--field); --ring: rgb(38 112 90 / 0.35);
   --glass: rgb(255 255 255 / 0.74); --glass-solid: #fcfcfd; --glass-line: rgb(0 0 0 / 0.07);
   --glass-shadow: 0 1px 1px rgb(0 0 0 / 0.04), 0 3px 12px rgb(0 0 0 / 0.09);
   --pop-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.14), 0 12px 38px rgb(0 0 0 / 0.2);
-  --photo-shadow: 0 16px 50px rgb(0 0 0 / 0.16);
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -28,11 +26,9 @@
     --ink: #f2f2f4; --muted: #a5a5ab; --line: rgb(255 255 255 / 0.11); --edge: #7c7c82; --tile: #303034; --switch: #58585e;
     --accent: #63bd9c; --on-accent: #06251b; --tint: rgb(99 189 156 / 0.2); --tint-ink: #c9ebdd;
     --danger: #ff8a80; --warn: #3a2f17; --warn-ink: #f0d9a6; --attention: #f0b350; --good: #63c795; --scrim: rgb(0 0 0 / 0.5);
-    --ring: rgb(99 189 156 / 0.45);
     --glass: rgb(58 58 62 / 0.75); --glass-solid: #37373b; --glass-line: rgb(255 255 255 / 0.1);
     --glass-shadow: 0 1px 1px rgb(0 0 0 / 0.2), 0 3px 14px rgb(0 0 0 / 0.32);
     --pop-shadow: 0 0 0 0.5px rgb(255 255 255 / 0.16), 0 14px 44px rgb(0 0 0 / 0.55);
-    --photo-shadow: 0 16px 60px rgb(0 0 0 / 0.5);
   }
 }
 /* A phone is read from further away than its size says: its text is larger (over the sizes of the theme below). */
@@ -48,7 +44,6 @@
   --breakpoint-rail: 600px;
   /* From here the sidebar stands beside the page; below, it opens over it. */
   --breakpoint-side: 900px;
-  --breakpoint-wide: 1100px;
   --font-sans: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Noto Sans CJK SC", sans-serif;
   --default-font-family: var(--font-sans);
   --text-xs: 0.6875rem;
@@ -60,13 +55,11 @@
   --text-lg: 1.125rem;
   --text-xl: 1.25rem;
   --text-2xl: 1.375rem;
-  --text-3xl: 1.75rem;
   --font-weight-normal: 400;
   --font-weight-medium: 500;
   --font-weight-semibold: 600;
   --font-weight-bold: 650;
   --leading-tight: 1.25;
-  --leading-normal: 1.45;
   --radius: 6px;
   --radius-lg: 8px;
   --radius-xl: 10px;
@@ -74,7 +67,6 @@
   --shadow-raised: 0 1px 3px rgb(0 0 0 / 0.2);
   --animate-pulse: pulse 2s ease-in-out infinite;
   --animate-spin: spin 1s linear infinite;
-  --aspect-video: 16 / 9;
   @keyframes pulse { 50% { opacity: 0.5; } }
   @keyframes spin { to { transform: rotate(360deg); } }
 }
@@ -107,11 +99,6 @@
   --color-good: var(--good);
   --color-attention: var(--attention);
   --color-scrim: var(--scrim);
-  --color-stage: var(--stage);
-  --color-panel: var(--panel);
-  --color-panel-field: var(--panel-field);
-  --color-ring: var(--ring);
-  --shadow-photo: var(--photo-shadow);
   /* What floats over the page: a menu, a dialog, the sidebar where it opens over the photos. */
   --shadow-panel: var(--pop-shadow);
   /* The same in both themes. */
