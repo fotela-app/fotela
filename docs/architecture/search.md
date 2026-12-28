@@ -401,5 +401,5 @@ measured. The page and the phone show the likely ones, then "Show less likely ma
   with `FOTELA_SEARCH_DIR`, `FOTELA_SEARCH_MODELS` and `FOTELA_TEST_SEARCH=works`; without them
   they print NOT TESTED.
 
-The page: the search field and its panel, and Settings → Search ([web page](web-page.md), §32.9b).
+The page: the search field and its panel, and Administration → Search ([web page](web-page.md), §32.9b).
 

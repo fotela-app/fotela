@@ -350,7 +350,7 @@ describe("one person's page", () => {
     expect(await screen.findByText("This is you.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Turn off" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Remove…" })).toBeNull();
-    expect((screen.getByRole("link", { name: /Settings → Account/ }) as HTMLAnchorElement).getAttribute("href")).toBe("/settings/account");
+    expect((screen.getByRole("link", { name: /in your account settings/ }) as HTMLAnchorElement).getAttribute("href")).toBe("/settings/account");
     // Nor a role or an end of one's own: an administrator would take their own rights away.
     expect((screen.getByLabelText("Role") as HTMLSelectElement).disabled).toBe(true);
     expect((screen.getByLabelText("Account ends") as HTMLSelectElement).disabled).toBe(true);

@@ -44,7 +44,7 @@ refuses `/mnt/user`, because a file that is being replaced there is missing for 
 - **Room.** The originals, the thumbnails and the index are all in this folder, so the library is as large as that disk or pool
   allows.
 - **It is not a backup.** Parity protects against a broken disk, not against a deleted file. Give the container a second path for a
-  backup folder on another disk, and set it up in Settings → Backup.
+  backup folder on another disk, and set it up in Administration → Backup.
 
 Photos that are already in a share can stay there. Add the folder as another path, read only, and make an
 [external library](../architecture/external-libraries.md) of it. For these `/mnt/user` is meant to work, since fotela only reads them; it

@@ -453,7 +453,7 @@ How: [the version 1 interface](../architecture/app-interface.md) §31.1 to §31.
   ([fixed settings](../architecture/fixed-settings.md)). Then `cpu_cores`, `memory_total`, `memory_available`,
   `disk_total` and `disk_available` are 0, and `load_average`, `process_cpu_percent` and
   `process_memory` are `null`. `cpu_cores` is never 0 otherwise: show the three sizes fotela keeps instead.
-- `libraries` is the same list as the page's Settings › Server. No answer holds a path,
+- `libraries` is the same list as the page's Administration › Libraries. No answer holds a path,
   a password, a hash or a token.
 
 How: [serve](../architecture/serve.md), "The server's resources".

@@ -1,4 +1,4 @@
-// The parts every Settings section is made of (design: mockups/macos-photos): a status card that says
+// The parts every page of the settings and of administration is made of (design: mockups/macos-photos): a status card that says
 // where things stand, then groups of rows, an explanation only where it is needed, and the longer
 // ones folded away.
 import { type ReactNode, useId } from "react";
@@ -24,7 +24,7 @@ const INK: Record<Tone, string> = {
   neutral: "text-muted",
 };
 
-/** A Settings section: its title, then its parts, all at the same measure. */
+/** A page of the settings or of administration: its title, then its parts, all at the same measure. */
 export function SettingsPage({
   title,
   translate,

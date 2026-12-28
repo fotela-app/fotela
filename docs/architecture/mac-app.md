@@ -115,7 +115,7 @@ state is still `FirstRun`.
 ## Updating
 
 **Check for updates…** is the only thing the app itself connects to the internet for (the server
-inside it downloads a search model only when an administrator asks for one in Settings → Search,
+inside it downloads a search model only when an administrator asks for one in Administration → Search,
 and afterwards an upgrade's new one, [search](search.md)). It never looks at launch or on a timer,
 because fotela makes no outbound connection by default. A click does this,
 with `tauri-plugin-updater` called from Rust only (no window may call it):
@@ -194,7 +194,7 @@ calls them through Tauri's IPC with the capability as built.
 `scripts/build-mac-app.sh <version>` builds the page and the release `fotela`,
 `fotela-raw`, `fotela-faces` and `fotela-search`, packs the folder that the `macos-arm64` archive
 ships with `scripts/package-release.sh` (the HEIC and video decoders, restic, the face models YuNet
-and SFace, fotela's licences; no search model, which an administrator downloads from Settings →
+and SFace, fotela's licences; no search model, which an administrator downloads from Administration →
 Search), and runs `cargo tauri build`. Tauri's bundler puts
 that folder, unchanged, in `Contents/Resources/fotela/`, where `fotela` finds its helpers beside
 itself as it does in the archive, and the app's own licences in `Contents/Resources/licenses/`:

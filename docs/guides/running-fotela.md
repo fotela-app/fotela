@@ -23,7 +23,7 @@ target/release/fotela watch add ~/PhoneSync --library family [--delete-after-imp
 target/release/fotela watch run [--once]   # import what appears there, without the web server (`serve` does the same while it runs)
 target/release/fotela verify --full   # while `serve` runs, an administrator's POST /api/admin/verify {"full": true} does it; also `rebuild`, `repair [--adopt-orphans]`, `status`; `debug routes` prints every route and what it needs
 target/release/fotela backup set <dir> [--external] [--password-stdin]   # where backups go (an existing folder, empty or already holding this data directory's backup); also `backup unset|push [--accept-gone]|status`; only while no server runs (the page has a button)
-target/release/fotela backup list|verify [--full]|prune [--apply] --from <dir>   # the backup folder alone, also while a server runs; `backup restore --from <dir> <new-data-dir> [--at ID] [--external-to DIR] [--originals disk|storage] [--full]` (while `serve` runs, Settings › Backup › Restore… does it too, and puts back single missing files)
+target/release/fotela backup list|verify [--full]|prune [--apply] --from <dir>   # the backup folder alone, also while a server runs; `backup restore --from <dir> <new-data-dir> [--at ID] [--external-to DIR] [--originals disk|storage] [--full]` (while `serve` runs, Administration › Backup › Restore… does it too, and puts back single missing files)
 target/release/fotela serve [--no-login] # where `listen set` saved, else http://127.0.0.1:8470; the only process using the data directory while it runs; --no-login lets anyone on this computer in as the administrator for that run
 target/release/fotela serve --listen 0.0.0.0:8470 --origin http://nas.local:8470   # for this run, whatever is saved (`--port N` for this computer only): reachable from other devices it needs an account and every name it is reached by; behind a reverse proxy: --listen 127.0.0.1:8470 --origin https://photos.example --trust-proxy 127.0.0.1
 target/release/fotela serve --share-listen 0.0.0.0:8471 --share-origin https://share.example   # a second address for people with a collect link and no account: the guest routes are served there and nothing else, and not at the main address; needs an account, a port of its own and, unless it is this computer's own, --share-origin; for this run (saved from the page: `share_listen` and `share_origins` in the `[serve]` table of config.toml, used at start when no flag is given)
@@ -169,7 +169,7 @@ FOTELA_FACES_DIR=$PWD/target/release FOTELA_TEST_FACES=included=works cargo test
 place of, 1.8 GB) are made by `scripts/build-search-pack.sh <dir>` (a maintainer's step: it downloads the model at pinned
 revisions, exports it with pinned Python packages, and checks every file against
 `scripts/search-pack/pins.sh`), published as the releases `search-eg2q8-1` and `search-eg2-1` of `fotela-app/fotela`,
-and downloaded from there by an administrator in Settings → Search (or by `fotela-search download
+and downloaded from there by an administrator in Administration → Search (or by `fotela-search download
 --models <dir> eg2q8`), or installed with `fotela search install <dir>/eg2q8/*` into `db/models/`
 beside the index. The helper keeps the list of packs and their SHA-256s itself. A pack
 is used only after the two known photographs and their descriptions give the vectors stored for it

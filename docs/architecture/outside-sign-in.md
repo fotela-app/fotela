@@ -216,11 +216,11 @@ change-password form, from the page and from a phone; to an administrator who se
 and to a reset link made before the account was tied. `fotela operator first-link` gets the error
 `outside_account`.
 
-**A phone is added with a code** from Settings, Devices ([listening and devices](listening-and-devices.md)
+**A phone is added with a code** from Account settings, Phones and programs ([listening and devices](listening-and-devices.md)
 §28.11), since a tied person has no password to log in to an app with. The phone is then logged in until it is
 revoked, the account is turned off, or the tie changes. **A password changed at the service does not log it
 out** by itself, as it ends no phone here; a service that says so when somebody signs out everywhere there
-does end it ([above](#what-it-ends)). Devices says both. A phone never counts as confirmed (below): it gets
+does end it ([above](#what-it-ends)). Phones and programs says both. A phone never counts as confirmed (below): it gets
 `sign_in_again` whatever the browser did.
 
 Tying signs the account's sessions and devices out, and so do another id and untying: a session remembers a

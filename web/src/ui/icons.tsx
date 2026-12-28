@@ -381,7 +381,7 @@ export function SearchIcon({ size = 20 }: { size?: number }) {
   );
 }
 
-/** Settings › Server: two stacked units of a rack. */
+/** Administration: two stacked units of a rack. */
 export function ServerIcon({ size = 20 }: { size?: number }) {
   return (
     <Icon size={size} {...LINE}>
@@ -392,7 +392,7 @@ export function ServerIcon({ size = 20 }: { size?: number }) {
   );
 }
 
-/** One person: Settings › Your account. */
+/** One person: the account settings. */
 export function PersonIcon({ size = 20 }: { size?: number }) {
   return (
     <Icon size={size} {...LINE}>
