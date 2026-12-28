@@ -63,12 +63,13 @@ function Blank({ item, failure = null }: { item: Item; failure?: "asking" | "awa
 type Frame = { left: number; top: number; width: number; height: number };
 
 /** Until the 1440 thumbnail is read: the place it takes, with the small one the grid and the filmstrip show in it. */
-function waiting(item: Item): CSSProperties | undefined {
+function waiting(item: Item, edge: number): CSSProperties | undefined {
   const { aspect } = item;
   if (aspect === undefined || aspect <= 0) return undefined;
   return {
     aspectRatio: aspect,
-    width: `min(100cqw, ${100 * aspect}cqh, ${Math.round(1440 * Math.min(1, aspect))}px)`,
+    width: `min(100cqw, ${100 * aspect}cqh)`,
+    maxWidth: Math.round(Math.min(1440, edge) * Math.min(1, aspect)),
     background: `url("/t/${item.id}/256?v=${item.version}") center / cover no-repeat`,
   };
 }
@@ -77,7 +78,7 @@ function waiting(item: Item): CSSProperties | undefined {
  * The 1440 thumbnail, or the placeholder when there is none or it fails. Never the original, a GIF apart. `overlay`
  * is drawn over the picture itself (not the stage around it), in a box that follows its size.
  */
-function Picture({ item, overlay }: { item: Item; overlay?: ReactNode }) {
+function Picture({ item, overlay, edge = 1440 }: { item: Item; overlay?: ReactNode; edge?: number }) {
   const { failure, onFail } = useFailure(still(item));
   const image = useRef<HTMLImageElement>(null);
   const [frame, setFrame] = useState<Frame | null>(null);
@@ -110,7 +111,7 @@ function Picture({ item, overlay }: { item: Item; overlay?: ReactNode }) {
         fetchPriority="high"
         onError={onFail}
         onLoad={() => setLoaded(true)}
-        style={loaded ? undefined : waiting(item)}
+        style={loaded ? undefined : waiting(item, edge)}
         className="max-h-full max-w-full min-h-0 min-w-0 object-contain"
       />
       {over && frame !== null ? (
@@ -225,7 +226,7 @@ function Gif({ item }: { item: Item }) {
   );
 }
 
-function PictureStage({ item, overlay }: { item: Item; overlay?: ReactNode }) {
+function PictureStage({ item, overlay, edge }: { item: Item; overlay?: ReactNode; edge?: number }) {
   // "idle": the picture and the button; "playing": the clip; "gone": the clip failed, no button.
   const [live, setLive] = useState<"idle" | "playing" | "gone">("idle");
   const { onFail } = useFailure(`/o/${item.id}?role=live_video`);
@@ -250,7 +251,7 @@ function PictureStage({ item, overlay }: { item: Item; overlay?: ReactNode }) {
       ) : item.mime === "image/gif" ? (
         <Gif item={item} />
       ) : (
-        <Picture item={item} {...(overlay === undefined ? {} : { overlay })} />
+        <Picture item={item} {...(overlay === undefined ? {} : { overlay })} {...(edge === undefined ? {} : { edge })} />
       )}
       {hasLive && live === "idle" ? (
         <button
@@ -267,11 +268,14 @@ function PictureStage({ item, overlay }: { item: Item; overlay?: ReactNode }) {
   );
 }
 
-/** What the window shows of one asset, with `overlay` over a still picture. Keyed by the asset's id by its owner. */
-export function Stage({ item, overlay }: { item: Item; overlay?: ReactNode }) {
+/**
+ * What the window shows of one asset, with `overlay` over a still picture. `edge` is the longer side of the original,
+ * when known: the 1440 thumbnail of a smaller one is no larger than it. Keyed by the asset's id by its owner.
+ */
+export function Stage({ item, overlay, edge }: { item: Item; overlay?: ReactNode; edge?: number }) {
   return (
     <div className="relative flex size-full min-h-0 min-w-0 items-center justify-center [container-type:size]">
-      {isVideo(item) ? <VideoStage item={item} /> : <PictureStage item={item} {...(overlay === undefined ? {} : { overlay })} />}
+      {isVideo(item) ? <VideoStage item={item} /> : <PictureStage item={item} {...(overlay === undefined ? {} : { overlay })} {...(edge === undefined ? {} : { edge })} />}
     </div>
   );
 }

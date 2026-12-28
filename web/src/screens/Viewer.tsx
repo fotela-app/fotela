@@ -54,11 +54,13 @@ function nearest(months: readonly { month: string; count: number }[], at: number
   return side.find((one) => one.count > 0)?.month;
 }
 
+function isField(target: EventTarget | null): target is HTMLElement {
+  return target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
+}
+
 /** A field or a player takes the keys for itself: the arrows, and the letters typed. */
 function keepsKeys(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  if (target instanceof HTMLVideoElement) return true;
-  return target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName);
+  return target instanceof HTMLVideoElement || isField(target);
 }
 
 /** Between the parts of the date line: held to the part before it, so that a line never begins with it. */
@@ -173,6 +175,13 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
     if (!element) return;
     if (room) element.show();
     else element.showModal();
+    // A dialog already open over the photo is opened again: the modal one shown last is on top, and the browser may
+    // no longer give Escape to one whose parent was closed and shown under it.
+    for (const over of document.querySelectorAll<HTMLDialogElement>("dialog[open]")) {
+      if (over === element) continue;
+      over.close();
+      over.showModal();
+    }
     (focused.current ?? element.querySelector<HTMLElement>("[data-back]"))?.focus({ preventScroll: true });
     return () => {
       const active = document.activeElement;
@@ -203,11 +212,14 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
 
   // Once: a second Escape while the photo shrinks into its tile must not go back a page further.
   const closing = useRef(false);
-  const close = () => {
+  // A photo that left its list, or was just trashed, has no tile to shrink into: none is waited for.
+  const shut = (gone: boolean) => {
     if (closing.current) return;
     closing.current = true;
-    shrinkInto(assetId, leave);
+    if (gone) leave();
+    else shrinkInto(assetId, leave);
   };
+  const close = () => shut(listed && index < 0);
 
   const open = (id: string) => {
     const state = fromTimeline ? { fromTimeline: true } : {};
@@ -343,7 +355,7 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
           if (!alive.current || here.current !== id || leaving.current !== id) return;
           leaving.current = null;
           if (to !== undefined) open(to);
-          else close();
+          else shut(true);
         });
       },
     });
@@ -394,6 +406,13 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
     const { target, key } = event;
     if (element === null) return;
     if (key === "Escape") {
+      // In a field of the photo's, it leaves the field: what is typed stays, and the next one closes the photo.
+      // Prevented here, a modal dialog gets no `cancel` for it.
+      if (isField(target) && target.closest("dialog") === element) {
+        event.preventDefault();
+        target.blur();
+        return;
+      }
       // A modal dialog has the browser's `cancel` for it. Escape in a dialog over the photo closes that dialog only.
       if (!room || [...document.querySelectorAll("dialog[open]")].some((one) => one !== element)) return;
       event.preventDefault();
@@ -586,6 +605,7 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
             <Stage
               key={item.id}
               item={item}
+              {...(detail?.width !== undefined && detail.height !== undefined ? { edge: Math.max(detail.width, detail.height) } : {})}
               {...(boxes && faces.length > 0 ? { overlay: <FaceBoxes faces={faces} writer={mayWrite} onAsk={setAsking} /> } : {})}
             />
           </div>
