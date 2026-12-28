@@ -198,7 +198,12 @@ fn at_most_four_connections_are_served_and_a_silent_one_is_closed_after_ten_seco
     }
     let took = began.elapsed();
     assert!(took < Duration::from_secs(15), "closed after {took:?}");
-    assert!(front.helper().packs().is_ok());
+    // A place is free a moment after its connection is closed.
+    let until = Instant::now() + Duration::from_secs(5);
+    while let Err(failure) = front.helper().packs() {
+        assert!(Instant::now() < until, "no place was freed: {failure}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// A photo and a text give the same vectors from a helper on this computer and from the same
