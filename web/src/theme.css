@@ -29,7 +29,7 @@
     --accent: #63bd9c; --on-accent: #06251b; --tint: rgb(99 189 156 / 0.2); --tint-ink: #c9ebdd;
     --danger: #ff8a80; --warn: #3a2f17; --warn-ink: #f0d9a6; --attention: #f0b350; --good: #63c795; --scrim: rgb(0 0 0 / 0.5);
     --ring: rgb(99 189 156 / 0.45);
-    --glass: rgb(58 58 62 / 0.72); --glass-solid: #37373b; --glass-line: rgb(255 255 255 / 0.1);
+    --glass: rgb(58 58 62 / 0.75); --glass-solid: #37373b; --glass-line: rgb(255 255 255 / 0.1);
     --glass-shadow: 0 1px 1px rgb(0 0 0 / 0.2), 0 3px 14px rgb(0 0 0 / 0.32);
     --pop-shadow: 0 0 0 0.5px rgb(255 255 255 / 0.16), 0 14px 44px rgb(0 0 0 / 0.55);
     --photo-shadow: 0 16px 60px rgb(0 0 0 / 0.5);
