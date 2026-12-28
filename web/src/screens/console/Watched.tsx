@@ -181,7 +181,7 @@ function EditDialog({
         ) : null}
         <ErrorText error={change.error} />
         <div className="flex flex-wrap justify-end gap-3">
-          <Button variant="bad" className="mr-auto" onClick={onStop}>
+          <Button variant="bad" className="w-full rail:mr-auto rail:w-auto" onClick={onStop}>
             {t("watched.removeAsk")}
           </Button>
           <Button onClick={onClose}>{t("common.cancel")}</Button>

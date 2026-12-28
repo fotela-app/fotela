@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { libraries as librariesWords } from "../../src/i18n/en/libraries.ts";
+import { shell as shellWords } from "../../src/i18n/en/shell.ts";
 import { zones as words } from "../../src/i18n/en/zones.ts";
 import type { Asset } from "../../src/api/shapes.ts";
 import type { RecordingPage } from "../browser.ts";
@@ -61,6 +62,27 @@ export async function zones(report: Report, ctx: Ctx): Promise<void> {
   const browser = await browse(ctx);
   try {
     await scenarios(report, [
+      [
+        "Before an account exists, More leads to the time zones and the licences",
+        async () => {
+          const server = await serve(ctx, freshData(ctx));
+          try {
+            const page = await pageOf(browser, server.url, "no account yet");
+            await page.goto(`${server.url}/photos/${SLUG}`);
+            await page.getByRole("link", { name: shellWords.more, exact: true }).click();
+            const main = page.getByRole("main");
+            await main.getByRole("link", { name: shellWords.notices }).waitFor();
+            await main.getByRole("link", { name: words.title, exact: true }).click();
+            await page.getByRole("heading", { name: words.title, exact: true }).waitFor();
+            await page.getByRole("button", { name: words.preview }).waitFor();
+            await quiet(page);
+            page.expectClean(await byDesign(ctx));
+            report.exercised("with photos, login on and no account, the time zones were reached from the photos by More");
+          } finally {
+            await server.stop();
+          }
+        },
+      ],
       [
         "Preview first",
         async () => {
