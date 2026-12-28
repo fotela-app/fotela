@@ -136,7 +136,7 @@ function Troubles({ troubles }: { troubles: Trouble[] }) {
 /** Only what was never set up, and on a new server what fills it. */
 function CouldAlso({ state, reads }: { state: ServerState; reads: Reads }) {
   const { search } = reads;
-  const unset = search !== undefined && neverSetUp(search) && !state.fixed.includes("search") ? search : undefined;
+  const unset = search !== undefined && neverSetUp(search) && search.download === undefined && !state.fixed.includes("search") ? search : undefined;
   const [first, ...others] = state.libraries;
   const fresh = first !== undefined && others.length === 0 && first.assets < FEW && state.login !== "off";
   if (unset === undefined && !fresh) return null;

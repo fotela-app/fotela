@@ -16,7 +16,7 @@ export function Disk({ state }: { state: ServerState }) {
     originals === undefined
       ? { colour: "bg-accent", name: t("server.originalsSize"), bytes: resources.originals_bytes }
       : { colour: "bg-accent", name: t("admin.notMoved"), bytes: originals.waiting_bytes },
-    { colour: "bg-good", name: t("admin.derived"), bytes: thumbnails === null || index === null ? null : thumbnails + index },
+    { colour: "bg-accent/45", name: t("admin.derived"), bytes: thumbnails === null || index === null ? null : thumbnails + index },
   ];
   const known = kept.every((part) => part.bytes !== null);
   const own = kept.reduce((sum, part) => sum + (part.bytes ?? 0), 0);

@@ -45,6 +45,12 @@ describe("how the server stands", () => {
     expect(group("You could also").getAllByRole("link")).toHaveLength(1);
   });
 
+  it("does not offer to set search up while its model is being downloaded", async () => {
+    openAt(PATH, world({ "GET /api/admin/search/model": { body: { ...(neverSetUp as { body: object }).body, download: { model: "eg2", done: 1, total: 942_000_000 } } } }));
+    await heading("All is well");
+    expect(page().queryByText("Set up search")).toBeNull();
+  });
+
   it("shows an incomplete backup as a row that leads to Backup", async () => {
     openAt(PATH, world({ "GET /api/backup": { body: backup({ last: last(false, { problem_count: 3 }) }) } }));
     await heading("1 thing needs a look");
