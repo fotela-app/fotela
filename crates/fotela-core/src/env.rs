@@ -222,14 +222,13 @@ pub enum LockChoice {
 }
 
 /// Where things live and how opening checks them. Filled in by the command line.
-/// Until originals in a storage are whole, only the tests have them.
+/// How originals get to the storage that `[originals]` names.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum OriginalsChoice {
+    /// The mover of `serve` moves them.
     #[default]
-    Refused,
-    /// `on`: the mover of `serve` moves them.
     Moved,
-    /// `at_once`: each is moved before the call that wrote it returns.
+    /// For tests: each is moved before the call that wrote it returns.
     AtOnce,
 }
 
@@ -255,7 +254,7 @@ pub struct StorageOptions {
     /// `FOTELA_MEMORY_DIR`: where the decoders of an encrypted data directory get their files, on
     /// Linux; when unset, `/dev/shm`.
     pub memory_dir: Option<PathBuf>,
-    /// `FOTELA_DEBUG_ORIGINALS`, for tests: what is done with `[originals]` of `config.toml`.
+    /// Test override (`FOTELA_DEBUG_ORIGINALS=at_once`).
     pub originals: OriginalsChoice,
 }
 

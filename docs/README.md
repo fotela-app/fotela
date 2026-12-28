@@ -71,6 +71,7 @@ write and file a doc is in [AUTHORING.md](AUTHORING.md). Code comments cite "des
 - [testing.md](guides/testing.md): how fotela is tested (§12).
 - [ci-and-releases.md](guides/ci-and-releases.md): what CI runs where, and how a release is made and checked.
 - [writing-an-import-source.md](guides/writing-an-import-source.md): adding another photo service that people can move in from, step by step.
+- [originals-in-a-storage.md](guides/originals-in-a-storage.md): keeping an encrypted library's originals in an S3-compatible storage: the check, turning it on, moving a library or a server, trouble.
 - [installing.md](guides/installing.md): installing a release with `install.sh` or the Docker image, upgrading and removing it.
 
 ## Decisions

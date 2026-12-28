@@ -414,7 +414,6 @@ fn look_at_storage(
 
 /// The same for asking a person before the restore. The restore looks again.
 pub fn restore_storage_look(env: &crate::Env, options: &RestoreOptions, to: &ToStorage) -> Result<Whose> {
-    restore_storage::may_have_a_storage(env)?;
     let tool_dir = env.storage.backup_tool.as_deref();
     let shown = options.from.display().to_string();
     let listing = super::list(tool_dir, &options.from, options.password.as_deref())?;
@@ -670,9 +669,6 @@ pub(super) fn prepare(
         full,
         originals,
     } = options;
-    if let Some(OriginalsTo::Storage(_) | OriginalsTo::Typed(_)) = &originals {
-        restore_storage::may_have_a_storage(&env)?;
-    }
     let tool_dir = env.storage.backup_tool.clone();
     let cache_root = env.storage.cache_root.clone();
     let shown = from.display().to_string();

@@ -787,28 +787,6 @@ fn the_command_restores_a_backup_with_copies_with_originals_disk_and_refuses_wit
         assert!(!target.exists());
     }
 
-    // As long as a data directory may have no storage without this.
-    let from = [
-        "backup",
-        "restore",
-        "--from",
-        s.repo.to_str().unwrap(),
-        target.to_str().unwrap(),
-    ];
-    let refused = s.cli.run_with(
-        &[&from[..], &["--originals", "storage"]].concat(),
-        &[("FOTELA_DEBUG_ORIGINALS", std::ffi::OsStr::new(""))],
-    );
-    assert_eq!(refused.code, 2);
-    assert!(
-        refused
-            .stderr
-            .contains("this version of fotela cannot restore into a storage yet"),
-        "{}",
-        refused.stderr
-    );
-    assert!(!target.exists());
-
     let report = s.restore(&target, &["--originals", "disk", "--full", "--json"]).ok().json();
     no_nulls(&report);
     assert_eq!(report["verify"]["errors"], json!([]));

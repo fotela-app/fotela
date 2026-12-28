@@ -149,7 +149,7 @@ The storage layer writes segment headers itself (the format is in §5.4 and defi
 
 ### 4.5 The client for S3-compatible storage
 
-`fotela_store::s3` (`crates/fotela-store/src/s3/`) makes the few S3 requests that keeping originals in such a storage takes. The encrypted store can keep originals there ([the encrypted mode](encrypted-mode.md#originals-in-a-storage)), but nothing sets that up yet: only `fotela originals check` makes a `Client`, and fotela still connects to nothing by default.
+`fotela_store::s3` (`crates/fotela-store/src/s3/`) makes the few S3 requests that keeping originals in such a storage takes. The encrypted store can keep originals there ([the encrypted mode](encrypted-mode.md#originals-in-a-storage)). Without `[originals]` in `config.toml`, only `fotela originals check` and a restore or a copy into a storage make a `Client`: fotela connects to nothing by default.
 
 - **Addresses.** `https://` only, except to the computer fotela runs on, and TLS 1.3 only: `ureq` would also speak 1.2, so the client leaves out its ciphers. The certificate is checked against the system's own store. A redirect is an error and is not followed. Names have letters, digits, `-`, `.` and `_`, and every one is under the folder that was set.
 - **Writing never replaces.** `put_new` asks with `If-None-Match: *` and answers `Put::AlreadyThere` when the name is taken. A file over 64 MiB goes in parts and shows only once it is whole. The SHA-256 of what is sent is part of the signed request.
