@@ -18,4 +18,23 @@ export const admin = {
   notFollowed: "The watched folders are not followed", notFollowedShort: "Watched folders not followed",
   folders: { one: "A watched folder needs a look", other: "{count} watched folders need a look" },
   searchUnusable: "Search cannot be used",
+  // The Overview: how the server stands, and what it leads to. {ago} is such as "2 hours ago".
+  well: "All is well", notRead: "Some of this could not be read", reading: "Reading how the server stands…",
+  backedUpRest: "Backed up {ago}. The rest is running.", restRunning: "The rest is running.",
+  backedUpNothing: "Backed up {ago}. Nothing needs a look.", nothing: "Nothing needs a look.",
+  anyone: "Anyone who reaches this server can see and change everything.",
+  couldAlso: "You could also",
+  setUpSearch: "Set up search", setUpSearchHint: "Find photos by describing them. A download of {size}",
+  bring: "Bring photos from Google Photos", bringHint: "Albums, descriptions and places come along",
+  invite: "Invite your family", inviteHint: "Each person gets an account of their own",
+  // What runs.
+  happening: "Happening now", backupTo: "Backup to {dir}", shareOf: "{percent} · {done} of {total}",
+  scanning: "Scanning {library}", verifying: "Checking the photos", emptying: "Emptying the trash",
+  downloading: "Downloading the search model",
+  working: "A job is running",
+  // The disk, and what the server is.
+  keptHere: "What fotela keeps here", freeOf: "{free} free of {total}",
+  notMoved: "Originals not moved yet", derived: "Thumbnails, faces and index", notFotelas: "Not fotela’s",
+  thisServer: "This server", loginOffHint: "Start the server without --no-login to use accounts",
+  familyHint: "Accounts, invitations and what each person can see",
 } as const;
