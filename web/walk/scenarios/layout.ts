@@ -50,10 +50,12 @@ function inspect(arg: { width: number }): Inspection {
     }
     return false;
   };
-  // A title in the toolbar, a name in the sidebar: one line that ends in an ellipsis, the whole of it in the tooltip or on the page.
+  // One line that may end in an ellipsis: a name in the sidebar or a title, whose tooltip says the whole of it; or a line of
+  // the toolbar, as long as it has the room.
   const cutOnPurpose = (element: Element) => {
-    const line = element.closest(".truncate");
-    return line !== null && (line.closest("[data-toolbar]") !== null || line.closest("[title]") !== null);
+    const line = element.closest(".truncate, [class*=':truncate']");
+    if (line === null) return false;
+    return line.closest("[title]") !== null || (line.closest("[data-toolbar]") !== null && line.scrollWidth <= line.clientWidth + 1);
   };
   const ownText = (element: Element) => Array.from(element.childNodes).some((node) => node.nodeType === Node.TEXT_NODE && /\S/.test(node.textContent ?? ""));
 
@@ -205,7 +207,10 @@ function inspect(arg: { width: number }): Inspection {
     const back = backdrop(element);
     if (back === null) return;
     const front = parse(colour === "" ? getComputedStyle(element).color : colour);
-    const alpha = front[3] * opacityOf(element);
+    const opacity = opacityOf(element);
+    // Not seen until the pointer comes near (the years beside the photos): there is nothing to read.
+    if (opacity === 0) return;
+    const alpha = front[3] * opacity;
     const mixed = [0, 1, 2].map((index) => (front[index] ?? 0) * alpha + (back[index] ?? 0) * (1 - alpha));
     const [light, dark] = [luminance(mixed), luminance(back)].sort((a, b) => b - a);
     const ratio = ((light ?? 0) + 0.05) / ((dark ?? 0) + 0.05);
