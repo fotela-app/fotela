@@ -61,7 +61,7 @@ export function MemberDialog({ member, onClose }: { member?: FamilyMember; onClo
   if (member !== undefined && asking) {
     return (
       <Dialog title={t("relate.title")} onClose={onClose}>
-        <div className="mt-4 flex min-w-0 flex-col gap-4">
+        <div className="mt-4 flex min-w-0 flex-col gap-3.5">
           <p className="break-words">{t("relate.removeAsk", { name: member.name })}</p>
           <ErrorText error={remove.error} />
           <div className="flex flex-wrap justify-end gap-3">
@@ -78,7 +78,7 @@ export function MemberDialog({ member, onClose }: { member?: FamilyMember; onClo
   const busy = make.isPending || change.isPending || relate.isPending;
   return (
     <Dialog title={member === undefined ? t("relate.addSomeone") : t("relate.title")} onClose={onClose}>
-      <form onSubmit={(event) => void submit(event)} className="mt-4 flex flex-col gap-4">
+      <form onSubmit={(event) => void submit(event)} className="mt-4 flex flex-col gap-3.5">
         <Field label={t("relate.name")}>
           {(props) => (
             <input {...props} className={inputClass} value={name} onChange={(event) => setName(event.target.value)} minLength={1} maxLength={64} autoComplete="off" required />

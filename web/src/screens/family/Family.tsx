@@ -6,7 +6,7 @@ import { formatEndDay, t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
 import { useAdministrator } from "../../shell/SettingsFrame";
 import { LoadingPage } from "../../shell/states";
-import { Button } from "../../ui";
+import { Button, Group as Section, NextIcon, PageBar, Rows } from "../../ui";
 import { Avatar } from "./Avatar";
 import { GroupDialog } from "./GroupDialog";
 import { InvitationPanel } from "./InvitationPanel";
@@ -15,23 +15,25 @@ import { MemberDialog } from "./MemberDialog";
 import { useHasAccount } from "./RelateForm";
 import { relationWord } from "./relation";
 
-const rowClass = "flex min-w-0 items-center gap-3 border-b border-line py-3";
-const pill = "rounded-full bg-tint px-2 text-sm text-tint-ink";
+/** A row that is pressed. Its focus ring goes inside it: the box of rows cuts off what is drawn outside. */
+const press = "flex min-h-12 w-full min-w-0 items-center gap-3 px-3.5 py-2 hover:bg-hover focus-visible:rounded-[11px] focus-visible:-outline-offset-2";
 
-function Row({ name, nameId, own, line, state, member }: { name: string; nameId?: string; own?: boolean; line: string; state?: string | null; member?: FamilyMember }) {
+/** One person in a list: the picture, the name with the relation beneath, the state, and an arrow when it opens something. */
+function Row({ name, nameId, own, line, state, member, arrow = false }: { name: string; nameId?: string; own?: boolean; line: string; state?: string | null; member?: FamilyMember; arrow?: boolean }) {
   return (
     <>
-      <Avatar name={name} memberId={member?.member_id} picture={member?.has_picture} />
+      <Avatar name={name} memberId={member?.member_id} picture={member?.has_picture} size={28} />
       <div className="min-w-0 flex-1">
-        <p className="break-words">
+        <p className="break-words font-semibold">
           <span id={nameId} translate="no">
             {name}
           </span>
           {own ? <> {t("family.you")}</> : null}
         </p>
-        {line !== "" && <p className="break-words text-sm text-muted">{line}</p>}
+        {line !== "" && <p className="break-words text-xs text-muted">{line}</p>}
+        {state != null && <p className="break-words text-sm text-muted">{state}</p>}
       </div>
-      {state != null && <span className={`${pill} shrink-0`}>{state}</span>}
+      {arrow ? <NextIcon size={14} /> : null}
     </>
   );
 }
@@ -73,23 +75,24 @@ function WithoutAccount({ members, canAdd }: { members: FamilyMember[]; canAdd: 
     setOpened(null);
   };
   return (
-    <section className="flex w-full min-w-0 flex-col gap-1">
-      <h2 className="text-lg font-semibold">{t("family.withoutAccount")}</h2>
-      <p className="text-muted">{t("family.withoutAccountLead")}</p>
-      <ul>
-        {members.map((member) => {
-          const parts = [relationWord(member.relation, member.gender), member.memorial ? t("family.inMemory") : null].filter((part): part is string => part !== null);
-          return (
-            <li key={member.member_id}>
-              <button type="button" onClick={() => setOpened(member)} className={`${rowClass} w-full text-left hover:bg-tint`}>
-                <Row name={member.name} member={member} line={parts.join(t("family.dot"))} />
-              </button>
-            </li>
-          );
-        })}
-      </ul>
+    <Section title={t("family.withoutAccount")}>
+      <p className="px-1 text-sm text-muted">{t("family.withoutAccountLead")}</p>
+      {members.length > 0 && (
+        <Rows list>
+          {members.map((member) => {
+            const parts = [relationWord(member.relation, member.gender), member.memorial ? t("family.inMemory") : null].filter((part): part is string => part !== null);
+            return (
+              <li key={member.member_id} className="flex min-h-12 min-w-0">
+                <button type="button" onClick={() => setOpened(member)} className={`${press} text-left`}>
+                  <Row name={member.name} member={member} line={parts.join(t("family.dot"))} arrow />
+                </button>
+              </li>
+            );
+          })}
+        </Rows>
+      )}
       {canAdd && (
-        <div className="flex min-w-0 flex-col items-start gap-2 pt-2">
+        <div className="flex min-w-0 flex-col items-start gap-2">
           <Button onClick={() => void add()} disabled={own.isPending}>
             {t("relate.addWithout")}
           </Button>
@@ -97,11 +100,11 @@ function WithoutAccount({ members, canAdd }: { members: FamilyMember[]; canAdd: 
         </div>
       )}
       {opened !== undefined && <MemberDialog member={opened ?? undefined} onClose={() => setOpened(undefined)} />}
-    </section>
+    </Section>
   );
 }
 
-const toggle = "rounded-full border border-line px-3 min-h-11";
+const toggle = "rounded-full border border-line px-3 py-1 min-h-11 rail:pointer-fine:min-h-8";
 
 /** The group buttons above the list; pressing one shows only its members. */
 function Filters({ total, selected, onSelect, administrator }: { total: number; selected: string | null; onSelect: (id: string | null) => void; administrator: boolean }) {
@@ -177,35 +180,46 @@ function AdministratorList() {
     const relation = relationWord(member?.relation, member?.gender);
     const line = [relation, seesLine(account, known)].filter((part): part is string => part !== null).join(t("family.dot"));
     return (
-      <li key={account.account_id}>
-        <Link to="/family/$accountId" params={{ accountId: account.account_id }} aria-labelledby={`name-${account.account_id}`} className={`${rowClass} hover:bg-tint`}>
-          <Row name={account.name} member={member} nameId={`name-${account.account_id}`} own={account.account_id === ownId} line={line} state={accountState(account)} />
+      <li key={account.account_id} className="flex min-h-12 min-w-0">
+        <Link to="/family/$accountId" params={{ accountId: account.account_id }} aria-labelledby={`name-${account.account_id}`} className={press}>
+          <Row name={account.name} member={member} nameId={`name-${account.account_id}`} own={account.account_id === ownId} line={line} state={accountState(account)} arrow />
         </Link>
       </li>
     );
   };
 
-  return (
-    <>
-      <Button variant="go" onClick={() => setInviting(true)}>
-        {t("family.invite")}
-      </Button>
-      <Filters total={accounts.data.length + without.length} selected={selected} onSelect={setSelected} administrator />
-      <ul className="w-full min-w-0">
-        {chosen === undefined && live.map((invitation) => (
-          <li key={invitation.link_id}>
-            <button type="button" onClick={() => setOpened(invitation.link_id)} className={`${rowClass} w-full text-left hover:bg-tint`}>
+  const rows = [
+    ...(chosen === undefined
+      ? live.map((invitation) => (
+          <li key={invitation.link_id} className="flex min-h-12 min-w-0">
+            <button type="button" onClick={() => setOpened(invitation.link_id)} className={`${press} text-left`}>
               <Row
                 name={invitation.name}
                 line={seesLine(invitation, known)}
                 state={invitation.ends !== undefined ? t("family.invited", { date: formatEndDay(invitation.ends) ?? invitation.ends }) : t("family.invitedOpen")}
+                arrow
               />
             </button>
           </li>
-        ))}
-        {present.filter((account) => inGroup(account.account_id)).map(accountRow)}
-        {gone.filter((account) => inGroup(account.account_id)).map(accountRow)}
-      </ul>
+        ))
+      : []),
+    ...present.filter((account) => inGroup(account.account_id)).map(accountRow),
+    ...gone.filter((account) => inGroup(account.account_id)).map(accountRow),
+  ];
+
+  return (
+    <>
+      <div className="flex min-w-0 flex-col items-start gap-3">
+        <Button variant="go" onClick={() => setInviting(true)}>
+          {t("family.invite")}
+        </Button>
+        <Filters total={accounts.data.length + without.length} selected={selected} onSelect={setSelected} administrator />
+      </div>
+      {rows.length > 0 && (
+        <Section>
+          <Rows list>{rows}</Rows>
+        </Section>
+      )}
       {chosen === undefined && <WithoutAccount members={without} canAdd />}
       {inviting && <InviteDialog onClose={() => setInviting(false)} />}
       {opened !== null && <InvitationPanel linkId={opened} onClose={() => setOpened(null)} />}
@@ -234,17 +248,21 @@ function MemberList() {
   const shown = chosen === undefined ? connected : connected.filter((member) => chosen.members.some((inside) => inside.account_id === member.account_id));
   return (
     <>
-      <Filters total={connected.length + without.length} selected={selected} onSelect={setSelected} administrator={false} />
+      <div className="flex min-w-0 flex-col items-start gap-3">
+        <Filters total={connected.length + without.length} selected={selected} onSelect={setSelected} administrator={false} />
+      </div>
       {shown.length > 0 && (
-        <ul className="w-full min-w-0">
-          {shown.map((member) => (
-            <li key={member.member_id} className={rowClass}>
-              <Row name={member.name} member={member} line={relationWord(member.relation, member.gender) ?? ""} />
-            </li>
-          ))}
-        </ul>
+        <Section>
+          <Rows list>
+            {shown.map((member) => (
+              <li key={member.member_id} className="flex min-h-12 min-w-0 items-center gap-3 px-3.5 py-2">
+                <Row name={member.name} member={member} line={relationWord(member.relation, member.gender) ?? ""} />
+              </li>
+            ))}
+          </Rows>
+        </Section>
       )}
-      {connected.length === 0 && without.length === 0 && <p>{t("family.nobody")}</p>}
+      {connected.length === 0 && without.length === 0 && <p className="px-1 text-muted">{t("family.nobody")}</p>}
       {chosen === undefined && <WithoutAccount members={without} canAdd={me !== undefined} />}
     </>
   );
@@ -255,12 +273,12 @@ export function Family() {
   const administrator = useAdministrator();
   if (session.data === undefined) return session.isError ? <main className="p-4"><ErrorText error={session.error} /></main> : <LoadingPage />;
   return (
-    <main className="flex min-w-0 flex-col items-start gap-4 p-4">
-      <div className="w-full min-w-0">
-        <h1 className="break-words text-2xl font-semibold">{t("family.title")}</h1>
+    <main>
+      <PageBar heading={{ title: t("family.title") }} />
+      <div className="mx-auto flex w-full max-w-160 min-w-0 flex-col gap-5.5 px-3.5 pt-2 pb-10 rail:px-6">
         {administrator && <p className="break-words text-muted">{t("family.lead")}</p>}
+        {administrator ? <AdministratorList /> : <MemberList />}
       </div>
-      <div className="flex w-full min-w-0 flex-col items-start gap-4">{administrator ? <AdministratorList /> : <MemberList />}</div>
     </main>
   );
 }

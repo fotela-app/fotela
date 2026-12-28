@@ -74,7 +74,7 @@ export function InvitationPanel({ linkId, onClose }: { linkId: string; onClose: 
   }
   return (
     <Dialog title={title} onClose={onClose}>
-      <div className="mt-4 flex min-w-0 flex-col gap-4">{body}</div>
+      <div className="mt-4 flex min-w-0 flex-col gap-3.5">{body}</div>
     </Dialog>
   );
 }

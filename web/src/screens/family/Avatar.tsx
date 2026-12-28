@@ -12,11 +12,11 @@ function initials(name: string): string {
     .join("");
 }
 
-const boxes = { 40: "size-10", 56: "size-14", 72: "size-18" } as const;
-const letters = { 40: "text-sm", 56: "text-lg", 72: "text-2xl" } as const;
+const boxes = { 28: "size-7", 40: "size-10", 56: "size-14", 72: "size-18" } as const;
+const letters = { 28: "text-xs", 40: "text-sm", 56: "text-lg", 72: "text-2xl" } as const;
 
 /** A member's picture, or the first letters of their name when there is none or it does not load. */
-export function Avatar({ name, memberId, picture, size = 40 }: { name: string; memberId?: string; picture?: boolean; size?: 40 | 56 | 72 }) {
+export function Avatar({ name, memberId, picture, size = 40 }: { name: string; memberId?: string; picture?: boolean; size?: 28 | 40 | 56 | 72 }) {
   // The address changes whenever the family is read again, so a picture just chosen replaces the one shown.
   const version = useQueryClient().getQueryState(["family"])?.dataUpdatedAt;
   const src = memberId === undefined ? undefined : memberPicture(memberId, Math.max(96, size * 2), version);

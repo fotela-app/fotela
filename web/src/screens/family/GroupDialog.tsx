@@ -39,7 +39,7 @@ export function GroupDialog({ group, onClose }: { group?: Group; onClose: () => 
   if (group !== undefined && asking) {
     return (
       <Dialog title={t("groups.edit", { name: group.name })} onClose={onClose}>
-        <div className="mt-4 flex min-w-0 flex-col gap-4">
+        <div className="mt-4 flex min-w-0 flex-col gap-3.5">
           <p className="break-words">{t("groups.removeAsk", { name: group.name })}</p>
           <ErrorText error={remove.error} />
           <div className="flex flex-wrap justify-end gap-3">
@@ -55,7 +55,7 @@ export function GroupDialog({ group, onClose }: { group?: Group; onClose: () => 
 
   return (
     <Dialog title={group === undefined ? t("groups.newGroup") : t("groups.edit", { name: group.name })} onClose={onClose}>
-      <form onSubmit={submit} className="mt-4 flex flex-col gap-4">
+      <form onSubmit={submit} className="mt-4 flex flex-col gap-3.5">
         <Field label={t("groups.name")}>
           {(props) => (
             <input {...props} className={inputClass} value={name} onChange={(event) => setName(event.target.value)} minLength={1} maxLength={64} autoComplete="off" required />
@@ -69,7 +69,7 @@ export function GroupDialog({ group, onClose }: { group?: Group; onClose: () => 
               <label key={account.account_id} className="flex min-h-11 min-w-0 items-center gap-3">
                 <input
                   type="checkbox"
-                  className="size-5"
+                  className="size-5 shrink-0"
                   checked={members.includes(account.account_id)}
                   onChange={(event) => setMembers(event.target.checked ? [...members, account.account_id] : members.filter((id) => id !== account.account_id))}
                 />
