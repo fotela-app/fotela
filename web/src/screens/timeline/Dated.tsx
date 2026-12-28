@@ -450,7 +450,7 @@ export function Dated({ slug }: { slug: string }) {
   const idle = useRef<Idle | null>(null);
   const held = useRef(false);
   // The rows as they were last drawn, for keeping what is on screen where it is.
-  const before = useRef<{ rows: Row[]; slots: Slot[]; rowHeight: number }>({ rows: [], slots: [], rowHeight: 0 });
+  const before = useRef<{ rows: Row[]; slots: Slot[]; rowHeight: number; width: number }>({ rows: [], slots: [], rowHeight: 0, width: 0 });
 
   // A month that arrives (or changes) is applied at once, unless it is wholly above the window while it scrolls.
   // This runs after every render (the results are new each time): the scroll position, which makes the browser lay
@@ -496,7 +496,7 @@ export function Dated({ slug }: { slug: string }) {
   const kept = useRef<Kept | null>(null);
   useLayoutEffect(() => {
     const was = before.current;
-    before.current = { rows, slots, rowHeight };
+    before.current = { rows, slots, rowHeight, width };
     const wasHeld = held.current;
     held.current = false;
     if (was.rows === rows) return;
@@ -515,9 +515,10 @@ export function Dated({ slug }: { slug: string }) {
       }
       if (keeping) kept.current = { ...kept.current!, scrollY: window.scrollY };
     };
-    // A new size of the photos: the photo seen at the top keeps its place, the same one through a drag of the slider;
-    // at the very top too, where a smaller size has brought the page keeping it.
-    if (rowHeight !== was.rowHeight && (scrollY > 0 || keeping)) {
+    // A new size of the photos, or a new width (the sidebar hidden or shown, the window's own): the photo seen at the
+    // top keeps its place, the same one through a drag of the slider, or a sidebar hidden and shown again; at the very
+    // top too, where a smaller size has brought the page keeping it.
+    if ((rowHeight !== was.rowHeight || width !== was.width) && (scrollY > 0 || keeping)) {
       const photo = photoToKeep(was.rows, scrollY, margin, top, kept.current);
       const to = photo === null ? null : scrollToKeep(rows, photo, top);
       if (photo !== null && to !== null) {
@@ -534,7 +535,7 @@ export function Dated({ slug }: { slug: string }) {
       return;
     }
     keep(correction(anchorOf(was.rows, y, top), rows, y, up.current));
-  }, [rows, slots, rowHeight, margin, top, place]);
+  }, [rows, slots, rowHeight, width, margin, top, place]);
 
   // Scrolling: which months to read (once a frame), its direction, when it stops, and the address.
   useEffect(() => {

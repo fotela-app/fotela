@@ -2,7 +2,7 @@ import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react
 import { t } from "../i18n";
 import { errorMessage } from "../shell/ErrorText";
 import { useWide } from "../shell/useWide";
-import { AlbumIcon, Button, capsule, circle, CloseIcon, HeartIcon, TagIcon, tool, TrashIcon, word } from "../ui";
+import { AlbumIcon, Button, capsule, circle, CloseIcon, HeartIcon, progressBar, TagIcon, tool, TrashIcon, word } from "../ui";
 import { AlbumDialog } from "./AlbumDialog";
 import { selection, useScope, useSelectionCount, type Scope } from "./selection";
 import { TagDialog } from "./TagDialog";
@@ -158,7 +158,7 @@ export function BatchResult() {
         {outcome === undefined ? (
           <>
             <span className="block">{t(`organise.progress.${run.verb}`, { done: run.done, total: run.total })}</span>
-            <progress max={run.total} value={run.done} className="w-full" />
+            <progress max={run.total} value={run.done} className={`${progressBar} w-full`} />
           </>
         ) : (
           <>
