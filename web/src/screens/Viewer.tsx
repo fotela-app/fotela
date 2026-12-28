@@ -78,7 +78,7 @@ function When({ captured, position, wide }: { captured: string | undefined; posi
       {position !== null ? (
         <>
           {BETWEEN}
-          <span className="whitespace-nowrap">{t("viewer.position", { n: position.n, total: position.total })}</span>
+          <span>{t("viewer.position", { n: position.n, total: position.total })}</span>
         </>
       ) : null}
     </p>

@@ -53,7 +53,7 @@ function useFailure(url: string) {
 function Blank({ item, failure = null }: { item: Item; failure?: "asking" | "away" | "broken" | null }) {
   const label = typeLabel(item);
   return (
-    <div className="flex max-w-full min-w-0 flex-col items-center gap-2 p-4 text-center break-words">
+    <div className="flex max-h-full max-w-full min-w-0 flex-none flex-col items-center gap-2 overflow-y-auto p-4 text-center wrap-anywhere">
       <b translate={label === null ? undefined : "no"}>{label ?? t("viewer.video")}</b>
       {failure === "asking" ? null : <span>{t(failure === "away" ? "viewer.photoNotNow" : "viewer.cannotShow")}</span>}
     </div>
@@ -179,7 +179,7 @@ function VideoStage({ item }: { item: Item }) {
   if (failure === "asking") return item.thumb ? <Picture item={item} /> : <Blank item={item} />;
   if (failure === "away") {
     return (
-      <div className="flex max-h-full min-w-0 flex-col items-center gap-3 p-4 text-center break-words">
+      <div className="flex max-h-full max-w-full min-w-0 flex-col items-center gap-3 overflow-y-auto p-4 text-center wrap-anywhere">
         {item.thumb ? <Picture item={item} /> : null}
         <output>{t("viewer.notNow")}</output>
         <Button onClick={again}>{t("viewer.tryAgain")}</Button>
@@ -188,7 +188,7 @@ function VideoStage({ item }: { item: Item }) {
   }
   if (failure === "broken") {
     return (
-      <div className="flex max-h-full min-w-0 flex-col items-center gap-3 p-4 text-center break-words">
+      <div className="flex max-h-full max-w-full min-w-0 flex-col items-center gap-3 overflow-y-auto p-4 text-center wrap-anywhere">
         {item.thumb ? <Picture item={item} /> : <Blank item={item} />}
         <p>{t("viewer.cannotPlay")}</p>
         <OriginalLink item={item} className="inline-flex min-h-11 items-center text-accent underline">
