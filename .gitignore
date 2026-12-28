@@ -27,4 +27,8 @@
 /openspec/
 node_modules/
 .pnpm-store/
-/elyx_deps/
+
+# Design mockups and the design skill's settings, kept on the maintainer's machine; what Finder writes.
+/mockups/
+/.impeccable/
+.DS_Store
