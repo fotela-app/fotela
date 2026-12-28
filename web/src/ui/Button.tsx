@@ -23,10 +23,13 @@ export function Button({
   return <button type={type} className={[base, variants[variant], className].filter(Boolean).join(" ")} {...rest} />;
 }
 
+/** The main button's look, for a link of the page. */
+export const goLink = `${base} bg-accent text-center font-semibold text-on-accent no-underline hover:brightness-110`;
+
 /** A link that looks as a push button does: it leaves this page. */
-export function ButtonLink({ className, children, ...rest }: React.ComponentProps<"a">) {
+export function ButtonLink({ variant = "plain", className, children, ...rest }: { variant?: "plain" | "go" } & React.ComponentProps<"a">) {
   return (
-    <a className={[base, "bg-pressed text-center text-ink hover:bg-[linear-gradient(var(--hover),var(--hover))]", className].filter(Boolean).join(" ")} {...rest}>
+    <a className={[variant === "go" ? goLink : `${base} bg-pressed text-center text-ink hover:bg-[linear-gradient(var(--hover),var(--hover))]`, className].filter(Boolean).join(" ")} {...rest}>
       {children}
     </a>
   );

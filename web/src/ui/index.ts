@@ -1,4 +1,4 @@
-export { Button, ButtonLink, IconButton } from "./Button";
+export { Button, ButtonLink, goLink, IconButton } from "./Button";
 export { Dialog } from "./Dialog";
 export { Field, inputClass } from "./Field";
 export { capsule, circle, menuItem, menuPanel, tool, word } from "./Glass";

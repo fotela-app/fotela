@@ -43,13 +43,16 @@ export function Login({ service }: { service?: string | undefined }) {
     );
   };
 
+  // One narrow column: in the middle of the window, but near the top of a phone, above where its keyboard comes.
   return (
-    <main className="flex min-h-dvh w-full justify-center px-4 pt-16 rail:items-center rail:pt-0">
-      <div className="flex w-full max-w-90 min-w-0 flex-col gap-6">
-        <h1 translate="no" className="flex items-center gap-3 text-3xl font-bold tracking-[-0.015em]">
-          <Mark size={32} />
-          {t("common.product")}
-        </h1>
+    <main className="flex min-h-dvh w-full justify-center px-6 pt-16 pb-8 rail:items-center rail:pt-8">
+      <div className="flex w-full min-w-0 flex-col gap-4 rail:max-w-70">
+        <div className="flex flex-col items-center gap-2">
+          <Mark size={56} />
+          <h1 translate="no" className="text-center text-2xl font-semibold tracking-[-0.015em]">
+            {t("common.product")}
+          </h1>
+        </div>
         {outcome !== null && service !== undefined ? (
           <Notice tone="warn" role="alert">
             {outcomeText(outcome, service)}
@@ -93,12 +96,12 @@ export function Login({ service }: { service?: string | undefined }) {
               />
             )}
           </Field>
-          <Button type="submit" variant="go" disabled={logIn.isPending}>
+          <Button type="submit" variant="go" className="rail:pointer-fine:min-h-8" disabled={logIn.isPending}>
             {t("login.logIn")}
           </Button>
         </form>
         {service === undefined ? null : <ButtonLink href={START}>{t("outside.signIn", { name: service })}</ButtonLink>}
-        <div className="flex flex-wrap justify-between gap-x-3">
+        <div className="flex flex-wrap justify-center gap-x-3">
           <Button variant="bare" aria-expanded={panel === "phone"} onClick={() => setPanel(panel === "phone" ? null : "phone")}>
             {t("login.phone")}
           </Button>
@@ -116,7 +119,7 @@ export function Login({ service }: { service?: string | undefined }) {
           />
         ) : null}
         {panel === "forgot" ? (
-          <div className="flex flex-col gap-2 rounded border border-edge p-4">
+          <div className="flex flex-col gap-2 rounded-[11px] border border-transparent bg-group p-3.5">
             <p>{t("login.forgotPhone")}</p>
             <p>{t("login.forgotAsk")}</p>
             {service === undefined ? null : <p>{t("outside.forgot", { name: service })}</p>}

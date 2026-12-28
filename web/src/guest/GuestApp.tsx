@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { t } from "../i18n";
-import { Button, Field, inputClass, Mark } from "../ui";
+import { Button, Field, inputClass, Mark, progressBar, Row, Rows } from "../ui";
 import * as api from "./api";
 
 const NAME_KEY = "fotela-guest-name";
@@ -24,25 +24,29 @@ type State =
 
 function Page({ children }: { children: React.ReactNode }) {
   return (
-    <main className="mx-auto flex min-h-dvh w-full max-w-144 min-w-0 flex-col gap-6 px-4 pt-12 pb-8">
-      <Mark size={32} />
-      {children}
+    <main className="flex min-h-dvh w-full justify-center px-4 pt-12 pb-8">
+      <div className="flex w-full max-w-140 min-w-0 flex-col gap-6">
+        <div className="flex justify-center">
+          <Mark size={56} />
+        </div>
+        {children}
+      </div>
     </main>
   );
 }
 
 function Footer() {
-  return <p className="text-sm text-muted">{t("guest.footer")}</p>;
+  return <p className="text-center text-sm text-muted">{t("guest.footer")}</p>;
 }
 
 function ClosedScreen({ why, sent }: { why: Closed; sent: boolean }) {
   return (
     <Page>
-      <div className="flex flex-col gap-2">
+      <div className="flex flex-col gap-2 text-center">
         <h1 className="text-2xl font-semibold">{t(why === "gone" ? "guest.goneTitle" : "guest.offTitle")}</h1>
         <p>{t(why === "gone" ? "guest.goneText" : why === "link_off" ? "guest.offText" : "guest.endedText")}</p>
       </div>
-      {sent ? null : <p className="text-sm text-muted">{t("guest.nothingSent")}</p>}
+      {sent ? null : <p className="text-center text-sm text-muted">{t("guest.nothingSent")}</p>}
     </Page>
   );
 }
@@ -79,7 +83,7 @@ function NameForm({ token, onIn, onClosed }: { token: string; onIn: (entered: ap
 
   return (
     <Page>
-      <h1 className="text-2xl font-semibold">{t("guest.title")}</h1>
+      <h1 className="text-center text-2xl font-semibold">{t("guest.title")}</h1>
       <form onSubmit={submit} className="flex flex-col gap-4">
         <Field label={t("guest.name")} hint={t("guest.nameHint")} error={message}>
           {(props) => (
@@ -137,25 +141,32 @@ function FileRow({ row, reviews, onAgain }: { row: Row; reviews: boolean; onAgai
   const { state } = row;
   const bad = state.is === "dropped" || state.is === "slowed" || state.is === "refused";
   return (
-    <li className="flex min-h-11 items-center gap-3 rounded border border-edge bg-surface px-3 py-2">
-      <div className="flex min-w-0 flex-1 flex-col gap-1">
-        <p className="truncate" translate="no">
-          {row.file.name}
-        </p>
-        {state.is === "sending" ? (
-          <progress
-            className="w-full accent-accent"
-            aria-label={t("guest.sendingFile", { name: row.file.name })}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={state.percent}
-            value={state.percent}
-            max={100}
-          />
-        ) : null}
-        <p className={bad ? "text-sm text-danger" : "text-sm text-muted"}>{stateText(state, reviews)}</p>
-      </div>
-      {state.is === "dropped" ? <Button onClick={onAgain}>{t("guest.tryAgain")}</Button> : null}
+    <li>
+      <Row
+        label={
+          <span className="block truncate" translate="no">
+            {row.file.name}
+          </span>
+        }
+        hint={
+          <>
+            {state.is === "sending" ? (
+              <progress
+                className={`${progressBar} my-1 w-full`}
+                aria-label={t("guest.sendingFile", { name: row.file.name })}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={state.percent}
+                value={state.percent}
+                max={100}
+              />
+            ) : null}
+            <span className={bad ? "text-danger" : undefined}>{stateText(state, reviews)}</span>
+          </>
+        }
+      >
+        {state.is === "dropped" ? <Button onClick={onAgain}>{t("guest.tryAgain")}</Button> : null}
+      </Row>
     </li>
   );
 }
@@ -279,11 +290,11 @@ function Add({
 
   return (
     <Page>
-      <h1 className="text-2xl font-semibold" translate="no">
+      <h1 className="text-center text-2xl font-semibold" translate="no">
         {album === "" ? t("guest.title") : album}
       </h1>
       <div
-        className={`flex flex-col items-start gap-3 rounded border border-dashed p-4 ${over ? "border-accent bg-tint" : "border-edge"}`}
+        className={`flex flex-col items-center gap-3 rounded-[11px] border border-dashed p-4 text-center ${over ? "border-accent bg-tint" : "border-edge"}`}
         onDragOver={(event) => {
           event.preventDefault();
           setOver(true);
@@ -315,11 +326,13 @@ function Add({
         <p className="text-sm text-muted">{t("guest.drop")}</p>
       </div>
       {rows.length > 0 ? (
-        <ul className="flex flex-col gap-2" aria-live="polite" aria-label={t("guest.files")}>
-          {rows.map((row) => (
-            <FileRow key={row.key} row={row} reviews={mine.at(-1)?.waiting === true} onAgain={() => start(row)} />
-          ))}
-        </ul>
+        <div aria-live="polite">
+          <Rows list label={t("guest.files")}>
+            {rows.map((row) => (
+              <FileRow key={row.key} row={row} reviews={mine.at(-1)?.waiting === true} onAgain={() => start(row)} />
+            ))}
+          </Rows>
+        </div>
       ) : null}
       <section className="flex flex-col gap-3">
         <h2 className="text-xl font-semibold">{t("guest.mine")}</h2>
@@ -369,7 +382,7 @@ export function GuestApp() {
     case "start":
       return (
         <Page>
-          <p className="text-muted">{t("guest.checking")}</p>
+          <p className="text-center text-muted">{t("guest.checking")}</p>
         </Page>
       );
     case "name":
@@ -383,7 +396,7 @@ export function GuestApp() {
     case "reopen":
       return (
         <Page>
-          <div className="flex flex-col gap-2">
+          <div className="flex flex-col gap-2 text-center">
             <h1 className="text-2xl font-semibold">{t("guest.reopenTitle")}</h1>
             <p>{t("guest.reopenText")}</p>
           </div>

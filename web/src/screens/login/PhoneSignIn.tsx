@@ -3,7 +3,7 @@ import { cancelSignIn, startSignIn, useAfterSignIn, waitSignIn } from "../../api
 import { ApiError } from "../../api/client";
 import { pause } from "../../api/pause";
 import { t } from "../../i18n";
-import { Button, Notice } from "../../ui";
+import { Button, ButtonLink, Notice } from "../../ui";
 import { QrCode } from "../../ui/QrCode";
 
 type Phase =
@@ -111,7 +111,7 @@ export function PhoneSignIn({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <section aria-labelledby="phone-title" className="flex min-w-0 flex-col gap-4 rounded border border-edge p-4">
+    <section aria-labelledby="phone-title" className="flex min-w-0 flex-col gap-4 rounded-[11px] border border-transparent bg-group p-3.5 text-center">
       <h2 id="phone-title" ref={headingRef} tabIndex={-1} className="font-semibold outline-none">
         {t("login.phoneTitle")}
       </h2>
@@ -119,21 +119,19 @@ export function PhoneSignIn({ onClose }: { onClose: () => void }) {
       {phase.kind === "ready" ? (
         <div className="flex min-w-0 flex-col gap-4">
           <div className="flex flex-wrap items-center justify-center gap-4">
-            <QrCode text={phase.link} label={t("login.phoneQrLabel")} size={200} />
+            {/* Black on white in both themes, with room round it: a camera reads nothing else as surely. */}
+            <div className="rounded-[12px] bg-qr-light p-3">
+              <QrCode text={phase.link} label={t("login.phoneQrLabel")} size={200} />
+            </div>
             <div className="flex flex-col items-center gap-1">
-              <span className="text-5xl font-bold tabular-nums" data-testid="sign-in-number">
+              <span className="text-[3.5rem] leading-none font-bold tabular-nums" data-testid="sign-in-number">
                 {phase.number}
               </span>
               <span className="text-muted">{t("login.phoneNumberHint")}</span>
             </div>
           </div>
           <p>{t("login.phoneScan")}</p>
-          <a
-            href={phase.link}
-            className="inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded border border-edge bg-surface px-4 text-base text-ink hover:bg-hover"
-          >
-            {t("login.phoneOpen")}
-          </a>
+          <ButtonLink href={phase.link}>{t("login.phoneOpen")}</ButtonLink>
           <p className="text-muted">{t("login.phoneEnds", { time: clock(phase.ends - now) })}</p>
         </div>
       ) : null}
@@ -141,7 +139,7 @@ export function PhoneSignIn({ onClose }: { onClose: () => void }) {
       {phase.kind === "ended" ? <Notice role="alert">{t("login.phoneEnded")}</Notice> : null}
       {phase.kind === "tooMany" ? <Notice role="alert">{t("login.phoneTooMany")}</Notice> : null}
       {phase.kind === "failed" ? <Notice role="alert">{t("login.phoneFailed")}</Notice> : null}
-      <div className="flex flex-wrap gap-3">
+      <div className="flex flex-wrap justify-center gap-3">
         {phase.kind !== "starting" && phase.kind !== "ready" ? <Button onClick={again}>{t("login.phoneAgain")}</Button> : null}
         <Button variant="bare" onClick={onClose}>
           {t("login.phonePassword")}
