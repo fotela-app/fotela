@@ -1137,8 +1137,9 @@ fn a_restore_from_restic_that_is_stopped_leaves_no_data_directory() {
     let storage = &d.storage;
     let hooks = Hooks {
         progress: &|_| {
-            if !storage.originals().is_empty() {
-                stop.store(true, Ordering::SeqCst);
+            // All of them are sent at once: this one waits until the restore has seen the stop.
+            if !storage.originals().is_empty() && !stop.swap(true, Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(500));
             }
         },
         waiting: &|_| {},

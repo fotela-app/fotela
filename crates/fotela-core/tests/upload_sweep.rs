@@ -144,13 +144,16 @@ fn an_abandoned_upload_is_removed_after_a_week_and_not_before() {
 }
 
 #[test]
-fn bytes_without_a_state_file_are_removed() {
+fn bytes_without_a_state_file_are_removed_at_start_and_left_to_a_new_upload_after_it() {
     let sb = Sandbox::new();
     let inst = sb.open();
     let id = stage(&inst, 1, "a.jpg", &photo(1), 0, false, |_| {});
     std::fs::remove_file(sb.data().join(format!("originals/family/.staging/u-{id}.json"))).unwrap();
     assert_eq!(staging(&sb).len(), 1);
-    let report = inst.sweep_uploads(10, false).unwrap();
+    // An upload that begins makes its bytes first, and its state a moment later.
+    assert_eq!(inst.sweep_uploads(7 * DAY, false).unwrap(), Default::default());
+    assert_eq!(staging(&sb).len(), 1);
+    let report = inst.sweep_uploads(10, true).unwrap();
     assert_eq!(report.removed, 1);
     assert!(staging(&sb).is_empty());
 }

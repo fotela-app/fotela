@@ -83,7 +83,11 @@ impl Instance {
                     continue;
                 }
                 if *has_bytes && !*has_state {
-                    // Nothing says what these bytes are.
+                    // Nothing says what these bytes are. While the server runs they may be an upload
+                    // that has just begun: its bytes are made before its state.
+                    if !at_start {
+                        continue;
+                    }
                     match area.remove(&lib, id) {
                         Ok(()) => report.removed += 1,
                         Err(e) => report.problems.push(format!("upload {id}: cannot be removed: {e}")),

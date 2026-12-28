@@ -446,13 +446,17 @@ fn before(asked: &Asked, state: &mut State) -> Option<Answer> {
     if state.trouble.hides_the_owner && key.contains("/owner/") {
         return Some(refusal(403, "AccessDenied"));
     }
+    is_taken(asked, &key, state).then(|| refusal(412, "PreconditionFailed"))
+}
+
+/// Whether it may only be made where nothing is, and something is.
+fn is_taken(asked: &Asked, key: &str, state: &State) -> bool {
     let last_step = asked.method == "POST" && asked.parameter("uploadId").is_some();
     let replaces = match last_step {
         true => state.trouble.replaces_parts,
         false => state.trouble.replaces,
     };
-    let taken = asked.header("if-none-match") == Some("*") && state.files.contains_key(&key);
-    (taken && !replaces).then(|| refusal(412, "PreconditionFailed"))
+    asked.header("if-none-match") == Some("*") && state.files.contains_key(key) && !replaces
 }
 
 fn act(asked: &Asked, body: Vec<u8>, state: &mut State) -> Answer {
@@ -460,6 +464,10 @@ fn act(asked: &Asked, body: Vec<u8>, state: &mut State) -> Answer {
     let digest = hex(ring::digest::digest(&ring::digest::SHA256, &body).as_ref());
     if asked.header("x-amz-content-sha256") != Some(&digest) && !state.trouble.takes_damage {
         return refusal(400, "XAmzContentSHA256Mismatch");
+    }
+    // Again, in one step with the writing: another may have made it while the body came.
+    if is_taken(asked, &key, state) {
+        return refusal(412, "PreconditionFailed");
     }
     let upload = asked.parameter("uploadId");
     match (asked.method.as_str(), upload) {
