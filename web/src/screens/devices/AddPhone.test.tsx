@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../../api/queries";
-import { Devices } from "../Devices";
+import { Account } from "../Account";
 
 const DEVICES = "/api/v1/devices";
 const MAKE = "/api/v1/devices/code";
@@ -94,7 +94,7 @@ const pass = async (ms = 20) => {
 async function open({ client = createQueryClient(), strict = false }: { client?: QueryClient; strict?: boolean } = {}) {
   // The way to the address setting is a link, so the screen is drawn inside a router of its own.
   const router = createRouter({
-    routeTree: createRootRoute({ component: Devices }),
+    routeTree: createRootRoute({ component: Account }),
     history: createMemoryHistory({ initialEntries: ["/settings/account"] }),
   });
   const page = (
@@ -183,12 +183,12 @@ describe("a phone that comes in", () => {
     await open();
     await press("Add a phone");
     // There before its words: a screen reader hears them arrive.
-    const said = screen.getAllByRole("status").find((region) => region.textContent === "");
+    const said = within(screen.getByRole("group", { name: "Phones and programs" })).getAllByRole("status").find((region) => region.textContent === "");
     server.phoneIn("Anna's iPhone");
     await pass(2_000);
     expect(panel()).toBeNull();
-    expect(said?.textContent).toBe("Anna's iPhone is logged in.Not your phone? Revoke it below.");
-    expect(button("Revoke Anna's iPhone")).toBeTruthy();
+    expect(said?.textContent).toBe("Anna's iPhone is logged in.Not your phone? Log it out below.");
+    expect(button("Log out Anna's iPhone")).toBeTruthy();
     expect(document.activeElement).toBe(button("Add another phone"));
   });
 
@@ -207,10 +207,10 @@ describe("a phone that comes in", () => {
     const server = serverWith([ipad]);
     await open();
     await press("Add a phone");
-    button("Revoke Anna's iPad").focus();
+    button("Log out Anna's iPad").focus();
     server.phoneIn("Anna's iPhone");
     await pass(2_000);
-    expect(document.activeElement).toBe(button("Revoke Anna's iPad"));
+    expect(document.activeElement).toBe(button("Log out Anna's iPad"));
   });
 
   it("is not a device that logged in with its password meanwhile", async () => {
@@ -232,7 +232,7 @@ describe("a phone that comes in", () => {
     server.devices.push(ipad);
     await press("Add a phone");
     await pass(4_000);
-    expect(button("Revoke Anna's iPad")).toBeTruthy();
+    expect(button("Log out Anna's iPad")).toBeTruthy();
     expect(panel()).toBeTruthy();
   });
 
@@ -257,7 +257,7 @@ describe("a phone that comes in", () => {
     await press("Add a phone");
     server.phoneIn("Anna's iPhone");
     await pass(2_000);
-    await press("Revoke Anna's iPhone");
+    await press("Log out Anna's iPhone");
     expect(screen.queryByText("Anna's iPhone")).toBeNull();
     expect(button("Add a phone")).toBeTruthy();
   });
@@ -382,7 +382,7 @@ describe("a code that cannot be used", () => {
     await pass(5_000);
     expect(screen.getByRole("alert").textContent).toBe("This code has ended.");
     expect(screen.queryByRole("img")).toBeNull();
-    expect(screen.queryByRole("link")).toBeNull();
+    expect(within(panel()!).queryByRole("link")).toBeNull();
     expect(server.live).toBeNull();
     await press("Show a new code");
     expect(link()).toContain(codeOf(2));
@@ -398,7 +398,7 @@ describe("a code that cannot be used", () => {
     await open();
     await press("Add a phone");
     expect(screen.getByRole("alert").textContent).toBe("Phones cannot reach this server yet: it has no address other than this computer's own.");
-    expect(screen.getByRole("link", { name: "Set an address in Settings, Server" }).getAttribute("href")).toBe("/admin/address");
+    expect(screen.getByRole("link", { name: "Set an address in Administration" }).getAttribute("href")).toBe("/admin/address");
     expect(screen.queryByRole("img")).toBeNull();
   });
 
@@ -407,8 +407,8 @@ describe("a code that cannot be used", () => {
     server.instead.set(MAKE, noAddress);
     await open();
     await press("Add a phone");
-    expect(screen.getByText("An administrator can set an address in Settings, Server.")).toBeTruthy();
-    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.getByText("An administrator can set an address in Administration, under Address.")).toBeTruthy();
+    expect(within(panel()!).queryByRole("link")).toBeNull();
   });
 
   it("is asked for again when the request failed", async () => {
@@ -447,11 +447,11 @@ it("says that a password changed at the sign-in service logs no phone out", asyn
   serverWith([ipad], { outside: true });
   await open();
   screen.getByText(/stay logged in, also after you change your password with Example sign-in/);
-  expect(screen.queryByText(/changing your password logs all of them out/)).toBeNull();
+  expect(screen.queryByText(/until you log them out here or change your password/)).toBeNull();
   await press("Add a phone");
   expect(link()).toContain(codeOf(1));
   cleanup();
   serverWith([ipad]);
   await open();
-  screen.getByText(/changing your password logs all of them out/);
+  screen.getByText(/until you log them out here or change your password/);
 });

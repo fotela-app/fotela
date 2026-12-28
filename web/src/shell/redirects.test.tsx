@@ -78,9 +78,9 @@ describe("an administrator's address", () => {
     ["/admin/imports/last?library=trips", "Administration", "/admin?library=trips"],
   ])("%s leads back to %s on a phone", async (path, name, href) => {
     openAt(path, { "GET /api/admin/server": { body: serverState() } });
-    // Other links are named More and Administration too: the way back is the one only a phone has.
+    // Other links are named More and Administration too: the way back is the one in the page's toolbar.
     await waitFor(() => {
-      const back = screen.queryAllByRole("link", { name }).filter((link) => link.className.includes("rail:hidden"));
+      const back = screen.queryAllByRole("link", { name }).filter((link) => link.closest("main [data-toolbar]") !== null);
       expect(back.map((link) => link.getAttribute("href"))).toEqual([href]);
     });
   });

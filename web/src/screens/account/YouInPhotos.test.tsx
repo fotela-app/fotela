@@ -63,6 +63,7 @@ describe("you in photos", () => {
   it("says who may rename the viewer and changes it", async () => {
     const sent = world();
     show();
+    expect(await screen.findByRole("heading", { name: "In photos" })).toBeTruthy();
     const only = (await screen.findByRole("radio", { name: "Only me" })) as HTMLInputElement;
     await waitFor(() => expect(only.checked).toBe(true));
     fireEvent.click(screen.getByRole("radio", { name: "Anyone who can organise the library" }));

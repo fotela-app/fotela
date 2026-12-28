@@ -169,16 +169,14 @@ export function AddPhone({ onClose, onIn }: { onClose: () => void; onIn: (device
   };
 
   return (
-    <section
-      aria-labelledby={titleId}
-      className="flex min-w-0 flex-wrap items-center justify-center gap-x-6 gap-y-5 rounded-[11px] bg-group p-5"
-    >
-      {phase.kind === "starting" ? <span aria-hidden="true" className="size-56 flex-none rounded bg-tile" /> : null}
-      {phase.kind === "ready" ? <QrCode text={phase.link} label={t("devices.qrLabel")} size={224} /> : null}
-      <div className="flex min-w-0 flex-[1_1_16rem] flex-col items-start gap-3">
-        <h2 id={titleId} ref={heading} tabIndex={-1} className="text-md font-bold outline-none">
+    // The first row of the group's box, so it has no ground of its own.
+    <section aria-labelledby={titleId} className="flex min-w-0 flex-wrap items-center justify-center gap-5 px-3.5 py-4">
+      {phase.kind === "starting" ? <span aria-hidden="true" className="size-37 flex-none rounded bg-tile" /> : null}
+      {phase.kind === "ready" ? <QrCode text={phase.link} label={t("devices.qrLabel")} size={148} /> : null}
+      <div className="flex min-w-0 flex-[1_1_13.75rem] flex-col items-start gap-1.5">
+        <h3 id={titleId} ref={heading} tabIndex={-1} className="font-bold outline-none">
           {t("devices.add")}
-        </h2>
+        </h3>
         {phase.kind === "starting" ? <output className="text-muted">{t("devices.starting")}</output> : null}
         {phase.kind === "ready" ? (
           <>
@@ -187,7 +185,7 @@ export function AddPhone({ onClose, onIn }: { onClose: () => void; onIn: (device
                 <strong className="font-semibold">{t("devices.scanButton")}</strong>
               </Sentence>
             </p>
-            <p className="text-muted">
+            <p className="text-xs text-muted">
               <Sentence text={t("devices.address", { address: MARK })}>
                 <strong translate="no" className="font-semibold text-ink">
                   {phase.origin}
