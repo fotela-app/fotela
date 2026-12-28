@@ -25,15 +25,24 @@ const MAX_FINDINGS = 100;
  */
 export function ConsolePage<T>({
   title,
+  translate = true,
   lead,
   query,
   children,
+  actions,
+  back,
 }: {
   title: string;
+  /** False for a name a person gave, which the browser is not to translate. */
+  translate?: boolean;
   /** A line under the title, for a section whose status card does not say what it is for. */
   lead?: string;
   query: UseQueryResult<T>;
   children: (data: T) => ReactNode;
+  /** The page's own button in its toolbar, once there is a reading. */
+  actions?: (data: T) => ReactNode;
+  /** The way back of a page under another: there also when its reading failed. */
+  back?: ReactNode;
 }) {
   const administrator = useAdministrator();
   const session = useSession();
@@ -55,7 +64,7 @@ export function ConsolePage<T>({
     if (!query.isError) return <LoadingPage />;
     if (query.error instanceof ApiError && query.error.kind === "network") return <UnreachablePage onRetry={() => void query.refetch()} />;
     return (
-      <SettingsPage title={title}>
+      <SettingsPage title={title} translate={translate} back={back}>
         <ErrorText error={query.error} />
         <div>
           <Button onClick={() => void query.refetch()}>{t("common.tryAgain")}</Button>
@@ -64,7 +73,7 @@ export function ConsolePage<T>({
     );
   }
   return (
-    <SettingsPage title={title}>
+    <SettingsPage title={title} translate={translate} actions={actions?.(query.data)} back={back}>
       {lead === undefined ? null : <p className="-mt-4 text-muted">{lead}</p>}
       {children(query.data)}
     </SettingsPage>
@@ -297,7 +306,7 @@ export function PathAndReason({ path, reason }: { path: string; reason: string }
   );
 }
 
-const busy = (running: Running): string =>
+export const busy = (running: Running): string =>
   running.kind === "backup"
     ? t("jobs.busyBackup")
     : running.kind === "scan"
@@ -317,23 +326,4 @@ export function Busy({ jobs, shown }: { jobs: Jobs | undefined; shown: JobKind[]
   const running = jobs?.running;
   if (running === undefined || shown.includes(running.kind as JobKind)) return null;
   return <p className="rounded-[11px] bg-warn px-3.5 py-2.5 text-warn-ink">{busy(running)}</p>;
-}
-
-/** A library's name, and its short name beside it when the two differ. */
-export function LibraryName({ library }: { library: { slug: string; name: string } }) {
-  return (
-    <span className="min-w-0 break-words">
-      <span translate="no" className="font-semibold">
-        {library.name}
-      </span>
-      {library.name !== library.slug ? (
-        <>
-          {" "}
-          <span translate="no" className="text-muted">
-            {library.slug}
-          </span>
-        </>
-      ) : null}
-    </span>
-  );
 }

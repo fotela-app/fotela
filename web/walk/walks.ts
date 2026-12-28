@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { cpSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import type { Item } from "../src/api/shapes.ts";
+import { admin as adminWords } from "../src/i18n/en/admin.ts";
 import { login as loginWords } from "../src/i18n/en/login.ts";
 import { shell as shellWords } from "../src/i18n/en/shell.ts";
 import type { BrowserContextOptions, Request } from "playwright-core";
@@ -308,6 +309,13 @@ export async function logIn(page: RecordingPage, login: string, password: string
 /** Waits for the row of the sidebar that names this person (in the document though hidden, in a window with no room for it): the frame is shown, for them. */
 export async function waitForAccount(page: RecordingPage, name: string): Promise<void> {
   await page.locator(`[data-sidebar] a[aria-label="${say(shellWords.accountOf, { name })}"]`).waitFor({ state: "attached" });
+}
+
+/** From the photos to administration by the foot of their sidebar, and there to one of its pages. */
+export async function toAdministration(page: RecordingPage, section: string): Promise<void> {
+  // The row says after its name how the server stands.
+  await page.getByRole("link", { name: new RegExp(`^${adminWords.title}`) }).click();
+  await page.getByRole("navigation", { name: adminWords.title, exact: true }).getByRole("link", { name: section, exact: true }).click();
 }
 
 /** What the page does when it gets the focus back: it reads again what it shows. */

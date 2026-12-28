@@ -1,12 +1,14 @@
-// Settings → From another service: what GET /api/admin/migrate answers, from choosing the export to what
-// came of it. The server holds the move and its last end; the page only shows them and asks for the next.
-import { Link } from "@tanstack/react-router";
+// Bringing photos from another service: the group of the Imports page, and the parts of the report one
+// import has on its own page, from looking through the export to what came of it. The server holds the
+// move and its last end; the pages only show them and ask for the next.
+import { Link, useNavigate } from "@tanstack/react-router";
 import { type FormEvent, type ReactNode, useRef, useState } from "react";
-import { type MovingStart, useBackup, useLibraries, useMoving, useStartMoving, useStopMoving } from "../../api/queries";
-import type { Library, MigrateReport, MigrateState } from "../../api/shapes";
-import { formatBytes, formatNumber, t } from "../../i18n";
+import { useBackup, useLibraries, useMoving, useStartMoving, useStopMoving } from "../../api/queries";
+import type { MigrateReport, MigrateState } from "../../api/shapes";
+import { formatBytes, formatEndDay, formatNumber, t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
 import { FolderInput } from "../../shell/FolderInput";
+import { RowLink } from "../../shell/RowLink";
 import { useAdministrator } from "../../shell/SettingsFrame";
 import {
   AlbumIcon,
@@ -40,7 +42,7 @@ import {
   TextIcon,
   TrashIcon,
 } from "../../ui";
-import { ConsolePage, FixedNote, Moment, NeedsLogin, OwnPassword, PathAndReason, Said, useFixed, useLack, useLoginOff, wrongPassword } from "./parts";
+import { FixedNote, Moment, NeedsLogin, OwnPassword, PathAndReason, Said, useFixed, useLack, useLoginOff, wrongPassword } from "./parts";
 
 /** The one source there is a text of its own for. */
 const TAKEOUT = "takeout";
@@ -51,19 +53,24 @@ const EDITED = "an edited copy; the original comes along";
 type Running = NonNullable<MigrateState["running"]>;
 type Last = NonNullable<MigrateState["last"]>;
 
-function ChooseDialog({
+/** Asks which export to look through, and once that has started goes to the page with its report. */
+export function ChooseDialog({
   source,
   service,
   last,
-  libraries,
   onClose,
 }: {
   source: string;
   service: string;
   last: Last | undefined;
-  libraries: Library[];
   onClose: () => void;
 }) {
+  const administrator = useAdministrator();
+  const navigate = useNavigate();
+  const all = useLibraries({ enabled: administrator }).data ?? [];
+  const external = useBackup({ enabled: administrator }).data?.external_libraries;
+  // An external library takes nothing in. Until it is known which those are, none is offered.
+  const libraries = external === undefined ? [] : all.filter((one) => !external.includes(one.slug));
   const start = useStartMoving();
   const lack = useLack();
   const [folder, setFolder] = useState(last?.folder ?? "");
@@ -87,6 +94,7 @@ function ChooseDialog({
         onSuccess: () => {
           setOwn("");
           onClose();
+          void navigate({ to: "/admin/imports/last", search: (search) => search });
         },
         onError: (error) => {
           if (!wrongPassword(error)) return;
@@ -127,73 +135,8 @@ function ChooseDialog({
   );
 }
 
-/** A sentence in two parts, so that its links sit inside it. */
-function Elsewhere() {
-  return (
-    <>
-      {t("moving.elsewhere")}{" "}
-      <Link to="/settings/$section" params={{ section: "watched-folders" }} search={(search) => search} className="underline">
-        {t("moving.elsewhereWatched")}
-      </Link>{" "}
-      {t("moving.elsewhereMiddle")}{" "}
-      <Link to="/settings/$section" params={{ section: "libraries" }} search={(search) => search} className="underline">
-        {t("moving.elsewhereExternal")}
-      </Link>{" "}
-      {t("moving.elsewhereEnd")}
-    </>
-  );
-}
-
-function Start({ sources, loginOff, onChoose }: { sources: MigrateState["sources"]; loginOff: boolean; onChoose: (source: string) => void }) {
-  return (
-    <>
-      <StatusCard tone="neutral" icon={<DownloadIcon size={24} />} title={t("moving.lead")} detail={t("moving.leadDetail")}>
-        {loginOff ? <NeedsLogin /> : null}
-      </StatusCard>
-      <Group title={t("moving.where")} foot={<Elsewhere />}>
-        <Rows>
-          {sources.map((source) => (
-            <Row
-              key={source.id}
-              head
-              icon={
-                <span className="flex size-10 items-center justify-center rounded-lg bg-tint text-tint-ink">
-                  <PhotosIcon size={22} />
-                </span>
-              }
-              label={<span translate="no">{source.service}</span>}
-              hint={source.id === TAKEOUT ? t("moving.takeoutHint") : undefined}
-            >
-              {loginOff ? null : (
-                <Button variant="go" onClick={() => onChoose(source.id)}>
-                  {t("moving.choose")}
-                </Button>
-              )}
-            </Row>
-          ))}
-        </Rows>
-      </Group>
-      {sources.some((source) => source.id === TAKEOUT) ? (
-        <Disclosure summary={t("moving.howTitle")} open>
-          <ol className="list-decimal pl-5 text-sm">
-            <li>
-              {t("moving.howOpen")}{" "}
-              <a href="https://takeout.google.com" target="_blank" rel="noreferrer" translate="no" className="text-accent underline">
-                {t("moving.howSite")}
-              </a>
-              {t("moving.howSelect")}
-            </li>
-            <li>{t("moving.howDownload")}</li>
-            <li>{t("moving.howUnpack")}</li>
-          </ol>
-        </Disclosure>
-      ) : null}
-    </>
-  );
-}
-
 /** Which move this is: the service, the folder and the library it goes into. */
-function Job({ service, folder, library }: { service: string; folder: string; library: string }) {
+export function Job({ service, folder, library }: { service: string; folder: string; library: string }) {
   return (
     <p className="break-all px-1 text-xs text-muted" translate="no">
       {t("moving.job", { service, folder, library })}
@@ -201,8 +144,29 @@ function Job({ service, folder, library }: { service: string; folder: string; li
   );
 }
 
+/** Whether the total is known, so that the bar can show how far the move has come. */
+const isCounted = (progress: Running["progress"]) => progress.step !== "listing" && progress.total > 0;
+
+/** How far a move has come, in words. */
+function progressLine(progress: Running["progress"]): string {
+  if (progress.step === "listing") return t("moving.found", { count: progress.done });
+  if (!isCounted(progress)) return "";
+  const of = { done: formatNumber(progress.done), total: formatNumber(progress.total) };
+  return progress.step === "decisions" ? t("moving.progressDetails", of) : t("moving.progress", of);
+}
+
+function Bar({ progress }: { progress: Running["progress"] }) {
+  return (
+    <progress
+      aria-label={t("moving.progressBar")}
+      className={`${progressBar} w-full`}
+      {...(isCounted(progress) ? { value: Math.min(progress.done, progress.total), max: progress.total } : {})}
+    />
+  );
+}
+
 /** A move that runs: looking (`apply` false) or importing. `now` is when it was last read. */
-function Underway({
+export function Underway({
   running,
   service,
   now,
@@ -218,13 +182,6 @@ function Underway({
   refusal: ReactNode;
 }) {
   const progress = running.progress;
-  const counted = progress.step !== "listing" && progress.total > 0;
-  const line = (() => {
-    if (progress.step === "listing") return t("moving.found", { count: progress.done });
-    if (!counted) return "";
-    const of = { done: formatNumber(progress.done), total: formatNumber(progress.total) };
-    return progress.step === "decisions" ? t("moving.progressDetails", of) : t("moving.progress", of);
-  })();
   const minutes = Math.floor((now - Date.parse(running.started)) / 60_000);
   return (
     <>
@@ -232,7 +189,7 @@ function Underway({
         tone="ok"
         icon={running.apply ? <DownloadIcon size={24} /> : <SearchIcon size={24} />}
         title={running.apply ? t("moving.importing", { service }) : t("moving.checking")}
-        detail={<span data-format>{line}</span>}
+        detail={<span data-format>{progressLine(progress)}</span>}
         action={
           <Button disabled={running.stopping || stopping} onClick={onStop}>
             {running.stopping ? t("moving.stopping") : t("moving.stop")}
@@ -240,11 +197,7 @@ function Underway({
         }
       >
         <div className="flex w-full min-w-0 flex-col gap-2">
-          <progress
-            aria-label={t("moving.progressBar")}
-            className={`${progressBar} w-full`}
-            {...(counted ? { value: Math.min(progress.done, progress.total), max: progress.total } : {})}
-          />
+          <Bar progress={progress} />
           <p className="flex flex-wrap justify-between gap-x-3 text-xs text-muted">
             {running.apply ? (
               <>
@@ -427,18 +380,23 @@ function Notes({ notes }: { notes: MigrateReport["notes"] }) {
 const nothingNew = (report: MigrateReport) =>
   report.files.new === 0 && report.albums.new.count === 0 && Object.values(report.decided).every((one) => one.recorded === 0);
 
-/** Tells one end from another. */
-const endOf = (last: Last) => `${last.run} ${last.finished}`;
+/** What looking through an export found, as the heading of its end says it. */
+const found = (report: MigrateReport) =>
+  nothingNew(report) ? t("moving.allThere") : report.files.new === 0 ? t("moving.onlyDetails") : t("moving.canComeIn", { count: report.files.new });
+
+/** What an import brought in, likewise. */
+const broughtIn = (report: MigrateReport) =>
+  nothingNew(report) ? t("moving.cameNothing") : report.files.new === 0 ? t("moving.cameDetails") : t("moving.came", { count: report.files.new });
 
 /** How the last move ended. */
-function Ended({
+export function Ended({
   last,
   loginOff,
   busy,
   refusal,
   onAgain,
   onChoose,
-  onAside,
+  onNotNow,
 }: {
   last: Last;
   loginOff: boolean;
@@ -447,7 +405,7 @@ function Ended({
   /** The same move once more, without the password. */
   onAgain: (apply: boolean) => void;
   onChoose: () => void;
-  onAside: () => void;
+  onNotNow: () => void;
 }) {
   const report = last.report;
   // The dialog asks for the password, which there is none of without a login.
@@ -459,14 +417,9 @@ function Ended({
   );
   if (last.refused !== undefined) {
     return (
-      <>
-        <StatusCard tone="attention" icon={<AlertIcon size={24} />} title={t("moving.refused")} detail={<Said>{last.refused}</Said>} action={choose}>
-          {refusal}
-        </StatusCard>
-        <p className="px-1 text-xs text-muted">
-          <Elsewhere />
-        </p>
-      </>
+      <StatusCard tone="attention" icon={<AlertIcon size={24} />} title={t("moving.refused")} detail={<Said>{last.refused}</Said>} action={choose}>
+        {refusal}
+      </StatusCard>
     );
   }
   if (report === undefined) {
@@ -556,13 +509,11 @@ function Ended({
         <StatusCard
           tone={short ? "attention" : "ok"}
           icon={short ? <AlertIcon size={24} /> : <DownloadIcon size={24} />}
-          title={
-            nothing ? t("moving.allThere") : report.files.new === 0 ? t("moving.onlyDetails") : <span data-format>{t("moving.canComeIn", { count: report.files.new })}</span>
-          }
+          title={<span data-format>{found(report)}</span>}
           detail={detail === null ? null : <span data-format>{detail}</span>}
           action={
             <>
-              <Button onClick={onAside}>{t("moving.notNow")}</Button>
+              <Button onClick={onNotNow}>{t("moving.notNow")}</Button>
               {nothing ? choose : again(t("moving.import"), true)}
             </>
           }
@@ -582,7 +533,7 @@ function Ended({
       <StatusCard
         tone="ok"
         icon={<CheckIcon size={24} />}
-        title={nothingNew(report) ? t("moving.cameNothing") : report.files.new === 0 ? t("moving.cameDetails") : <span data-format>{t("moving.came", { count: report.files.new })}</span>}
+        title={<span data-format>{broughtIn(report)}</span>}
         detail={
           <>
             <Moment iso={last.finished} />
@@ -608,78 +559,137 @@ function Ended({
   );
 }
 
-export function Moving() {
+/** The move that runs, as one row of the group: the whole of it leads to its page, and it can be stopped here too. */
+function RunningRow({ running, service, stopping, onStop }: { running: Running; service: string; stopping: boolean; onStop: () => void }) {
+  return (
+    <Row
+      head
+      icon={<DownloadIcon />}
+      label={
+        // Stretched over the row, so that all of it answers; the button lies above.
+        <Link to="/admin/imports/last" search={(search) => search} translate="no" className="after:absolute after:inset-0">
+          {service}
+        </Link>
+      }
+      hint={
+        <span className="flex flex-col gap-1 pt-1">
+          <Bar progress={running.progress} />
+          <span data-format>{progressLine(running.progress)}</span>
+        </span>
+      }
+    >
+      <span className="relative">
+        <Button disabled={running.stopping || stopping} onClick={onStop}>
+          {running.stopping ? t("moving.stopping") : t("moving.stop")}
+        </Button>
+      </span>
+    </Row>
+  );
+}
+
+/** The last move's row, which leads to its report. */
+function LastRow({ last }: { last: Last }) {
+  const report = last.report;
+  const applied = report?.applied ?? last.apply;
+  // An import that stopped before it was through is not done, though some photos came in.
+  const early = report !== undefined && report.stopped !== null && report.applied;
+  const attention = last.refused !== undefined || report === undefined || early;
+  const hint =
+    last.refused !== undefined
+      ? t("moving.refused")
+      : report === undefined
+        ? t("moving.brokeOff")
+        : early
+          ? t("moving.stoppedEarly")
+          : applied
+            ? broughtIn(report)
+            : report.stopped !== null
+              ? t("moving.stoppedLooking")
+              : found(report);
+  const date = formatEndDay(last.finished) ?? last.finished;
+  return (
+    <RowLink
+      link={{ to: "/admin/imports/last", search: (search) => search }}
+      icon={attention ? <AlertIcon /> : <CheckIcon />}
+      {...(attention ? { tone: "attention" as const } : {})}
+      label={<span data-format>{applied ? t("moving.lastImport", { date }) : t("moving.lookedOn", { date })}</span>}
+      hint={<span data-format>{hint}</span>}
+    />
+  );
+}
+
+/** The group of the Imports page: the services there are, the move that runs or the last one. */
+export function FromAnotherService() {
   const administrator = useAdministrator();
   const loginOff = useLoginOff();
   const fixed = useFixed("folders");
   const moving = useMoving({ enabled: administrator });
-  const libraries = useLibraries({ enabled: administrator }).data ?? [];
-  const external = useBackup({ enabled: administrator }).data?.external_libraries;
-  const start = useStartMoving();
   const stop = useStopMoving();
   const [choosing, setChoosing] = useState<string | null>(null);
-  // The end a person said "Not now" to: its number, and when it finished, as the numbers begin again with the server.
-  const [aside, setAside] = useState<string | null>(null);
-  // An external library takes nothing in. Until it is known which those are, none is offered.
-  const takers = external === undefined ? [] : libraries.filter((one) => !external.includes(one.slug));
-  const choose = (source: string) => {
-    start.reset();
-    stop.reset();
-    setChoosing(source);
-  };
-  const again = (body: MovingStart) => {
-    stop.reset();
-    start.mutate(body);
-  };
-  const error = start.error ?? stop.error;
-  const refusal = error === null ? null : <ErrorText error={error} />;
+  const state = moving.data;
+  if (state === undefined) {
+    // The page's own reading is another one: a failure of this one is said here.
+    return moving.isError ? (
+      <Group title={t("moving.from")}>
+        <ErrorText error={moving.error} />
+        <div>
+          <Button onClick={() => void moving.refetch()}>{t("common.tryAgain")}</Button>
+        </div>
+      </Group>
+    ) : null;
+  }
+  const service = (id: string) => state.sources.find((one) => one.id === id)?.service ?? id;
+  const { running, last } = state;
   return (
-    <ConsolePage title={t("moving.title")} query={moving}>
-      {(state) => {
-        const service = (id: string) => state.sources.find((one) => one.id === id)?.service ?? id;
-        const named = (slug: string) => libraries.find((one) => one.slug === slug)?.name ?? slug;
-        const { running, last } = state;
-        const ended = running === undefined && last !== undefined && endOf(last) !== aside ? last : undefined;
-        const shown = running ?? ended;
-        return (
-          <>
-            {running !== undefined ? (
-              <Underway
-                running={running}
-                service={service(running.source)}
-                now={moving.dataUpdatedAt}
-                stopping={stop.isPending}
-                onStop={() => {
-                  start.reset();
-                  stop.mutate();
-                }}
-                refusal={refusal}
-              />
-            ) : ended !== undefined ? (
-              <Ended
-                last={ended}
-                loginOff={loginOff}
-                busy={start.isPending}
-                refusal={refusal}
-                onAgain={(apply) => again({ source: ended.source, folder: ended.folder, library: ended.library, apply })}
-                onChoose={() => choose(ended.source)}
-                onAside={() => setAside(endOf(ended))}
-              />
-            ) : fixed ? (
-              // Fixed since the server started, so nothing was moved in either.
-              <StatusCard tone="neutral" icon={<DownloadIcon size={24} />} title={t("moving.lead")} detail={t("moving.leadDetail")}>
-                <FixedNote />
-              </StatusCard>
+    <>
+      <Group title={t("moving.from")} foot={t("moving.foot")}>
+        {fixed ? <FixedNote /> : loginOff ? <NeedsLogin /> : null}
+        <Rows>
+          {state.sources.map((source) =>
+            running?.source === source.id ? (
+              <RunningRow key={source.id} running={running} service={source.service} stopping={stop.isPending} onStop={() => stop.mutate()} />
             ) : (
-              <Start sources={state.sources} loginOff={loginOff} onChoose={choose} />
-            )}
-            {shown === undefined ? null : <Job service={service(shown.source)} folder={shown.folder} library={named(shown.library)} />}
-            {choosing !== null ? (
-              <ChooseDialog source={choosing} service={service(choosing)} last={last} libraries={takers} onClose={() => setChoosing(null)} />
-            ) : null}
-          </>
-        );
-      }}
-    </ConsolePage>
+              <Row
+                key={source.id}
+                head
+                icon={<DownloadIcon />}
+                label={<span translate="no">{source.service}</span>}
+                hint={source.id === TAKEOUT ? t("moving.takeoutHint") : undefined}
+              >
+                {fixed || loginOff ? null : (
+                  <Button
+                    disabled={running !== undefined}
+                    onClick={() => {
+                      stop.reset();
+                      setChoosing(source.id);
+                    }}
+                  >
+                    {t("moving.choose")}
+                  </Button>
+                )}
+              </Row>
+            ),
+          )}
+          {running === undefined && last !== undefined ? <LastRow last={last} /> : null}
+        </Rows>
+        <ErrorText error={stop.error} />
+      </Group>
+      {state.sources.some((source) => source.id === TAKEOUT) ? (
+        <Disclosure summary={t("moving.howTitle")}>
+          <ol className="list-decimal pl-5 text-sm">
+            <li>
+              {t("moving.howOpen")}{" "}
+              <a href="https://takeout.google.com" target="_blank" rel="noreferrer" translate="no" className="text-accent underline">
+                {t("moving.howSite")}
+              </a>
+              {t("moving.howSelect")}
+            </li>
+            <li>{t("moving.howDownload")}</li>
+            <li>{t("moving.howUnpack")}</li>
+          </ol>
+        </Disclosure>
+      ) : null}
+      {choosing !== null ? <ChooseDialog source={choosing} service={service(choosing)} last={last} onClose={() => setChoosing(null)} /> : null}
+    </>
   );
 }

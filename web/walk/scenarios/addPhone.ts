@@ -1,4 +1,5 @@
 // Adding a phone with a code: a stand-in phone reads the link the page shows and logs in with it, and the page names it.
+import { admin as adminWords } from "../../src/i18n/en/admin.ts";
 import { devices as words } from "../../src/i18n/en/devices.ts";
 import { common } from "../../src/i18n/en/common.ts";
 import { shell as shellWords } from "../../src/i18n/en/shell.ts";
@@ -42,7 +43,7 @@ async function reachable(ctx: Ctx): Promise<{ server: Running; anna: Client }> {
 }
 
 async function openDevices(page: RecordingPage, server: Running): Promise<void> {
-  await page.goto(`${server.url}/settings/devices`);
+  await page.goto(`${server.url}/settings/account`);
   await page.getByRole("button", { name: words.add }).waitFor();
 }
 
@@ -130,11 +131,11 @@ export async function addPhone(report: Report, ctx: Ctx): Promise<void> {
             const ways: [string, () => Promise<unknown>][] = [
               ["the panel was closed", () => Promise.all([cancelled(), page.getByRole("button", { name: common.close, exact: true }).click()])],
               [
-                "the person went to another section",
+                "the person went back to the photos",
                 () =>
                   Promise.all([
                     cancelled(),
-                    page.getByRole("navigation", { name: shellWords.settings, exact: true }).getByRole("link", { name: shellWords.yourAccount, exact: true }).click(),
+                    page.getByRole("navigation", { name: shellWords.views }).getByRole("link", { name: shellWords.library, exact: true }).first().click(),
                   ]),
               ],
               // Playwright does not report what a page sends as it goes; the new page has asked for its list after that.
@@ -168,8 +169,8 @@ export async function addPhone(report: Report, ctx: Ctx): Promise<void> {
             await page.getByText(words.noAddress, { exact: true }).waitFor();
             if ((await page.getByRole("img", { name: words.qrLabel }).count()) !== 0) throw new Error("a QR code is shown with no address");
             await page.getByRole("link", { name: words.setAddress }).click();
-            await until("the Server section", () => new URL(page.url()).pathname === "/settings/server");
-            await page.getByRole("heading", { level: 1, name: shellWords.server }).waitFor();
+            await until("the page of the address", () => new URL(page.url()).pathname === "/admin/address");
+            await page.getByRole("heading", { level: 1, name: adminWords.address, exact: true }).waitFor();
             await quiet(page);
             page.expectClean([{ path: /^\/api\/v1\/devices\/code$/, status: 409 }]);
           } finally {

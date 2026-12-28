@@ -51,7 +51,7 @@ use tokio::sync::Semaphore;
 
 /// The page's own addresses: its router decides in the browser what each of
 /// them shows, so all are answered with the one document.
-pub(crate) const PAGE_PATHS: [&str; 30] = [
+pub(crate) const PAGE_PATHS: [&str; 34] = [
     "/",
     "/welcome",
     "/login",
@@ -75,6 +75,10 @@ pub(crate) const PAGE_PATHS: [&str; 30] = [
     "/trash/{slug}",
     "/trash/{slug}/{asset_id}",
     "/settings/{section}",
+    "/admin",
+    "/admin/{section}",
+    "/admin/libraries/{library}",
+    "/admin/imports/last",
     "/shared",
     "/shared/{album_id}",
     "/shared/{album_id}/{asset_id}",
@@ -3530,7 +3534,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 171 * 4 + 171 * 3);
+        assert_eq!(cases, 175 * 4 + 175 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -3772,7 +3776,7 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 171);
+        assert_eq!(listed.len(), 175);
     }
 
     #[test]

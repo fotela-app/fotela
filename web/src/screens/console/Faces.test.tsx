@@ -12,21 +12,21 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const PATH = "/settings/libraries?library=family";
+const PATH = "/admin/libraries/family?library=family";
 const server = { "GET /api/admin/server": { body: serverState({ libraries: [counts("family"), counts("trips")] }) } };
 const both = [
   { name: "sface", available: true },
   { name: "edgeface", available: true, personal_use_only: true },
 ];
 
-const card = (name: string) => within(screen.getByRole("main")).getByText(name).closest("li")!;
-/** The card of a library, once the section has its libraries and their faces. */
-const cardOnceRead = async (name: string) => {
-  await screen.findByText(name);
-  return card(name);
+const page = () => within(screen.getByRole("main"));
+/** The page of a library, once it has the library's name. */
+const pageOnceRead = async () => {
+  await screen.findByRole("heading", { name: "Name family", level: 1 });
+  return page();
 };
 
-describe("faces in the libraries section", () => {
+describe("faces on a library's page", () => {
   it("turns faces on for a library with its one switch", async () => {
     let now = facesOn({ enabled: false });
     const { sent } = openAt(PATH, {
@@ -46,7 +46,7 @@ describe("faces in the libraries section", () => {
 
   it("offers EdgeFace disabled, with why, when this server does not have it, and says it is for personal use only", async () => {
     openAt(PATH, { ...server, "GET /api/v1/libraries/family/faces": { body: facesOn() } });
-    const model = await within(await cardOnceRead("Name family")).findByRole("radiogroup", { name: "Face model of Name family" });
+    const model = await (await pageOnceRead()).findByRole("radiogroup", { name: "Face model of Name family" });
     const edgeface = within(model).getByRole("radio", { name: "More accurate (EdgeFace)" }) as HTMLInputElement;
     expect(edgeface.disabled).toBe(true);
     const why = model
@@ -61,7 +61,7 @@ describe("faces in the libraries section", () => {
 
   it("shows a model the library records and this server does not offer as itself, not as another", async () => {
     openAt(PATH, { ...server, "GET /api/v1/libraries/family/faces": { body: facesOn({ model: "arcface", models: both }) } });
-    const model = await within(await cardOnceRead("Name family")).findByRole("radiogroup", { name: "Face model of Name family" });
+    const model = await (await pageOnceRead()).findByRole("radiogroup", { name: "Face model of Name family" });
     const arcface = within(model).getByRole("radio", { name: "arcface" }) as HTMLInputElement;
     expect(arcface.checked).toBe(true);
     expect(arcface.disabled).toBe(true);
@@ -73,7 +73,7 @@ describe("faces in the libraries section", () => {
       "GET /api/v1/libraries/family/faces": { body: facesOn({ models: both, fetch_bytes: 52_000_000_000 }) },
       "POST /api/admin/libraries/family/faces": (body) => ({ body: facesOn({ models: both, ...(body as object) }) }),
     });
-    const model = await within(await cardOnceRead("Name family")).findByRole("radiogroup", { name: "Face model of Name family" });
+    const model = await (await pageOnceRead()).findByRole("radiogroup", { name: "Face model of Name family" });
     fireEvent.click(within(model).getByRole("radio", { name: "More accurate (EdgeFace)" }));
     // Cancelled, the choice shows the model the library has.
     fireEvent.click(within(await screen.findByRole("dialog", { name: "Change to More accurate (EdgeFace)?", hidden: true })).getByRole("button", { name: "Cancel", hidden: true }));
@@ -91,7 +91,7 @@ describe("faces in the libraries section", () => {
 
   it("says that no photo is looked at now when the model is changed while finding faces is off", async () => {
     openAt(PATH, { ...server, "GET /api/v1/libraries/family/faces": { body: facesOn({ enabled: false, models: both, fetch_bytes: 52_000_000_000 }) } });
-    const model = await within(await cardOnceRead("Name family")).findByRole("radiogroup", { name: "Face model of Name family" });
+    const model = await (await pageOnceRead()).findByRole("radiogroup", { name: "Face model of Name family" });
     fireEvent.click(within(model).getByRole("radio", { name: "More accurate (EdgeFace)" }));
     const dialog = await screen.findByRole("dialog", { name: "Change to More accurate (EdgeFace)?", hidden: true });
     expect(within(dialog).getByText(/Finding faces is off in Name family, so no photo is looked at now\./)).toBeTruthy();
@@ -111,16 +111,16 @@ describe("faces in the libraries section", () => {
 
   it("shows how far finding faces has got", async () => {
     openAt(PATH, { ...server, "GET /api/v1/libraries/family/faces": { body: facesOn({ progress: { done: 1200, total: 5300, running: true } }) } });
-    expect(await within(await cardOnceRead("Name family")).findByText("Finding faces: 1,200 of 5,300 photos")).toBeTruthy();
+    expect(await (await pageOnceRead()).findByText("Finding faces: 1,200 of 5,300 photos")).toBeTruthy();
   });
 
   it("says why photos wait while no photo worker can be used", async () => {
     const waiting = { reason: "The photo worker is busy with another household's photos.", since: "2026-12-24T10:00:00Z" };
     const state = facesOn({ progress: { done: 1, total: 3, running: true }, waiting });
     openAt(PATH, { ...server, "GET /api/v1/libraries/family/faces": { body: state } });
-    const card = await cardOnceRead("Name family");
-    expect(await within(card).findByText(waiting.reason)).toBeTruthy();
-    expect(within(card).getByText(/Photos wait since/)).toBeTruthy();
+    const card = await pageOnceRead();
+    expect(await card.findByText(waiting.reason)).toBeTruthy();
+    expect(card.getByText(/Photos wait since/)).toBeTruthy();
   });
 
   it("says that no photo worker has the model without a date", async () => {
@@ -128,16 +128,17 @@ describe("faces in the libraries section", () => {
     const state = facesOn({ progress: { done: 1, total: 3, running: true }, waiting });
     expect(mismatch(facesState, state)).toBeNull();
     openAt(PATH, { ...server, "GET /api/v1/libraries/family/faces": { body: state } });
-    const card = await cardOnceRead("Name family");
-    expect(await within(card).findByText(waiting.reason)).toBeTruthy();
-    expect(within(card).queryByText(/Photos wait since/)).toBeNull();
+    const card = await pageOnceRead();
+    expect(await card.findByText(waiting.reason)).toBeTruthy();
+    expect(card.queryByText(/Photos wait since/)).toBeNull();
   });
 
   it("shows nothing of faces for a library whose faces route answers 404", async () => {
-    const { reads } = openAt(PATH, { ...server, "GET /api/v1/libraries/family/faces": { body: facesOn() } });
-    await within(await cardOnceRead("Name family")).findByRole("switch", { name: "Find faces in Name family" });
+    const { reads } = openAt("/admin/libraries/trips", server);
+    await screen.findByRole("heading", { name: "Name trips", level: 1 });
     await waitFor(() => expect(reads["/api/v1/libraries/trips/faces"]).toBeGreaterThan(0));
-    expect(within(card("Name trips")).queryByText("Faces")).toBeNull();
-    expect(within(card("Name trips")).queryByRole("switch", { name: /Find faces/ })).toBeNull();
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Details" })).toBeTruthy());
+    expect(screen.queryByRole("heading", { name: "Faces" })).toBeNull();
+    expect(screen.queryByRole("switch", { name: /Find faces/ })).toBeNull();
   });
 });

@@ -16,12 +16,15 @@ import { FamilyPerson } from "./screens/family/Person";
 import { Join } from "./screens/join/Join";
 import { Reset } from "./screens/join/Reset";
 import { Backup } from "./screens/Backup";
+import { Address } from "./screens/console/Address";
+import { Imports } from "./screens/console/Imports";
+import { LastImport } from "./screens/console/LastImport";
 import { Libraries } from "./screens/console/Libraries";
+import { LibraryPage } from "./screens/console/Library";
 import { Maintenance } from "./screens/console/Maintenance";
-import { Moving } from "./screens/console/Moving";
+import { Overview } from "./screens/console/Overview";
 import { Search } from "./screens/console/Search";
-import { Server } from "./screens/console/Server";
-import { Watched } from "./screens/console/Watched";
+import { System } from "./screens/console/System";
 import { Album } from "./screens/Album";
 import { Albums } from "./screens/Albums";
 import { People } from "./screens/People";
@@ -32,7 +35,6 @@ import { SharedAlbum } from "./screens/SharedAlbum";
 import { Favourites } from "./screens/Favourites";
 import { Tag, tagSearch } from "./screens/Tag";
 import { Tags } from "./screens/Tags";
-import { Devices } from "./screens/Devices";
 import { TimeZones } from "./screens/TimeZones";
 import { Trash } from "./screens/Trash";
 import { Timeline } from "./screens/Timeline";
@@ -286,43 +288,99 @@ const trashAssetRoute = createRoute({
   component: () => null,
 });
 
-const sections = ["account", "devices", "time-zones", "backup", "server", "libraries", "search", "watched-folders", "from-another-service", "maintenance"];
+/** `?library=`: the library the photos show, which a page of the settings keeps. */
+const librarySearch = (search: Record<string, unknown>): { library?: string } =>
+  typeof search["library"] === "string" ? { library: search["library"] } : {};
+
+/** The sections of `/settings` that are now under `/admin`, by their old names: the old addresses still lead there. */
+const movedToAdmin: Record<string, string> = {
+  server: "address",
+  "watched-folders": "imports",
+  "from-another-service": "imports",
+  libraries: "libraries",
+  search: "search",
+  backup: "backup",
+  maintenance: "maintenance",
+};
 
 const settingsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/settings/$section",
-  validateSearch: (search: Record<string, unknown>): { library?: string } =>
-    typeof search["library"] === "string" ? { library: search["library"] } : {},
+  validateSearch: librarySearch,
   component: function SettingsPage() {
     const { section } = settingsRoute.useParams();
+    const search = settingsRoute.useSearch();
     if (section === "accounts") return <Navigate to="/family" replace />;
-    if (!sections.includes(section)) return <NotFound />;
+    if (section === "devices") return <Navigate to="/settings/$section" params={{ section: "account" }} search={search} replace />;
+    const moved = Object.hasOwn(movedToAdmin, section) ? movedToAdmin[section] : undefined;
+    if (moved !== undefined) return <Navigate to="/admin/$section" params={{ section: moved }} search={search} replace />;
+    if (section !== "account" && section !== "time-zones") return <NotFound />;
     return (
-      <SettingsFrame>
-        {section === "account" ? (
-          <Account />
-        ) : section === "devices" ? (
-          <Devices />
-        ) : section === "backup" ? (
-          <Backup />
-        ) : section === "server" ? (
-          <Server />
-        ) : section === "libraries" ? (
-          <Libraries />
-        ) : section === "watched-folders" ? (
-          <Watched />
-        ) : section === "from-another-service" ? (
-          <Moving />
-        ) : section === "maintenance" ? (
-          <Maintenance />
-        ) : section === "search" ? (
-          <Search />
-        ) : (
-          <LibraryGate>{(library) => <TimeZones slug={library.slug} />}</LibraryGate>
-        )}
+      <SettingsFrame back={section === "account" ? "more" : "account"}>
+        {section === "account" ? <Account /> : <LibraryGate>{(library) => <TimeZones slug={library.slug} />}</LibraryGate>}
       </SettingsFrame>
     );
   },
+});
+
+const adminRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/admin",
+  validateSearch: librarySearch,
+  component: () => (
+    <SettingsFrame back="more">
+      <Overview />
+    </SettingsFrame>
+  ),
+});
+
+const adminSections = new Map([
+  ["libraries", Libraries],
+  ["imports", Imports],
+  ["search", Search],
+  ["backup", Backup],
+  ["maintenance", Maintenance],
+  ["address", Address],
+  ["system", System],
+]);
+
+const adminSectionRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/admin/$section",
+  validateSearch: librarySearch,
+  component: function AdminPage() {
+    const { section } = adminSectionRoute.useParams();
+    const Page = adminSections.get(section);
+    if (Page === undefined) return <NotFound />;
+    return (
+      <SettingsFrame back="overview">
+        <Page />
+      </SettingsFrame>
+    );
+  },
+});
+
+// `library`, not `slug`: `useCurrentLibrary` takes a `slug` for the library being looked at, which an administrator's page does not change.
+const adminLibraryRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/admin/libraries/$library",
+  validateSearch: librarySearch,
+  component: () => (
+    <SettingsFrame back="overview">
+      <LibraryPage />
+    </SettingsFrame>
+  ),
+});
+
+const lastImportRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/admin/imports/last",
+  validateSearch: librarySearch,
+  component: () => (
+    <SettingsFrame back="overview">
+      <LastImport />
+    </SettingsFrame>
+  ),
 });
 
 const routeTree = rootRoute.addChildren([
@@ -348,6 +406,10 @@ const routeTree = rootRoute.addChildren([
   noDateRoute.addChildren([noDateAssetRoute]),
   trashRoute.addChildren([trashAssetRoute]),
   settingsRoute,
+  adminRoute,
+  adminSectionRoute,
+  adminLibraryRoute,
+  lastImportRoute,
 ]);
 
 function RouteError({ error, reset }: ErrorComponentProps) {

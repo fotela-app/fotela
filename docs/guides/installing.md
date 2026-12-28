@@ -41,23 +41,23 @@ search runs on, which may be another one ([search](../architecture/search.md)):
 | EmbeddingGemma 2, which it took the place of | 4 GB | 8 GB | 1.8 GB |
 
 Below the minimum fotela does not begin to use the model, downloaded or installed from its files, and
-Settings → Search says so. A computer sold with 2 GB passes, though it says a little less. Below 8 GB a
+Administration → Search says so. A computer sold with 2 GB passes, though it says a little less. Below 8 GB a
 switch to another model is made one photo at a time with the model in use waiting, so that the two
 are never in memory together. The model is not part of the release: an administrator downloads it
-in Settings → Search (from the fotela project's release on GitHub, the only connection fotela
+in Administration → Search (from the fotela project's release on GitHub, the only connection fotela
 makes for it), or installs it from its files with `fotela search install` on a computer without a
 connection.
 
 **An upgrade to the 8-bit model.** A fotela that uses EmbeddingGemma 2 because nobody chose another moves
 to the 8-bit form by itself: it downloads it, looks at every photo once more in the background, and
 answers searches with the model before until all are done. Then an administrator can delete that one in
-Settings → Search. A fotela whose administrator chose a model stays with it. A search helper on
+Administration → Search. A fotela whose administrator chose a model stays with it. A search helper on
 another computer has to be upgraded first; until then search goes on as it was.
 
 **The processor.** fotela looks at it by itself. On an Intel or AMD processor without the AVX2 and
 FMA instructions (most made before 2013 by Intel or before 2015 by AMD, and some Pentium, Celeron and
-Atom models made years later) the model runs, but slowly, and Settings → Search says so before the download. It can be used all
-the same: photos are looked at in the background at the lowest priority, and Settings → Search says
+Atom models made years later) the model runs, but slowly, and Administration → Search says so before the download. It can be used all
+the same: photos are looked at in the background at the lowest priority, and Administration → Search says
 about how long is left. To shorten that, choose a higher speed there, or run search on another
 computer (below).
 
@@ -106,7 +106,7 @@ the data directory owned by that person and needs no administrator rights. It:
 Pass options after `sh -s --` when the script is piped. The data directory is kept in
 `~/.config/fotela/install.conf`, and where fotela listens in the data directory itself (the
 `[serve]` table of `config.toml`, [listening](../architecture/listening-and-devices.md) §28.9),
-where the page changes it too (Settings, Server) and `fotela listen set` while the service is
+where the page changes it too (Administration, Address) and `fotela listen set` while the service is
 stopped. So running the script again upgrades fotela with the same data directory and leaves where
 it listens as it is; `--port` changes the port and keeps the names, `--origin` changes the names
 and keeps the port, and a trusted proxy saved is kept either way. A run that stops part way starts
@@ -200,7 +200,7 @@ An administrator who forgot their password stops the container and sets a new on
   `fotela-search pair --models /models`). Keep a copy of `key.der` and `certificate.der` from
   `/models/remote`: without them the helper does not start. An administrator gives fotela the helper's address
   (`host:8471`) and the code, with their password again (`POST /api/admin/search/helper`), then
-  downloads the model there from Settings → Search. Without a connection, install it from its
+  downloads the model there from Administration → Search. Without a connection, install it from its
   files in a mounted folder, naming each file of the pack:
   `docker compose run --rm -v "$PWD/pack:/pack" fotela-search install --models /models /pack/<file>...`. Only a fotela with that code is answered;
   publish the port only where fotela can reach it.
@@ -254,7 +254,7 @@ fingerprint = "<the last part of the code>"
 token_file = "/run/secrets/fotela-worker"
 ```
 
-fotela's log then says what the worker takes, and Settings → Search and each library's faces say so when
+fotela's log then says what the worker takes, and Administration → Search and each library's faces say so when
 photos wait for it.
 
 - **Memory.** 2 GB at least with the search model, 3 GB recommended: under a limit of 2 GB, JPEGs of 48

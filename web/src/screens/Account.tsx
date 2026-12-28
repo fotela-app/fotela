@@ -1,12 +1,14 @@
-import { Link } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
-import { useChangePassword, useDevices, useFamily, useOwnName, useSession } from "../api/queries";
+import { useChangePassword, useFamily, useFlagged, useOwnName, useSession } from "../api/queries";
 import { t } from "../i18n";
 import { useAskToLogOut } from "../upload/useAskToLogOut";
 import { ErrorText } from "../shell/ErrorText";
+import { RowLink } from "../shell/RowLink";
+import { NoticesLink } from "../shell/SettingsFrame";
 import { useCurrentLibrary } from "../shell/useCurrentLibrary";
-import { Button, Dialog, Field, Group, IconButton, inputClass, KeyIcon, LogOutIcon, NextIcon, PencilIcon, PhoneIcon, Row, Rows, SettingsPage, StatusCard } from "../ui";
+import { Button, ClockIcon, Dialog, Field, Group, IconButton, inputClass, KeyIcon, LogOutIcon, PencilIcon, Row, Rows, SettingsPage, StatusCard } from "../ui";
 import { YouInPhotos } from "./account/YouInPhotos";
+import { PhonesAndPrograms } from "./Devices";
 import { Avatar } from "./family/Avatar";
 
 /** The name, changed in place: the pencil opens a field where the name was. */
@@ -132,14 +134,33 @@ function useFlash(): [boolean, () => void] {
   return [on, () => setOn(true)];
 }
 
+/** The photos of the current library with no time zone, for a person who may change it: the way to put them right. */
+function ToPutRight() {
+  const library = useCurrentLibrary();
+  const changeable = library !== undefined && library.level !== "reader";
+  const flagged = useFlagged(library?.slug ?? "", { enabled: changeable });
+  const count = (flagged.data?.months.reduce((sum, month) => sum + month.count, 0) ?? 0) + (flagged.data?.other ?? 0);
+  if (!changeable || count === 0) return null;
+  return (
+    <Group title={t("account.toPutRight")}>
+      <Rows>
+        <RowLink
+          link={{ to: "/settings/$section", params: { section: "time-zones" }, search: { library: library.slug } }}
+          icon={<ClockIcon />}
+          label={<span data-format>{t("account.noZone", { count })}</span>}
+          hint={<span data-format>{t("account.noZoneHint", { library: library.name })}</span>}
+        />
+      </Rows>
+    </Group>
+  );
+}
+
 export function Account() {
   const session = useSession().data;
   const account = session?.account;
   const service = session?.sign_in?.name;
   const logOut = useAskToLogOut();
   const family = useFamily({ enabled: account !== undefined });
-  const devices = useDevices({ enabled: account !== undefined });
-  const library = useCurrentLibrary();
   const [editing, setEditing] = useState(false);
   const [changing, setChanging] = useState(false);
   const [nameSaved, flashName] = useFlash();
@@ -149,14 +170,15 @@ export function Account() {
   if (!account) {
     return (
       <SettingsPage title={t("account.title")}>
-        <p className="text-muted">{t("account.none")}</p>
+        <StatusCard tone="neutral" title={t("account.none")} detail={t(session?.setup ? "account.noneYet" : "account.noneDetail")} />
+        <ToPutRight />
+        <NoticesLink />
       </SettingsPage>
     );
   }
 
   const me = family.data?.me;
   const member = family.data?.members.find((one) => one.member_id === me);
-  const count = devices.data?.length;
   const endEdit = (saved: boolean) => {
     setEditing(false);
     if (saved) flashName();
@@ -169,7 +191,7 @@ export function Account() {
       <StatusCard
         tone="neutral"
         label={t("account.you")}
-        picture={<Avatar name={member?.name ?? account.name} memberId={me} picture={member?.has_picture === true} size={56} />}
+        picture={<Avatar name={member?.name ?? account.name} memberId={me} picture={member?.has_picture === true} size={72} />}
         title={
           editing ? (
             <span className="sr-only">{account.name}</span>
@@ -192,7 +214,7 @@ export function Account() {
           </>
         }
         action={
-          <Button variant="bad" onClick={logOut.ask}>
+          <Button onClick={logOut.ask}>
             <LogOutIcon size={18} />
             {t("account.logOut")}
           </Button>
@@ -202,6 +224,8 @@ export function Account() {
         {editing ? <NameForm name={account.name} onDone={endEdit} /> : null}
         <output className="text-muted empty:sr-only">{nameSaved ? t("account.nameSaved") : ""}</output>
       </StatusCard>
+
+      <YouInPhotos />
 
       <Group title={t("account.signingIn")}>
         <Rows>
@@ -214,29 +238,12 @@ export function Account() {
               </Button>
             </Row>
           )}
-          <Link
-            to="/settings/$section"
-            params={{ section: "devices" }}
-            search={{ library: library?.slug }}
-            className="flex min-h-12 min-w-0 items-center gap-3 px-3.5 py-1.75 no-underline hover:bg-hover focus-visible:-outline-offset-2 rail:pointer-fine:min-h-10.5"
-          >
-            <span className="flex text-muted">
-              <PhoneIcon />
-            </span>
-            <span className="min-w-0 flex-1">{t("shell.devices")}</span>
-            {count === undefined ? null : (
-              <span className="text-muted" data-format>
-                {t("account.devicesCount", { count })}
-              </span>
-            )}
-            <span className="flex text-muted">
-              <NextIcon size={16} />
-            </span>
-          </Link>
         </Rows>
       </Group>
 
-      <YouInPhotos />
+      <PhonesAndPrograms />
+      <ToPutRight />
+      <NoticesLink />
 
       {changing ? (
         <PasswordDialog

@@ -1,10 +1,9 @@
-// Settings → Libraries, per library: the one switch that finds faces, and the model, as rows of the library's box.
-// Nothing else is a setting.
+// A library's page, "Faces": the one switch that finds faces, and the model. Nothing else is a setting.
 import { useId, useState } from "react";
 import { useFaces, useSetFaces } from "../../api/queries";
 import { formatBytes, t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
-import { Button, Dialog, FaceBoxIcon, ProcessorIcon, progressBar, RefreshIcon, Row, Segmented, Switch } from "../../ui";
+import { Button, Dialog, FaceBoxIcon, Group, ProcessorIcon, progressBar, RefreshIcon, Row, Rows, Segmented, Switch } from "../../ui";
 import { PhotosWait } from "./parts";
 
 /** A model's name for a person; a model this page does not know is called what the server calls it. */
@@ -40,57 +39,61 @@ export function FacesSetting({ slug, name }: { slug: string; name: string }) {
   ];
   return (
     <>
-      <Row icon={<FaceBoxIcon />} label={t("faces.consoleFind")} hint={state.enabled ? t("faces.consoleOffNote") : t("faces.consoleFindHint")}>
-        <Switch
-          label={t("faces.consoleFindNamed", { name })}
-          checked={state.enabled}
-          disabled={change.isPending}
-          onChange={(enabled) => change.mutate({ slug, enabled })}
-        />
-      </Row>
-      {state.enabled && running ? (
-        <Row icon={<RefreshIcon />}>
-          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-            <p data-format className="text-sm">
-              {t("faces.finding", { done: state.progress.done, total: state.progress.total })}
-            </p>
-            <progress
-              max={Math.max(state.progress.total, 1)}
-              value={Math.min(state.progress.done, state.progress.total)}
-              className={`${progressBar} w-full`}
-              aria-label={t("faces.finding", { done: state.progress.done, total: state.progress.total })}
+      <Group title={t("faces.consoleTitle")}>
+        <Rows>
+          <Row icon={<FaceBoxIcon />} label={t("faces.consoleFind")} hint={state.enabled ? t("faces.consoleOffNote") : t("faces.consoleFindHint")}>
+            <Switch
+              label={t("faces.consoleFindNamed", { name })}
+              checked={state.enabled}
+              disabled={change.isPending}
+              onChange={(enabled) => change.mutate({ slug, enabled })}
             />
-            {state.waiting !== undefined ? (
-              <p data-format className="text-xs text-muted">
-                <PhotosWait why={state.waiting} />
-              </p>
-            ) : null}
-          </div>
-        </Row>
-      ) : null}
-      <Row
-        icon={<ProcessorIcon />}
-        label={t("faces.consoleModel")}
-        hint={
-          notes.length > 0
-            ? notes.map((note) => (
-                <span key={note.name} id={`${id}-${note.name}`} className="block">
-                  {note.text}
-                </span>
-              ))
-            : undefined
-        }
-      >
-        <Segmented
-          label={t("faces.consoleModelNamed", { name })}
-          describedBy={notes.length > 0 ? notes.map((note) => `${id}-${note.name}`).join(" ") : undefined}
-          value={state.model} options={options} disabled={change.isPending} onChange={(model) => setAsking(model)} />
-      </Row>
-      {mine && change.error ? (
-        <Row>
-          <ErrorText error={change.error} />
-        </Row>
-      ) : null}
+          </Row>
+          {state.enabled && running ? (
+            <Row icon={<RefreshIcon />}>
+              <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                <p data-format className="text-sm">
+                  {t("faces.finding", { done: state.progress.done, total: state.progress.total })}
+                </p>
+                <progress
+                  max={Math.max(state.progress.total, 1)}
+                  value={Math.min(state.progress.done, state.progress.total)}
+                  className={`${progressBar} w-full`}
+                  aria-label={t("faces.finding", { done: state.progress.done, total: state.progress.total })}
+                />
+                {state.waiting !== undefined ? (
+                  <p data-format className="text-xs text-muted">
+                    <PhotosWait why={state.waiting} />
+                  </p>
+                ) : null}
+              </div>
+            </Row>
+          ) : null}
+          <Row
+            icon={<ProcessorIcon />}
+            label={t("faces.consoleModel")}
+            hint={
+              notes.length > 0
+                ? notes.map((note) => (
+                    <span key={note.name} id={`${id}-${note.name}`} className="block">
+                      {note.text}
+                    </span>
+                  ))
+                : undefined
+            }
+          >
+            <Segmented
+              label={t("faces.consoleModelNamed", { name })}
+              describedBy={notes.length > 0 ? notes.map((note) => `${id}-${note.name}`).join(" ") : undefined}
+              value={state.model} options={options} disabled={change.isPending} onChange={(model) => setAsking(model)} />
+          </Row>
+          {mine && change.error ? (
+            <Row>
+              <ErrorText error={change.error} />
+            </Row>
+          ) : null}
+        </Rows>
+      </Group>
       {asking !== null ? (
         <Dialog title={t("faces.modelChangeTitle", { model: modelName(asking) })} onClose={() => setAsking(null)}>
           <div className="mt-4 flex flex-col gap-4">

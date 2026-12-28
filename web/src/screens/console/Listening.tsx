@@ -1,5 +1,5 @@
-// Where the server listens, in Settings → Server: the address and port, the names it answers to and the
-// trusted proxies, each with where it came from; and a change that waits to be kept.
+// The parts of /admin/address that say where the server listens: the address and port, the names it answers to, the
+// trusted proxies, the address for guests and the login, each with where it came from; a change and its keeping.
 import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { leaveFor } from "../../api/client";
@@ -7,8 +7,8 @@ import { useChangeListening, useKeepListening } from "../../api/queries";
 import type { PendingListening, ServerState } from "../../api/shapes";
 import { t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
-import { Button, Dialog, Field, GlobeIcon, Group, inputClass, KeyIcon, PeopleIcon, Pill, Row, Rows, SearchIcon, ServerIcon } from "../../ui";
-import { NeedsLogin, OwnPassword, Said, useLack, useLoginOff, wrongPassword } from "./parts";
+import { AlertIcon, Button, Dialog, Field, GlobeIcon, Group, inputClass, KeyIcon, PeopleIcon, Pill, Row, Rows, ServerIcon, ShieldIcon } from "../../ui";
+import { FixedNote, NeedsLogin, OwnPassword, Said, useLack, wrongPassword } from "./parts";
 
 type Setting = { from: string; flag?: string };
 
@@ -31,10 +31,19 @@ function Values({ values }: { values: string[] }) {
   );
 }
 
-/** One setting as a row; one given by a flag says so beside its value, since only the command line changes it. */
+/** One setting as a row, with where it came from; one given by a flag has the flag beside its value too, since only the command line changes it. */
 function Entry({ icon, term, setting, hint, children }: { icon: ReactNode; term: string; setting: Setting; hint?: string; children: ReactNode }) {
   return (
-    <Row icon={icon} label={term} hint={setting.from === "flag" ? fromText(setting) : hint}>
+    <Row
+      icon={icon}
+      label={term}
+      hint={
+        <>
+          {hint === undefined ? null : <span className="block">{hint}</span>}
+          <span className="block">{fromText(setting)}</span>
+        </>
+      }
+    >
       <div className="min-w-0 text-muted">{children}</div>
       {setting.from === "flag" && setting.flag !== undefined ? (
         <Pill>
@@ -46,7 +55,7 @@ function Entry({ icon, term, setting, hint, children }: { icon: ReactNode; term:
 }
 
 /** The flags the server was started with that set where it listens, in the order of the form. */
-export function flagsOf(state: ServerState): string[] {
+function flagsOf(state: ServerState): string[] {
   const flags = [state.listen, state.origins, state.trust_proxy, state.share_listen, state.share_origins].flatMap((setting) => (setting.from === "flag" && setting.flag !== undefined ? [setting.flag] : []));
   return [...new Set(flags)];
 }
@@ -84,7 +93,7 @@ function Lines({ label, hint, value, onChange }: { label: string; hint: string; 
  * The change: on 200 the page goes at once to where the server now answers, there to keep it, and sends nothing
  * more to where it was (`leaveFor`): the old address is let go once the change is kept.
  */
-function ChangeDialog({ state, onClose }: { state: ServerState; onClose: () => void }) {
+export function ChangeDialog({ state, onClose }: { state: ServerState; onClose: () => void }) {
   const change = useChangeListening();
   const [listen, setListen] = useState(state.listen.value);
   const [origins, setOrigins] = useState(state.origins.value.join("\n"));
@@ -121,7 +130,7 @@ function ChangeDialog({ state, onClose }: { state: ServerState; onClose: () => v
         password: own,
       },
       {
-        onSuccess: (answer) => leaveFor(new URL("/settings/server", answer?.origin ?? window.location.origin).href),
+        onSuccess: (answer) => leaveFor(new URL("/admin/address", answer?.origin ?? window.location.origin).href),
         onError: (error) => {
           if (!wrongPassword(error)) return;
           setOwn("");
@@ -265,59 +274,69 @@ function Waiting({ pending }: { pending: PendingListening }) {
   );
 }
 
-export function Listening({ state }: { state: ServerState }) {
+/** Whether the page offers to change where the server listens. */
+export function changeable(state: ServerState, loginOff: boolean): boolean {
+  return !state.fixed.includes("listen") && state.pending === undefined && flagsOf(state).length === 0 && !loginOff;
+}
+
+/** What stands in the way of a change, or waits for one: at most one of these. */
+export function Hindrance({ state, loginOff }: { state: ServerState; loginOff: boolean }) {
   const flags = flagsOf(state);
-  const loginOff = useLoginOff();
-  const [changing, setChanging] = useState(false);
-  const fixed = state.fixed.includes("listen");
-  const changeable = !fixed && state.pending === undefined && flags.length === 0 && !loginOff;
-  const source =
-    [state.listen, state.origins, state.trust_proxy, state.share_listen, state.share_origins].some((setting) => setting.from === "saved")
-      ? t("server.fromSaved")
-      : t("server.fromDefault");
+  if (state.fixed.includes("listen")) return <FixedNote />;
+  if (state.pending !== undefined) {
+    const { pending } = state;
+    return <Waiting key={`${pending.listen} ${pending.origins.join(" ")} ${pending.trust_proxy.join(" ")} ${pending.share_listen ?? ""} ${(pending.share_origins ?? []).join(" ")}`} pending={pending} />;
+  }
+  if (flags.length > 0) return <p className="rounded-[11px] bg-warn px-3.5 py-2.5 text-warn-ink">{t("server.flagNote", { flags: flags.join(", ") })}</p>;
+  return loginOff ? <NeedsLogin /> : null;
+}
+
+/** What an address and port stands for, said of the two that people type without knowing. */
+function listenHint(listen: string): string | undefined {
+  const host = listen.replace(/:\d+$/, "");
+  if (host === "127.0.0.1") return t("server.onlyThisComputer");
+  if (host === "0.0.0.0" || host === "[::]") return t("server.everyNetwork");
+  return undefined;
+}
+
+export function Listening({ state }: { state: ServerState }) {
+  const hint = listenHint(state.listen.value);
+  const accounts = state.login === "accounts";
   return (
-    <Group
-      title={t("server.listening")}
-      action={
-        changeable ? (
-          <Button variant="bare" className="-my-2 -mr-3" aria-label={t("server.change")} onClick={() => setChanging(true)}>
-            {t("server.changeShort")}
-          </Button>
-        ) : undefined
-      }
-      foot={fixed ? t("jobs.fixed") : flags.length > 0 || state.pending !== undefined ? undefined : source}
-    >
-      <Rows>
-        <Entry icon={<GlobeIcon />} term={t("server.listen")} setting={state.listen}>
-          <Said className="break-all">{state.listen.value}</Said>
-        </Entry>
-        <Entry icon={<SearchIcon />} term={t("server.origins")} setting={state.origins}>
-          <Values values={state.origins.value} />
-        </Entry>
-        <Entry icon={<ServerIcon />} term={t("server.trustProxy")} setting={state.trust_proxy}>
-          <Values values={state.trust_proxy.value} />
-        </Entry>
-        <Entry icon={<PeopleIcon />} term={t("server.shareListen")} setting={state.share_listen} hint={t("server.shareHint")}>
-          {state.share_listen.value === null ? <p className="text-muted">{t("server.shareNone")}</p> : <Said className="break-all">{state.share_listen.value}</Said>}
-        </Entry>
-        {state.share_listen.value !== null ? (
-          <Entry icon={<PeopleIcon />} term={t("server.shareOrigins")} setting={state.share_origins}>
-            <Values values={state.share_origins.value} />
+    <>
+      <Group title={t("server.listening")}>
+        <Rows>
+          <Entry icon={<GlobeIcon />} term={t("server.origins")} setting={state.origins}>
+            <Values values={state.origins.value} />
           </Entry>
-        ) : null}
-        <Row icon={<KeyIcon />} label={t("server.login")} hint={loginText(state.login)}>
-          <Pill tone={state.login === "accounts" ? "ok" : "attention"}>{state.login === "accounts" ? t("server.loginOn") : t("server.loginOffShort")}</Pill>
-        </Row>
-      </Rows>
-      {fixed ? null : state.pending !== undefined ? (
-        <Waiting key={`${state.pending.listen} ${state.pending.origins.join(" ")} ${state.pending.trust_proxy.join(" ")} ${state.pending.share_listen ?? ""} ${(state.pending.share_origins ?? []).join(" ")}`} pending={state.pending} />
-      ) : flags.length > 0 ? (
-        <p className="rounded-[11px] bg-warn px-3.5 py-2.5 text-warn-ink">{t("server.flagNote", { flags: flags.join(", ") })}</p>
-      ) : loginOff ? (
-        <NeedsLogin />
-      ) : null}
-      {changing ? <ChangeDialog state={state} onClose={() => setChanging(false)} /> : null}
-    </Group>
+          <Entry icon={<ServerIcon />} term={t("server.listen")} setting={state.listen} {...(hint === undefined ? {} : { hint })}>
+            <Said className="break-all">{state.listen.value}</Said>
+          </Entry>
+          <Entry icon={<ShieldIcon />} term={t("server.trustProxy")} setting={state.trust_proxy} {...(state.trust_proxy.value.length === 0 ? {} : { hint: t("server.proxyHint") })}>
+            <Values values={state.trust_proxy.value} />
+          </Entry>
+        </Rows>
+      </Group>
+      <Group title={t("server.guests")}>
+        <Rows>
+          <Entry icon={<PeopleIcon />} term={t("server.shareListen")} setting={state.share_listen} hint={t("server.shareHint")}>
+            {state.share_listen.value === null ? <p className="text-muted">{t("server.shareSame")}</p> : <Said className="break-all">{state.share_listen.value}</Said>}
+          </Entry>
+          {state.share_listen.value !== null ? (
+            <Entry icon={<PeopleIcon />} term={t("server.shareOrigins")} setting={state.share_origins}>
+              <Values values={state.share_origins.value} />
+            </Entry>
+          ) : null}
+        </Rows>
+      </Group>
+      <Group title={t("server.login")}>
+        <Rows>
+          <Row icon={accounts ? <KeyIcon /> : <AlertIcon />} {...(accounts ? {} : { tone: "attention" as const })} label={t("server.login")} hint={loginText(state.login)}>
+            <Pill tone={accounts ? "ok" : "attention"}>{accounts ? t("server.loginOn") : t("server.loginOffShort")}</Pill>
+          </Row>
+        </Rows>
+      </Group>
+    </>
   );
 }
 

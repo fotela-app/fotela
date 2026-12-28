@@ -423,7 +423,7 @@ install() {
   say ""
   say "fotela $NEW_VERSION is running at $URL"
   for o in $ORIGINS; do say "  and at $o"; done
-  say "Where it listens is changed on its page (Settings, Server), or here with --port and --origin."
+  say "Where it listens is changed on its page (Administration, Address), or here with --port and --origin."
   [ "$ACCOUNT" = yes ] || say "Open it to make the first account."
   say "Photos are kept in $DATA. The program is $LINK."
   case :$PATH: in *:"$BIN_DIR":*) ;; *) say "Add $BIN_DIR to your PATH to type fotela." ;; esac

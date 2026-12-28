@@ -2,9 +2,10 @@ export const zones = {
   title: "Time zones",
   intro: "Their times were recorded in UTC because the zone was unknown. Choose the zone they were taken in.",
   without: { one: "1 photo has no time zone", other: "{count} photos have no time zone" },
-  byMonth: "By month",
-  choose: "Choose the zone",
-  month: { one: "{month}, {count} photo", other: "{month}, {count} photos" },
+  which: "Which photos",
+  where: "Where they were taken",
+  otherDates: "Other dates…",
+  count: { one: "{count} photo", other: "{count} photos" },
   other: {
     one: "{count} flagged photo has no usable time and cannot be converted here.",
     other: "{count} flagged photos have no usable time and cannot be converted here.",

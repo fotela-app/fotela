@@ -90,7 +90,7 @@ directory, ports, volumes), is in [Installing fotela](docs/guides/installing.md)
 - **Moving in keeps what you did.** From Google Photos, a Takeout export brings the photos with
   their albums, favourites, descriptions, dates and places. fotela first shows what would come,
   and importing the same export again adds nothing.
-- **Backups are built in.** Choose a drive in Settings and press Back up now. A backup holds every
+- **Backups are built in.** Choose a drive in Administration and press Back up now. A backup holds every
   photo and everything decided about them, can be locked with a password, and is restored whole
   with one command.
 
@@ -98,9 +98,9 @@ Which way in is for what:
 
 | You have | Use |
 |---|---|
-| A library in Google Photos | Settings, From another service (not in 0.1.0 yet) |
-| A folder that keeps getting photos, from a phone's sync app say | Settings, Watched folders |
-| Photos in a folder that should stay where they are | Settings, Libraries: an external library |
+| A library in Google Photos | Administration, Imports (not in 0.1.0 yet) |
+| A folder that keeps getting photos, from a phone's sync app say | Administration, Imports |
+| Photos in a folder that should stay where they are | Administration, Libraries: an external library |
 | Some photos to add once | Upload them on the page, or `fotela import <folder>` where fotela runs |
 
 This is what a library looks like on disk:

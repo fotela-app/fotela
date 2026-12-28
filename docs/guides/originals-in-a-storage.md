@@ -63,7 +63,7 @@ Each data directory needs a folder of its own. Then start `fotela serve` as usua
 
 A new photo is stored on the server's disk first and counts as safe there. fotela sends it to the
 storage in the background, and the copy here goes once the storage has it and the thumbnail is made.
-The Server page says how much still waits.
+Administration › System says how much still waits.
 
 **A library that has photos already** does not open with the new table, because its photos would move
 without anybody having been asked. Take the table out again, stop the server, and move the library
@@ -76,7 +76,7 @@ fotela backup restore --from /mnt/backup /srv/fotela-new --originals storage \
 ```
 
 The new data directory has the table. Keep the old one until you have seen your photos in the new one.
-On the page, Settings › Backup › Restore… does the same.
+On the page, Administration › Backup › Restore… does the same.
 
 ## Backups
 
@@ -102,9 +102,9 @@ nothing there.
   it answers again. New photos wait on the server's disk, and when there is no more room for
   them, phones keep theirs and send them later.
 - **The key was changed.** Write the new one into the key file and start the server again.
-- **The Server page and the log say what is wrong** in every other case
+- **Administration › System and the log say what is wrong** in every other case
   ([when the storage does not work](../architecture/encrypted-mode.md#when-the-storage-does-not-work)).
-- **A photo is missing or damaged in the storage.** Settings › Backup finds it and puts it back from a
+- **A photo is missing or damaged in the storage.** Administration › Backup finds it and puts it back from a
   backup.
 
 ## What was tried

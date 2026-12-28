@@ -1,4 +1,4 @@
-// Settings → Backup: the backups there are, and the two ways back from one.
+// Administration → Backup: the backups there are, and the two ways back from one.
 export const restore = {
   backups: "Backups",
   open: "Restore…",

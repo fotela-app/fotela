@@ -1487,8 +1487,11 @@ export function useSearch(slug: string, words: string, filters: SearchFilters, {
   });
 }
 
-/** The administrator's view of search: the models, the one chosen, a switch, the speed, where the helper runs. */
-export function useSearchModel({ enabled = true }: Options = {}) {
+/**
+ * The administrator's view of search: the models, the one chosen, a switch, the speed, where the helper runs.
+ * `follow` is off where only whether search can be used is said, on every page.
+ */
+export function useSearchModel({ enabled = true, follow = true }: Options & { follow?: boolean } = {}) {
   return useQuery({
     queryKey: ["admin", "search"],
     enabled,
@@ -1496,7 +1499,7 @@ export function useSearchModel({ enabled = true }: Options = {}) {
     // A download's or a switch's progress, and a check under way or about to be, are read again.
     refetchInterval: (query) => {
       const model = query.state.data;
-      return model !== undefined && (model.download !== undefined || model.switch !== undefined || model.checking === true) ? 3000 : false;
+      return follow && model !== undefined && (model.download !== undefined || model.switch !== undefined || model.checking === true) ? 3000 : false;
     },
   });
 }

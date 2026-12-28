@@ -46,14 +46,13 @@ const OUTSIDE_KEY: &str = "\u{0}outside";
 
 /// The screens that ask for the password again, by the name the page gives, and where a person who
 /// went to the service from there comes back to. Never an address from a request.
-const SCREENS: [(&str, &str); 9] = [
-    ("backup", "/settings/backup"),
-    ("server", "/settings/server"),
-    ("libraries", "/settings/libraries"),
-    ("search", "/settings/search"),
-    ("watched-folders", "/settings/watched-folders"),
-    ("from-another-service", "/settings/from-another-service"),
-    ("maintenance", "/settings/maintenance"),
+const SCREENS: [(&str, &str); 8] = [
+    ("backup", "/admin/backup"),
+    ("address", "/admin/address"),
+    ("libraries", "/admin/libraries"),
+    ("search", "/admin/search"),
+    ("imports", "/admin/imports"),
+    ("maintenance", "/admin/maintenance"),
     ("family", "/family"),
     ("welcome", "/welcome?step=photos"),
 ];
@@ -614,7 +613,7 @@ mod tests {
     fn every_screen_to_come_back_to_is_one_of_the_page() {
         for (name, path) in SCREENS {
             let path = path.split('?').next().unwrap();
-            let section = path.strip_prefix("/settings/");
+            let section = path.strip_prefix("/admin/");
             assert!(section == Some(name) || path == format!("/{name}"), "{path}");
             let pages = crate::serve::PAGE_PATHS;
             assert!(section.is_some() || pages.contains(&path), "{path}");

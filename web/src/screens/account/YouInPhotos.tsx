@@ -1,4 +1,4 @@
-// The part of Settings → Account about one's own member: the picture, from one's own faces, and who may rename one in photos.
+// The part of the account settings about one's own member: the picture, from one's own faces, and who may rename one in photos.
 import { useEffect, useState } from "react";
 import { useAsset, useChangeMember, useCollection, useFamily, useLibraries, useOwnMember, useSession } from "../../api/queries";
 import type { Library, NamedPerson } from "../../api/shapes";

@@ -16,13 +16,13 @@ import {
   pageOf,
   PASSWORD,
   quiet,
-  say,
   scenarios,
   serve,
   setUpAdministrator,
   until,
   waitForAccount,
   withSessionOf,
+  toAdministration,
 } from "../walks.ts";
 
 const WHO = "Anna";
@@ -34,12 +34,11 @@ function resticHere(): boolean {
   return dir !== undefined && dir !== "" && (existsSync(join(dir, "restic")) || existsSync(join(dir, "restic.exe")));
 }
 
-/** From the front page, through the account's settings, to the backup screen. */
+/** From the front page, through administration, to the backup screen. */
 async function reachBackup(page: RecordingPage, origin: string): Promise<void> {
   await page.goto(`${origin}/`);
   await waitForAccount(page, WHO);
-  await page.getByRole("link", { name: say(shellWords.accountOf, { name: WHO }) }).click();
-  await page.getByRole("link", { name: shellWords.backup, exact: true }).click();
+  await toAdministration(page, shellWords.backup);
   await page.getByRole("button", { name: words.setFolder, exact: true }).waitFor();
 }
 
@@ -98,7 +97,7 @@ export async function backup(report: Report, ctx: Ctx): Promise<void> {
             await page.getByRole("button", { name: words.backUpNow, exact: true }).click();
             await until(
               "the last backup to be shown as complete",
-              async () => ((await page.getByText(words.complete, { exact: true }).count()) > 0 ? true : undefined),
+              async () => ((await page.getByRole("main").getByRole("heading", { name: new RegExp(`^${words.complete.replace("{ago}", "")}`) }).count()) > 0 ? true : undefined),
               60000,
             );
             if (readdirSync(folder).length === 0) throw new Error("the backup folder is still empty after a complete backup");

@@ -1,5 +1,6 @@
-// Settings → Search: whether it can be used, how far photos have been looked at, the models, and how search runs.
-import { type FormEvent, useRef, useState } from "react";
+// Administration → Search: whether it can be used, how far it has got with the photos, how much
+// of the computer indexing may use, where it runs, and the models.
+import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   useCancelSearchDownload,
   useChooseSearchModel,
@@ -10,11 +11,12 @@ import {
   useSearchState,
   useSetSearchSpeed,
 } from "../../api/queries";
-import type { SearchModel, SearchPack } from "../../api/shapes";
+import type { Library, SearchModel, SearchPack, SearchState } from "../../api/shapes";
 import { formatBytes, formatMemory, formatNumber, formatPercent, t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
 import { useAdministrator } from "../../shell/SettingsFrame";
-import { Button, Dialog, Disclosure, DownloadIcon, Field, Group, inputClass, PackageIcon, PhotosIcon, Pill, ProcessorIcon, progressBar, Row, Rows, Segmented, SearchIcon, ServerIcon, StatusCard, type Tone } from "../../ui";
+import { neverSetUp } from "../../shell/standing";
+import { AlertIcon, Button, CheckIcon, Dialog, Disclosure, DownloadIcon, Field, Group, inputClass, LaptopIcon, PackageIcon, PhotosIcon, Pill, progressBar, RadioRow, Row, Rows, SearchIcon, StatusCard, type Tone } from "../../ui";
 import { ConsolePage, FixedNote, NeedsLogin, OwnPassword, PhotosWait, Said, useFixed, useLack, useLoginOff, wrongPassword } from "./parts";
 
 type Asking = { what: "use" | "delete" | "download"; pack: SearchPack };
@@ -68,7 +70,7 @@ function Change({ model }: { model: SearchModel }) {
   );
 }
 
-/** The processor that would look at the photos is slow for the model, as fotela found out itself. It may be used all the same. */
+/** The processor that would index the photos is slow for the model, as fotela found out itself. It may be used all the same. */
 function SlowCpu({ model }: { model: SearchModel }) {
   return (
     <p className="rounded-lg bg-warn px-3 py-2 text-sm text-warn-ink">
@@ -78,14 +80,35 @@ function SlowCpu({ model }: { model: SearchModel }) {
   );
 }
 
-/** Whether search can be used, first; on a server where it never was, the download that sets it up. */
-function Standing({ model, fixed, onDownload }: { model: SearchModel; fixed: boolean; onDownload: (pack: SearchPack) => void }) {
+type Progress = SearchState["progress"];
+
+/** How many of all the libraries' photos search can find; nothing until every library has been read. */
+function findable(libraries: Library[], reports: Record<string, Progress>): { done: number; total: number } | undefined {
+  const found = { done: 0, total: 0 };
+  for (const { slug } of libraries) {
+    const progress = reports[slug];
+    if (progress === undefined) return undefined;
+    found.done += Math.min(progress.done, progress.total);
+    found.total += progress.total;
+  }
+  return found;
+}
+
+/** Whether search can be used, first, and how many photos it can find; on a server where it never was, the download that sets it up. */
+function Standing({ model, found, fixed, onDownload }: { model: SearchModel; found: ReturnType<typeof findable>; fixed: boolean; onDownload: (pack: SearchPack) => void }) {
   const chosen = model.packs.find((pack) => pack.id === model.model);
-  const first = !model.ready && model.serving === undefined;
-  // A shared helper's models are installed by whoever runs it.
-  const offer = first && model.helper.shared !== true && chosen !== undefined && !chosen.installed && model.download === undefined ? chosen : undefined;
+  const offer = !model.ready && neverSetUp(model) && model.download === undefined ? chosen : undefined;
   const short = offer?.memory?.short === true;
   const tone: Tone = model.ready ? "ok" : model.reason === undefined ? "busy" : "attention";
+  // Of no photos there is nothing to say.
+  const photos =
+    found === undefined || found.total === 0 ? undefined : (
+      <span data-format>
+        {found.done < found.total
+          ? t("search.findsSome", { done: formatNumber(found.done), total: formatNumber(found.total) })
+          : t("search.findsAll", { count: found.total })}
+      </span>
+    );
   return (
     <StatusCard
       tone={tone}
@@ -101,9 +124,9 @@ function Standing({ model, fixed, onDownload }: { model: SearchModel; fixed: boo
       }
       detail={
         model.ready ? (
-          t("search.answersWith", { model: packName(model.serving ?? model.model, model) })
+          photos
         ) : offer !== undefined ? (
-          t("search.notSetUpDetail")
+          t(model.helper.where === "remote" ? "search.notSetUpElsewhere" : "search.notSetUpDetail")
         ) : model.reason === undefined ? undefined : (
           <Said>{model.reason}</Said>
         )
@@ -150,31 +173,65 @@ function faster(model: SearchModel, fixed: boolean): string | undefined {
   return elsewhere ? t("search.indexingFasterElsewhere") : undefined;
 }
 
-/** How far one library's photos are: looked at by the model, waiting, or not readable. Read again while photos are being looked at. */
-function LibraryIndexing({ slug, name, speed, advice }: { slug: string; name: string; speed: string; advice: string | undefined }) {
+/** How far one library's photos are: indexed by the model, waiting, or not readable. Read again while photos are being indexed. */
+function LibraryIndexing({
+  slug,
+  name,
+  speed,
+  advice,
+  report,
+}: {
+  slug: string;
+  name: string;
+  speed: string;
+  advice: string | undefined;
+  report: (slug: string, progress: Progress) => void;
+}) {
   const state = useSearchState(slug, { poll: true }).data;
+  const progress = state?.progress;
+  // For the heading, which counts all libraries together.
+  useEffect(() => {
+    if (progress !== undefined) report(slug, progress);
+  }, [progress, slug, report]);
   if (state === undefined) return null;
   const { done, total, passed_over: unread, running, seconds_left: seconds } = state.progress;
-  const looked = Math.min(done, total);
+  const indexed = Math.min(done, total);
   const waiting = Math.max(0, total - done - unread);
   const why = waiting > 0 && speed !== "paused" ? state.waiting : undefined;
-  const of = t("search.indexingOf", { done: formatNumber(looked), total: formatNumber(total) });
+  const of = t("search.indexingOf", { done: formatNumber(indexed), total: formatNumber(total) });
+  // A photo that could not be indexed keeps a library from being done, though nothing waits.
+  const all = total > 0 && waiting === 0 && unread === 0;
   return (
     <li>
       <Row
-        icon={<PhotosIcon />}
-        label={<span translate="no">{name}</span>}
+        icon={all ? <CheckIcon /> : <PhotosIcon />}
+        {...(all ? { tone: "ok" as const } : {})}
+        label={
+          waiting > 0 ? (
+            <span className="flex flex-col gap-1.5">
+              <span translate="no">{name}</span>
+              <progress aria-label={of} className={`${progressBar} w-full`} value={indexed} max={total} />
+            </span>
+          ) : (
+            <span translate="no">{name}</span>
+          )
+        }
         hint={
           waiting > 0 || unread > 0 ? (
             <>
               {waiting > 0 ? (
-                <span className="block" data-format>
-                  {speed === "paused"
-                    ? t("search.indexingPaused", { count: waiting })
-                    : running === true && seconds !== undefined
-                      ? timeLeft(seconds)
-                      : t("search.indexingWaiting", { count: waiting })}
-                </span>
+                <>
+                  <span className="block" data-format>
+                    {of}
+                  </span>
+                  <span className="block" data-format>
+                    {speed === "paused"
+                      ? t("search.indexingPaused", { count: waiting })
+                      : running === true && seconds !== undefined
+                        ? timeLeft(seconds)
+                        : t("search.indexingWaiting", { count: waiting })}
+                  </span>
+                </>
               ) : null}
               {waiting > 0 && speed !== "paused" && running === true && seconds !== undefined && seconds > 24 * HOUR && advice !== undefined ? (
                 <span className="block">{advice}</span>
@@ -193,12 +250,11 @@ function LibraryIndexing({ slug, name, speed, advice }: { slug: string; name: st
           ) : undefined
         }
       >
-        <div className="flex flex-col items-end gap-1.5">
-          <span className={waiting > 0 ? "" : "text-muted"} data-format>
-            {total === 0 ? t("search.indexingNone") : waiting === 0 ? t("search.indexingAll", { count: total }) : of}
+        {waiting > 0 ? null : (
+          <span className="text-muted" data-format>
+            {total === 0 ? t("search.indexingNone") : all ? t("search.indexingAll", { count: total }) : of}
           </span>
-          {waiting > 0 ? <progress aria-label={of} className={`${progressBar} w-36`} value={looked} max={total} /> : null}
-        </div>
+        )}
       </Row>
     </li>
   );
@@ -207,9 +263,8 @@ function LibraryIndexing({ slug, name, speed, advice }: { slug: string; name: st
 /** A shared helper takes no photos: with no photo workers either, they wait for one, and the speed is nobody's. */
 const nobodyLooks = (model: SearchModel) => model.helper.shared === true && model.workers !== true;
 
-/** Every library's photos and how far the model in use has looked at them. */
-function Indexing({ model, fixed }: { model: SearchModel; fixed: boolean }) {
-  const libraries = useLibraries().data ?? [];
+/** Every library's photos and how far the model in use has got with them. */
+function Indexing({ model, libraries, fixed, report }: { model: SearchModel; libraries: Library[]; fixed: boolean; report: (slug: string, progress: Progress) => void }) {
   if (!model.ready || libraries.length === 0) return null;
   const waits = nobodyLooks(model);
   const foot = model.workers === true ? t("search.indexingWorkers") : waits ? t("search.indexingShared") : t("search.indexingLead");
@@ -218,7 +273,7 @@ function Indexing({ model, fixed }: { model: SearchModel; fixed: boolean }) {
       <Rows list>
         {libraries.map((library) => (
           // The speed is not a shared helper's: photos there wait for a worker, paused or not.
-          <LibraryIndexing key={library.slug} slug={library.slug} name={library.name} speed={waits ? "" : model.speed} advice={faster(model, fixed)} />
+          <LibraryIndexing key={library.slug} slug={library.slug} name={library.name} speed={waits ? "" : model.speed} advice={faster(model, fixed)} report={report} />
         ))}
       </Rows>
     </Group>
@@ -334,14 +389,14 @@ function Pack({ pack, model, fixed, ask }: { pack: SearchPack; model: SearchMode
       </Row>
       {downloading !== undefined ? <Downloading download={downloading} name={pack.name} fixed={fixed} /> : null}
       {failed !== undefined && downloading === undefined ? (
-        <Row tone="attention">
+        <Row icon={<AlertIcon />} tone="attention">
           <p className="text-sm">
             {t("search.downloadFailed")} <Said>{failed}</Said>
           </p>
         </Row>
       ) : null}
       {short && memory !== undefined ? (
-        <Row tone="attention">
+        <Row icon={<AlertIcon />} tone="attention">
           <p className="text-sm" data-format>
             {t("search.memoryHas", { memory: formatMemory(memory) })} {t("search.memoryShort")}
             {pack.installed ? null : <> {t("search.downloadShort")}</>}
@@ -359,25 +414,11 @@ function Pack({ pack, model, fixed, ask }: { pack: SearchPack; model: SearchMode
 
 /** The models the helper knows; how one is installed without a connection, folded away. */
 function Models({ model, fixed, ask, error }: { model: SearchModel; fixed: boolean; ask: (asking: Asking) => void; error: unknown }) {
-  const memory = model.helper.memory;
   const remote = model.helper.where === "remote" ? model.helper.address : undefined;
   // One that another took the place of is not offered again; it stays while it is there or chosen.
   const packs = model.packs.filter((pack) => pack.replaced_by === undefined || pack.installed || pack.id === model.model || pack.id === model.download?.model);
   return (
-    <Group
-      title={t("search.models")}
-      foot={
-        <>
-          {fixed ? t("jobs.fixed") : model.helper.shared === true ? t("search.modelsShared") : t("search.modelsLead")}
-          {memory !== undefined ? (
-            <>
-              {" "}
-              <span data-format>{t("search.memoryHas", { memory: formatMemory(memory) })}</span>
-            </>
-          ) : null}
-        </>
-      }
-    >
+    <Group title={t("search.models")} foot={fixed ? t("jobs.fixed") : model.helper.shared === true ? t("search.modelsShared") : t("search.modelsLead")}>
       <Rows list>
         {packs.map((pack) => (
           <Pack key={pack.id} pack={pack} model={model} fixed={fixed} ask={ask} />
@@ -458,38 +499,45 @@ function speedSaid(speed: string): [string, string] {
 
 function Speed({ model }: { model: SearchModel }) {
   const set = useSetSearchSpeed();
+  const name = useId();
   const shown = set.isPending ? (set.variables?.speed ?? model.speed) : model.speed;
   // Photo workers have their own pace: paused or not is all there is to choose.
+  const workers = model.workers === true;
   const on = model.speed === "paused" ? "low" : model.speed;
-  const said = (speed: string) => (model.workers === true && speed !== "paused" ? ([t("search.speedOn"), t("search.speedOnNote")] as const) : speedSaid(speed));
-  const speeds = model.workers === true ? ["paused", on] : model.speeds;
+  const said = (speed: string) => (workers && speed !== "paused" ? ([t("search.speedOn"), t("search.speedOnNote")] as const) : speedSaid(speed));
+  const speeds = workers ? ["paused", on] : model.speeds;
   return (
-    <>
-      <Row icon={<ProcessorIcon />} label={t("search.speed")} hint={said(shown)[1]}>
-        <Segmented
-          label={t("search.speedChoose")}
-          value={shown}
-          disabled={set.isPending}
-          options={speeds.map((speed) => ({ value: speed, label: said(speed)[0] }))}
-          onChange={(speed) => set.mutate({ speed })}
-        />
-      </Row>
-      {set.error ? (
-        <Row>
-          <ErrorText error={set.error} />
-        </Row>
-      ) : null}
-    </>
+    <Group title={workers ? t("search.workersTitle") : t("search.speed")} foot={workers ? t("search.speedWorkers") : t("search.speedLead")}>
+      <div role="radiogroup" aria-label={workers ? t("search.workersTitle") : t("search.speedChoose")}>
+        <Rows>
+          {speeds.map((speed) => {
+            const [label, note] = said(speed);
+            return (
+              <RadioRow
+                key={speed}
+                name={name}
+                value={speed}
+                checked={speed === shown}
+                disabled={set.isPending}
+                onChange={() => set.mutate({ speed })}
+                label={label}
+                hint={note === "" ? undefined : note}
+              />
+            );
+          })}
+        </Rows>
+      </div>
+      <ErrorText error={set.error} />
+    </Group>
   );
 }
 
-/** Where the helper runs: here, or on another computer paired by its address and code; the password asked again. */
-function Where({ model }: { model: SearchModel }) {
+type Move = "this" | "remote";
+
+/** Moves the helper to another computer, paired by its address and code, or back to this one; the password asked again. */
+function MoveDialog({ to, model, onClose, onSaved }: { to: Move; model: SearchModel; onClose: () => void; onSaved: () => void }) {
   const place = usePlaceSearchHelper();
   const lack = useLack();
-  const loginOff = useLoginOff();
-  const remote = model.helper.where === "remote";
-  const [where, setWhere] = useState<"this" | "remote">(remote ? "remote" : "this");
   const [address, setAddress] = useState(model.helper.address ?? "");
   const [code, setCode] = useState("");
   const [own, setOwn] = useState("");
@@ -498,28 +546,20 @@ function Where({ model }: { model: SearchModel }) {
     code?: string;
     own?: string;
   }>({});
-  const [saved, setSaved] = useState(false);
   const ownField = useRef<HTMLInputElement>(null);
-  // Nothing to send: this computer already, or another one already paired with no new code.
-  const unchanged = where === "this" ? !remote : remote && code === "" && address === (model.helper.address ?? "");
   const submit = (event: FormEvent) => {
     event.preventDefault();
     const lacking = lack(own);
     const found = {
-      ...(where === "remote" && address.trim() === "" ? { address: t("search.addressEmpty") } : {}),
-      ...(where === "remote" && code.trim() === "" ? { code: t("search.codeEmpty") } : {}),
+      ...(to === "remote" && address.trim() === "" ? { address: t("search.addressEmpty") } : {}),
+      ...(to === "remote" && code.trim() === "" ? { code: t("search.codeEmpty") } : {}),
       ...(lacking !== null ? { own: lacking } : {}),
     };
     setProblems(found);
-    setSaved(false);
     if (Object.keys(found).length > 0) return;
-    const body = where === "this" ? { password: own, where: "this" as const } : { password: own, address: address.trim(), code: code.trim() };
+    const body = to === "this" ? { password: own, where: "this" as const } : { password: own, address: address.trim(), code: code.trim() };
     place.mutate(body, {
-      onSuccess: () => {
-        setOwn("");
-        setCode("");
-        setSaved(true);
-      },
+      onSuccess: onSaved,
       onError: (error) => {
         if (!wrongPassword(error)) return;
         setOwn("");
@@ -528,75 +568,98 @@ function Where({ model }: { model: SearchModel }) {
     });
   };
   return (
-    <>
-      <Row
-        icon={<ServerIcon />}
-        label={t("search.runsOn")}
-        hint={remote && model.helper.address !== undefined ? t("search.pairedWith", { address: model.helper.address }) : t("search.whereLead")}
-      >
-        <Segmented
-          label={t("search.whereChoose")}
-          value={where}
-          disabled={loginOff}
-          options={[
-            { value: "this", label: t("search.thisComputer") },
-            { value: "remote", label: t("search.anotherComputer") },
-          ]}
-          onChange={(value) => setWhere(value === "remote" ? "remote" : "this")}
-        />
-      </Row>
-      {loginOff ? (
-        <Row>
-          <NeedsLogin />
-        </Row>
-      ) : where === "remote" || !unchanged ? (
-        <Row>
-          <form onSubmit={submit} noValidate className="flex min-w-0 flex-1 flex-col gap-4 py-1 text-left">
-            {where === "remote" ? (
-              <>
-                <Field label={t("search.address")} hint={t("search.addressHint")} error={problems.address ?? null}>
-                  {(props) => (
-                    <input {...props} className={inputClass} value={address} onChange={(event) => setAddress(event.target.value)} autoComplete="off" spellCheck={false} />
-                  )}
-                </Field>
-                <Field label={t("search.code")} hint={t("search.codeHint")} error={problems.code ?? null}>
-                  {(props) => <input {...props} className={inputClass} value={code} onChange={(event) => setCode(event.target.value)} autoComplete="off" spellCheck={false} />}
-                </Field>
-              </>
-            ) : null}
-            {unchanged ? null : <OwnPassword value={own} onChange={setOwn} inputRef={ownField} error={problems.own ?? null} />}
-            <ErrorText error={place.error} />
-            {saved && !place.isPending ? <output className="block">{t("search.whereSaved")}</output> : null}
-            {unchanged ? null : (
-              <div>
-                <Button type="submit" variant="go" disabled={place.isPending}>
-                  {where === "this" ? t("search.useThisComputer") : t("search.pair")}
-                </Button>
-              </div>
-            )}
-          </form>
-        </Row>
-      ) : saved ? (
-        <Row>
-          <output className="block text-xs text-muted">{t("search.whereSaved")}</output>
-        </Row>
-      ) : null}
-    </>
+    <Dialog title={to === "this" ? t("search.useThisComputer") : t("search.anotherTitle")} onClose={onClose}>
+      <form onSubmit={submit} noValidate className="mt-4 flex min-w-0 flex-col gap-4">
+        {to === "remote" ? (
+          <>
+            <p className="m-0">{t("search.whereLead")}</p>
+            <Field label={t("search.address")} hint={t("search.addressHint")} error={problems.address ?? null}>
+              {(props) => (
+                <input {...props} className={inputClass} value={address} onChange={(event) => setAddress(event.target.value)} autoComplete="off" spellCheck={false} />
+              )}
+            </Field>
+            <Field label={t("search.code")} hint={t("search.codeHint")} error={problems.code ?? null}>
+              {(props) => <input {...props} className={inputClass} value={code} onChange={(event) => setCode(event.target.value)} autoComplete="off" spellCheck={false} />}
+            </Field>
+          </>
+        ) : null}
+        <OwnPassword value={own} onChange={setOwn} inputRef={ownField} error={problems.own ?? null} />
+        <ErrorText error={place.error} />
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button onClick={onClose}>{t("common.cancel")}</Button>
+          <Button type="submit" variant="go" disabled={place.isPending}>
+            {to === "this" ? t("search.useThisComputer") : t("search.pair")}
+          </Button>
+        </div>
+      </form>
+    </Dialog>
   );
 }
 
-/** Where the helper runs, when whoever runs the server says so in config.toml: nothing to choose. */
-function Told({ address }: { address: string }) {
-  return <Row icon={<ServerIcon />} label={t("search.runsOn")} hint={t("search.operatorLead", { address })} />;
-}
-
-/** Where the helper runs, when that is fixed. */
-function Runs({ model }: { model: SearchModel }) {
-  const address = model.helper.where === "remote" ? model.helper.address : undefined;
+/** Where the helper runs and with how much memory; where that is not chosen on this page, why. */
+function Where({ model, fixed }: { model: SearchModel; fixed: boolean }) {
+  const loginOff = useLoginOff();
+  const [moving, setMoving] = useState<Move | null>(null);
+  const [saved, setSaved] = useState(false);
+  const remote = model.helper.where === "remote";
+  const address = remote ? model.helper.address : undefined;
+  const memory = model.helper.memory;
+  // Whoever runs the server says so in config.toml: nothing to choose.
+  const told = model.helper.operator === true;
+  const choosing = !told && !fixed;
+  const move = (to: Move) => {
+    setSaved(false);
+    setMoving(to);
+  };
   return (
-    <Row icon={<ServerIcon />} label={t("search.runsOn")} hint={<FixedNote />}>
-      <span className="min-w-0 text-muted">{address === undefined ? t("search.thisComputer") : <Said className="break-all">{address}</Said>}</span>
-    </Row>
+    <Group title={t("search.runsOn")}>
+      <Rows>
+        <Row
+          icon={<LaptopIcon />}
+          label={address === undefined ? t("search.thisComputer") : <Said className="break-all">{address}</Said>}
+          hint={
+            memory === undefined && choosing ? undefined : (
+              <>
+                {memory === undefined ? null : (
+                  <span className="block" data-format>
+                    {t("search.memoryOf", { memory: formatMemory(memory) })}
+                  </span>
+                )}
+                {told ? <span className="block">{t("search.operatorLead")}</span> : fixed ? <FixedNote /> : null}
+              </>
+            )
+          }
+        >
+          {choosing && !loginOff ? (
+            <>
+              <Button onClick={() => move("remote")}>{t("search.useAnother")}</Button>
+              {remote ? <Button onClick={() => move("this")}>{t("search.useThisComputer")}</Button> : null}
+            </>
+          ) : null}
+        </Row>
+        {choosing && loginOff ? (
+          <Row>
+            <NeedsLogin />
+          </Row>
+        ) : null}
+        {saved ? (
+          <Row>
+            <output className="block text-xs text-muted">{t("search.whereSaved")}</output>
+          </Row>
+        ) : null}
+      </Rows>
+      {moving === null ? null : (
+        <MoveDialog
+          to={moving}
+          model={model}
+          onClose={() => setMoving(null)}
+          onSaved={() => {
+            setMoving(null);
+            setSaved(true);
+          }}
+        />
+      )}
+    </Group>
   );
 }
 
@@ -606,19 +669,19 @@ export function Search() {
   const [asking, setAsking] = useState<Asking | null>(null);
   const choose = useChooseSearchModel();
   const remove = useRemoveSearchPack();
+  const libraries = useLibraries().data;
+  const [reports, setReports] = useState<Record<string, Progress>>({});
+  const report = useCallback((slug: string, progress: Progress) => setReports((now) => (now[slug] === progress ? now : { ...now, [slug]: progress })), []);
+  const found = libraries === undefined ? undefined : findable(libraries, reports);
   return (
     <ConsolePage title={t("search.title")} query={model}>
       {(data) => (
         <>
-          <Standing model={data} fixed={fixed} onDownload={(pack) => setAsking({ what: "download", pack })} />
-          <Indexing model={data} fixed={fixed} />
+          <Standing model={data} found={found} fixed={fixed} onDownload={(pack) => setAsking({ what: "download", pack })} />
+          <Indexing model={data} libraries={libraries ?? []} fixed={fixed} report={report} />
+          {nobodyLooks(data) ? null : <Speed model={data} />}
+          <Where model={data} fixed={fixed} />
           <Models model={data} fixed={fixed} ask={setAsking} error={choose.error ?? remove.error} />
-          <Group title={t("search.howRuns")} foot={nobodyLooks(data) ? undefined : t(data.workers === true ? "search.speedWorkers" : "search.speedLead")}>
-            <Rows>
-              {nobodyLooks(data) ? null : <Speed model={data} />}
-              {data.helper.operator === true ? <Told address={data.helper.address ?? ""} /> : fixed ? <Runs model={data} /> : <Where model={data} />}
-            </Rows>
-          </Group>
           {asking !== null ? <AskDialog asking={asking} model={data} choose={choose} remove={remove} onClose={() => setAsking(null)} /> : null}
         </>
       )}

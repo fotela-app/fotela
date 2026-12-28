@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, test, vi } from "vitest";
 import { mismatch, migrateState } from "../../api/shapes";
-import { fill, member, openAt, refusal } from "./world.test-helper";
+import { fill, member, openAt, refusal, serverState, type Route } from "./world.test-helper";
 
 vi.mock("../Login", () => ({ Login: () => <main>login form</main> }));
 vi.mock("../Timeline", () => ({ Timeline: ({ slug }: { slug: string }) => <main>timeline {slug}</main> }));
@@ -11,7 +11,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const PATH = "/settings/from-another-service?library=family";
+const PATH = "/admin/imports/last?library=family";
+const IMPORTS = "/admin/imports?library=family";
 const FOLDER = "/srv/exports/takeout";
 const sources = [{ id: "takeout", service: "Google Photos" }];
 
@@ -66,18 +67,23 @@ const state = (more: Report = {}) => {
 const main = () => within(screen.getByRole("main"));
 const open = (more: Report, routes = {}, opts = {}) => openAt(PATH, { "GET /api/admin/migrate": state(more), ...routes }, opts);
 const press = (name: string) => fireEvent.click(main().getByRole("button", { name }));
+const openImports = (more: Report, routes = {}, opts = {}) => openAt(IMPORTS, { "GET /api/admin/migrate": state(more), ...routes }, opts);
+const group = () => within(screen.getByRole("region", { name: "From another service" }));
+const chooseFolder = async () => fireEvent.click(await screen.findByRole("button", { name: "Choose the folder…" }));
 const POST = "POST /api/admin/migrate";
 const accepted = { status: 202, body: {} };
 const sentStart = (apply: boolean) => ({ url: "/api/admin/migrate", method: "POST", body: { source: "takeout", folder: FOLDER, library: "family", apply } });
 
-describe("the section that moves a library from another service", () => {
+describe("moving a library from another service", () => {
   it("starts with the services there are, and the dialog sends the folder, the library and the password for a look", async () => {
-    const { sent, world } = open({}, { [POST]: accepted });
-    expect(await screen.findByText("Bring your photos and what goes with them")).toBeTruthy();
+    const { sent, world, router } = openImports({}, { [POST]: accepted });
+    expect(await screen.findByRole("region", { name: "From another service" })).toBeTruthy();
+    expect(main().getByText("Albums, favourites, descriptions, dates, places and names come along.")).toBeTruthy();
     expect(main().getByText("From a Google Takeout export, unpacked on the server")).toBeTruthy();
     const site = main().getByRole("link", { name: "takeout.google.com" });
     expect([site.getAttribute("href"), site.getAttribute("rel")]).toEqual(["https://takeout.google.com", "noreferrer"]);
-    press("Choose…");
+    expect(site.closest("details")!.open).toBe(false);
+    press("Choose the folder…");
     const dialog = await screen.findByRole("dialog", { name: "Move from Google Photos" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Look through it" }));
     expect(await within(dialog).findByText("Type the folder.")).toBeTruthy();
@@ -91,18 +97,27 @@ describe("the section that moves a library from another service", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(sent).toEqual([{ ...sentStart(false), body: { ...sentStart(false).body, password: "pw" } }]);
     expect(await screen.findByText("Looking through the export")).toBeTruthy();
+    expect(router.state.location.pathname).toBe("/admin/imports/last");
   });
 
   it("does not offer an external library to move into", async () => {
-    open({});
-    fireEvent.click(await screen.findByRole("button", { name: "Choose…" }));
-    const dialog = await screen.findByRole("dialog");
-    await waitFor(() => expect(within(dialog).getAllByRole("option").map((one) => one.textContent)).toEqual(["Name family"]));
+    const offered = async () => {
+      const dialog = await screen.findByRole("dialog");
+      await waitFor(() => expect(within(dialog).getAllByRole("option").map((one) => one.textContent)).toEqual(["Name family"]));
+    };
+    openImports({});
+    await chooseFolder();
+    await offered();
+    cleanup();
+    // Nor when another folder is chosen under a report, though the last move went into what is external by now.
+    open({ last: { ...ran({ apply: true, report: report({ applied: true }) }), library: "trips" } });
+    fireEvent.click(await screen.findByRole("button", { name: "Import again…" }));
+    await offered();
   });
 
   it("empties and focuses a wrong password and keeps the folder", async () => {
-    open({}, { [POST]: refusal(403, "the password is wrong") });
-    fireEvent.click(await screen.findByRole("button", { name: "Choose…" }));
+    openImports({}, { [POST]: refusal(403, "the password is wrong") });
+    await chooseFolder();
     const dialog = await screen.findByRole("dialog");
     await within(dialog).findByRole("option");
     fill(dialog, "Folder on the server", FOLDER);
@@ -172,8 +187,8 @@ describe("the section that moves a library from another service", () => {
     expect(main().getByText(`Shoebox · ${FOLDER} · into Name family`)).toBeTruthy();
     expect(main().queryByText(/Google/)).toBeNull();
     press("Not now");
-    expect(main().getByText("Shoebox")).toBeTruthy();
-    expect(main().getAllByRole("button", { name: "Choose…" })).toHaveLength(2);
+    expect(await screen.findByText("Shoebox")).toBeTruthy();
+    expect(main().getAllByRole("button", { name: "Choose the folder…" })).toHaveLength(2);
   });
 
   it("imports what was found without asking for the password again", async () => {
@@ -182,19 +197,21 @@ describe("the section that moves a library from another service", () => {
     await waitFor(() => expect(sent).toEqual([sentStart(true)]));
   });
 
-  it("goes back to the start on Not now", async () => {
-    open({ last: ran({ report: report() }) });
+  it("goes back to the Imports page on Not now", async () => {
+    const { router } = open({ last: ran({ report: report() }) });
     fireEvent.click(await screen.findByRole("button", { name: "Not now" }));
-    expect(await screen.findByText("Where are your photos now?")).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Choose the folder…" })).toBeTruthy();
+    expect(router.state.location.pathname).toBe("/admin/imports");
   });
 
   it("shows the next end after Not now, though it ended in the same second", async () => {
     const { world, client } = open({ last: ran({ report: report() }) });
     fireEvent.click(await screen.findByRole("button", { name: "Not now" }));
-    await screen.findByText("Where are your photos now?");
-    world.routes["GET /api/admin/migrate"] = state({ last: ran({ run: 2, report: report() }) });
+    await screen.findByRole("link", { name: /25 photos and videos can come in/ });
+    world.routes["GET /api/admin/migrate"] = state({ last: ran({ run: 2, report: report({}, { new: 7 }) }) });
     await client.invalidateQueries({ queryKey: ["admin", "migrate"] });
-    expect(await screen.findByText("25 photos and videos can come in")).toBeTruthy();
+    fireEvent.click(await screen.findByRole("link", { name: /7 photos and videos can come in/ }));
+    expect(await screen.findByRole("heading", { name: "7 photos and videos can come in" })).toBeTruthy();
   });
 
   it("shows a refusal of Import in the status card", async () => {
@@ -323,14 +340,39 @@ describe("the section that moves a library from another service", () => {
   });
 
   it("offers no folder to choose when login is off, and says why", async () => {
-    open({}, {}, { noLogin: true });
-    expect(await screen.findByText(/login is off \(--no-login\)/)).toBeTruthy();
-    expect(main().queryByRole("button", { name: "Choose…" })).toBeNull();
+    openImports({}, {}, { noLogin: true });
+    await screen.findByRole("region", { name: "From another service" });
+    expect(group().getByText(/login is off \(--no-login\)/)).toBeTruthy();
+    expect(main().queryByRole("button", { name: "Choose the folder…" })).toBeNull();
+    cleanup();
+    // An end that offers another folder to whoever is logged in.
+    open({ last: ran({ report: report({}, { new: 0, new_bytes: 0, already_there: 30 }) }) }, {}, { noLogin: true });
+    await screen.findByText("Everything is in the library already");
+    expect(main().queryByRole("button", { name: "Choose another…" })).toBeNull();
   });
 
   it("gives a member the not-found page and asks the server for nothing", async () => {
-    const { reads } = open({}, {}, { account: member });
-    expect(await screen.findByText("There is nothing at this address.")).toBeTruthy();
-    expect(reads["/api/admin/migrate"]).toBeUndefined();
+    for (const openPage of [openImports, open]) {
+      const { reads } = openPage({}, {}, { account: member });
+      expect(await screen.findByText("There is nothing at this address.")).toBeTruthy();
+      expect(reads["/api/admin/migrate"]).toBeUndefined();
+      cleanup();
+    }
+  });
+});
+
+// What whoever runs the server has fixed: the screen shows it and says so, and offers no way to change it.
+describe("with every setting fixed", () => {
+  const NOTE = "Set by whoever runs this server.";
+  const NAMES = ["listen", "backup", "search", "folders", "libraries"];
+  const world = (more: Record<string, Route> = {}, fixed = NAMES): Record<string, Route> => ({ "GET /api/admin/server": { body: serverState({ fixed }) }, ...more });
+  /** The buttons whose names say they change something fixed. */
+  const buttons = (names: RegExp) => screen.queryAllByRole("button", { name: names });
+
+  test("moving in says who decides and starts nothing", async () => {
+    openAt(IMPORTS, world({ "GET /api/admin/migrate": state({}) }));
+    await screen.findByRole("region", { name: "From another service" });
+    expect(await group().findByText(NOTE)).toBeTruthy();
+    expect(buttons(/choose/i)).toEqual([]);
   });
 });

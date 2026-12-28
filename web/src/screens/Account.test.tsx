@@ -7,21 +7,32 @@ import { Account } from "./Account";
 
 const anna = { account_id: "A1", login: "anna", name: "Anna", role: "member" };
 
-function open(session: unknown, password: () => Response, rename: () => Response = () => new Response(null, { status: 204 })) {
+const lib = (slug: string, level = "owner") => ({ library_id: slug, slug, name: "Family", level, uploads: false, dated: 1, undated: 0, trashed: 0 });
+/** The one library of the current page, and its photos with no time zone. */
+type Zones = { level?: string; months?: number[]; other?: number };
+
+function open(session: unknown, password: () => Response, rename: () => Response = () => new Response(null, { status: 204 }), zones: Zones = {}) {
   const calls: { url: string; method: string; body: unknown }[] = [];
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
       if (url === "/api/v1/session" && (init?.method ?? "GET") === "GET") return new Response(JSON.stringify(session));
-      // The section "You in photos" reads these; they are not what the tests below are about.
-      if (url === "/api/v1/family" || url === "/api/v1/libraries" || url === "/api/v1/devices") return new Response(null, { status: 204 });
+      // The groups "In photos" and "Phones and programs" read these; they are not what the tests below are about.
+      if (url === "/api/v1/family") return new Response(null, { status: 204 });
+      if (url === "/api/v1/devices") return new Response(JSON.stringify({ devices: [] }));
+      if (url === "/api/v1/libraries") return new Response(JSON.stringify({ libraries: [lib("family", zones.level)] }));
+      if (url === "/api/libraries/family/time-zone") {
+        const months = (zones.months ?? []).map((count, index) => ({ month: `2019-0${index + 1}`, count }));
+        return new Response(JSON.stringify({ months, other: zones.other ?? 0 }));
+      }
+      if (url.endsWith("/faces") || url.endsWith("/people")) return new Response(null, { status: 404 });
       calls.push({ url, method: init?.method ?? "GET", body: init?.body ? JSON.parse(init.body as string) : null });
       if (url === "/api/v1/account/password") return password();
       if (url === "/api/v1/account/name") return rename();
       return new Response(null, { status: 204 });
     }),
   );
-  // The section links to Devices, so it is drawn inside a router of its own.
+  // The page links to other pages, so it is drawn inside a router of its own.
   const root = createRootRoute({ component: Account });
   const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ["/settings/account"] }) });
   render(
@@ -55,9 +66,16 @@ function fillBoth(current: string, next: string) {
 }
 
 describe("the account screen", () => {
+  it("does not say that login is off where it is on and there is no account yet", async () => {
+    open({ setup: true, no_login: false }, () => new Response(null, { status: 204 }));
+    expect(await screen.findByText("This server has no accounts yet, so there is none to change.")).toBeTruthy();
+  });
+
   it("says nobody is logged in when there is no account", async () => {
     open({ setup: false, no_login: true }, () => new Response(null, { status: 204 }));
-    await screen.findByText("Nobody is logged in.");
+    await screen.findByText("Nobody is logged in");
+    expect(screen.getByText("Login is off on this server, so there is no account to change.")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Licences of the software in this page" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Log out" })).toBeNull();
   });
 
@@ -168,5 +186,33 @@ describe("the account screen", () => {
     const calls = open({ setup: false, no_login: false, account: anna }, () => new Response(null, { status: 204 }));
     fireEvent.click(await screen.findByRole("button", { name: "Log out" }));
     await waitFor(() => expect(calls.some((c) => c.method === "DELETE" && c.url === "/api/v1/session")).toBe(true));
+  });
+
+  it("has one heading of the page, then the groups in their order", async () => {
+    open({ setup: false, no_login: false, account: anna }, () => new Response(null, { status: 204 }), undefined, { months: [2] });
+    await screen.findByRole("link", { name: /2 photos have no time zone/ });
+    await screen.findByText("No phone or program is logged in.");
+    expect(screen.getAllByRole("heading", { level: 1 }).map((one) => one.textContent)).toEqual(["Account settings"]);
+    const headings = screen.getAllByRole("heading", { level: 2 }).map((one) => one.textContent);
+    expect(headings.slice(1)).toEqual(["In photos", "Signing in", "Phones and programs", "Photos to put right"]);
+    expect(headings[0]).toContain("Anna");
+  });
+
+  it("offers one who may change the library its photos with no time zone, counting those of no month too", async () => {
+    open({ setup: false, no_login: false, account: anna }, () => new Response(null, { status: 204 }), undefined, { months: [31, 9], other: 2 });
+    const link = await screen.findByRole("link", { name: /42 photos have no time zone/ });
+    expect(link.getAttribute("href")).toBe("/settings/time-zones?library=family");
+    expect(link.textContent).toContain("In Family. Their times may be hours off");
+  });
+
+  it.each([
+    ["a reader", { level: "reader", months: [3] }],
+    ["when nothing is flagged", {}],
+  ])("offers no photos to put right to %s", async (_who, zones) => {
+    open({ setup: false, no_login: false, account: anna }, () => new Response(null, { status: 204 }), undefined, zones);
+    await screen.findByText("No phone or program is logged in.");
+    await new Promise((done) => setTimeout(done, 50));
+    expect(screen.queryByRole("heading", { name: "Photos to put right" })).toBeNull();
+    expect(screen.queryByRole("link", { name: /time zone/ })).toBeNull();
   });
 });

@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, test, vi } from "vitest";
 import { mismatch, searchModel } from "../../api/shapes";
-import { fill, openAt, refusal } from "./world.test-helper";
+import { fill, openAt, refusal, serverState, type Route } from "./world.test-helper";
 
 vi.mock("../Login", () => ({ Login: () => <main>login form</main> }));
 vi.mock("../Timeline", () => ({ Timeline: ({ slug }: { slug: string }) => <main>timeline {slug}</main> }));
@@ -11,7 +11,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const PATH = "/settings/search?library=family";
+const PATH = "/admin/search?library=family";
 const GB = 1024 ** 3;
 
 const eg2 = {
@@ -60,25 +60,36 @@ describe("the search section", () => {
     expect(within(card).getByText("Memory: at least 4 GB, 8 GB recommended.")).toBeTruthy();
     expect(within(card).queryByRole("button", { name: "Delete EmbeddingGemma 2" })).toBeNull();
     expect(within(pack("Other model")).queryByRole("link")).toBeNull();
-    expect(screen.getByText("The computer search runs on has 16 GB.")).toBeTruthy();
+    expect(screen.getByText("16 GB of memory")).toBeTruthy();
   });
 
-  it("shows how far each library's photos have been looked at, the time left, and those that could not be read", async () => {
+  it("shows how far each library's photos have been indexed, the time left, and those that could not be", async () => {
     const state = (progress: Record<string, unknown>) => ({ body: { ready: true, model: "eg2", speed: "low", progress } });
     openAt(PATH, {
       ...routes(),
       "GET /api/v1/libraries/family/search/state": () => state({ done: 812, total: 905, passed_over: 2, running: true, seconds_left: 290 }),
       "GET /api/v1/libraries/trips/search/state": () => state({ done: 40, total: 40, passed_over: 0, running: false }),
     });
-    expect(await screen.findByText("812 of 905 photos")).toBeTruthy();
-    expect(screen.getByRole("progressbar", { name: "812 of 905 photos" })).toBeTruthy();
+    expect(await screen.findByText("812 of 905")).toBeTruthy();
+    expect(screen.getByRole("progressbar", { name: "812 of 905" })).toBeTruthy();
     expect(screen.getByText("About 5 minutes left.")).toBeTruthy();
-    expect(screen.getByText("2 photos could not be read.")).toBeTruthy();
+    expect(screen.getByText("2 photos could not be indexed.")).toBeTruthy();
     expect(screen.getByText("Name family")).toBeTruthy();
-    expect(screen.getByText("All 40 photos have been looked at.")).toBeTruthy();
+    expect(screen.getByText("All 40")).toBeTruthy();
+    expect(screen.getByText("It can find 852 of 945 photos so far.")).toBeTruthy();
   });
 
-  it("says photos wait while looking at them is paused", async () => {
+  it("says in the heading that search can find all photos once none waits, and no number until every library was read", async () => {
+    const done = (total: number) => () => ({ body: { ready: true, model: "eg2", speed: "low", progress: { done: total, total, passed_over: 0, running: false } } });
+    openAt(PATH, { ...routes(), "GET /api/v1/libraries/family/search/state": done(905), "GET /api/v1/libraries/trips/search/state": done(40) });
+    expect(await screen.findByText("It can find all 945 photos.")).toBeTruthy();
+    cleanup();
+    openAt(PATH, { ...routes(), "GET /api/v1/libraries/family/search/state": done(905) });
+    expect(await screen.findByText("All 905")).toBeTruthy();
+    expect(screen.queryByText(/It can find/)).toBeNull();
+  });
+
+  it("says photos wait while indexing them is paused", async () => {
     openAt(PATH, {
       ...routes(() => model({ speed: "paused" })),
       "GET /api/v1/libraries/family/search/state": () => ({ body: { ready: true, model: "eg2", speed: "paused", progress: { done: 3, total: 10, passed_over: 0, running: false } } }),
@@ -92,13 +103,13 @@ describe("the search section", () => {
     openAt(PATH, routes(() => model({ switch: { model: "eg2", identity: "eg2-2", why: "upgrade", progress: { done: 40, total: 100, passed_over: 0 } } })));
     expect(await screen.findByText("Search is being updated: 40%")).toBeTruthy();
     expect(screen.getByRole("progressbar", { name: "Search is being updated: 40%" })).toBeTruthy();
-    expect(screen.getByText("Searches are answered as before until every photo has been looked at again.")).toBeTruthy();
+    expect(screen.getByText("Searches are answered as before until every photo has been indexed again.")).toBeTruthy();
   });
 
   it("shows a switch to another model with the one answering meanwhile, or why it waits", async () => {
     openAt(PATH, routes(() => model({ model: "b", switch: { model: "b", identity: "b-1", why: "chosen", progress: { done: 1, total: 4, passed_over: 0 } } })));
     expect(await screen.findByText("Switching to Other model: 25%")).toBeTruthy();
-    expect(screen.getByText("Searches are answered with EmbeddingGemma 2 until every photo has been looked at with Other model.")).toBeTruthy();
+    expect(screen.getByText("Searches are answered with EmbeddingGemma 2 until every photo has been indexed with Other model.")).toBeTruthy();
     cleanup();
     openAt(PATH, routes(() => model({ model: "b", switch: { model: "b", why: "chosen", held: "The search model failed its check." } })));
     expect(await screen.findByText("The search model failed its check.")).toBeTruthy();
@@ -177,7 +188,7 @@ describe("the search section", () => {
     fireEvent.click(within(card).getByRole("button", { name: "Download and use Other model (800 MB)" }));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText(/Download Other model \(800 MB\) from the fotela project's release on GitHub/)).toBeTruthy();
-    expect(within(dialog).getByText(/it goes on with EmbeddingGemma 2 until Other model has looked at every photo/)).toBeTruthy();
+    expect(within(dialog).getByText(/it goes on with EmbeddingGemma 2 until Other model has indexed every photo/)).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "Download" }));
     await waitFor(() => expect(sent).toEqual([{ url: "/api/admin/search/model", method: "POST", body: { model: "b" } }]));
     expect(await within(pack("Other model")).findByRole("progressbar", { name: "Other model: Downloading: 25%" })).toBeTruthy();
@@ -202,7 +213,13 @@ describe("the search section", () => {
     expect(button.disabled).toBe(false);
     fireEvent.click(button);
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText(/Search can be used once it is installed and has looked at the photos/)).toBeTruthy();
+    expect(within(dialog).getByText(/Search can be used once it is installed and has indexed the photos/)).toBeTruthy();
+  });
+
+  it("does not say search runs on this computer where the helper to set up is on another", async () => {
+    openAt(PATH, routes(() => model({ ready: false, identity: undefined, serving: undefined, packs: [{ ...eg2, installed: false }], helper: { where: "remote", address: "search:8471" } })));
+    expect(await screen.findByText(/^Find photos by describing them/)).toBeTruthy();
+    expect(screen.queryByText(/It runs on this computer/)).toBeNull();
   });
 
   it("reads again while the model is being checked, and shows search ready once it is", async () => {
@@ -242,11 +259,12 @@ describe("the search section", () => {
     expect(main.queryByText("No internet on the server?")).toBeNull();
     expect(main.queryByRole("radio")).toBeNull();
     // Where it runs is told, not chosen.
-    expect(screen.getByText(/search:8471/).textContent).toContain("config.toml");
-    expect(main.queryByRole("button", { name: "Pair" })).toBeNull();
+    expect(screen.getByText("search:8471")).toBeTruthy();
+    expect(screen.getByText(/set it in config\.toml/)).toBeTruthy();
+    expect(main.queryByRole("button", { name: /computer/ })).toBeNull();
   });
 
-  it("with photo workers says who looks at the photos and why they wait, and offers only to pause", async () => {
+  it("with photo workers says who indexes the photos and why they wait, and offers only to pause", async () => {
     const working = model({ workers: true, helper: { where: "remote", address: "search:8471", shared: true, operator: true, version: "0.0.1", outdated: false } });
     expect(mismatch(searchModel, working)).toBeNull();
     const waiting = { reason: "The photo worker cannot be reached.", since: "2026-12-24T10:00:00Z" };
@@ -259,9 +277,9 @@ describe("the search section", () => {
     });
     expect(await screen.findByText("The photo worker cannot be reached.")).toBeTruthy();
     expect(screen.getByText(/Photos wait since/)).toBeTruthy();
-    expect(screen.getByText(/Photo workers look at each new photo/)).toBeTruthy();
+    expect(screen.getByText("Photo workers index each new photo; until then a search cannot find it.")).toBeTruthy();
     expect(screen.queryByText(/New photos wait for a worker/)).toBeNull();
-    const speed = screen.getByRole("radiogroup", { name: "Speed of looking at photos" });
+    const speed = screen.getByRole("radiogroup", { name: "Indexing" });
     expect(within(speed).getAllByRole("radio")).toHaveLength(2);
     expect((within(speed).getByRole("radio", { name: "On" }) as HTMLInputElement).checked).toBe(true);
     fireEvent.click(within(speed).getByRole("radio", { name: "Paused" }));
@@ -285,14 +303,27 @@ describe("the search section", () => {
   });
 
   it("sets the speed", async () => {
-    const { sent } = openAt(PATH, { ...routes(), "POST /api/admin/search/indexing": { body: model({ speed: "full" }) } });
-    const speed = await screen.findByRole("radiogroup", { name: "Speed of looking at photos" });
-    expect((within(speed).getByRole("radio", { name: "Low" }) as HTMLInputElement).checked).toBe(true);
-    expect(screen.getByText(/Two cores, half of the time/)).toBeTruthy();
-    fireEvent.click(within(speed).getByRole("radio", { name: "Full" }));
+    let now = model();
+    const { sent } = openAt(PATH, {
+      ...routes(() => now),
+      "POST /api/admin/search/indexing": (body) => {
+        now = model({ speed: (body as { speed: string }).speed });
+        return { body: now };
+      },
+    });
+    const speed = await screen.findByRole("radiogroup", { name: "How much of the computer indexing uses" });
+    const radio = (name: string) => within(speed).getByRole("radio", { name }) as HTMLInputElement;
+    expect(within(speed).getAllByRole("radio")).toEqual(["Paused", "Low", "Normal", "Full"].map(radio));
+    expect(radio("Low").checked).toBe(true);
+    expect(within(speed).getByText("Two cores, half of the time")).toBeTruthy();
+    expect(within(speed).getByText("Every core. Fastest, and the computer is busy meanwhile")).toBeTruthy();
+    fireEvent.click(radio("Full"));
     await waitFor(() => expect(sent).toEqual([{ url: "/api/admin/search/indexing", method: "POST", body: { speed: "full" } }]));
-    await waitFor(() => expect((screen.getByRole("radio", { name: "Full" }) as HTMLInputElement).checked).toBe(true));
-    expect(screen.getByText(/Every core, at normal priority/)).toBeTruthy();
+    await waitFor(() => expect(radio("Full").checked).toBe(true));
+    await waitFor(() => expect(radio("Paused").disabled).toBe(false));
+    fireEvent.click(radio("Paused"));
+    await waitFor(() => expect(sent.at(-1)).toEqual({ url: "/api/admin/search/indexing", method: "POST", body: { speed: "paused" } }));
+    await waitFor(() => expect(radio("Paused").checked).toBe(true));
   });
 
   it("warns when the computer search runs on has less memory than the model needs", async () => {
@@ -346,11 +377,11 @@ describe("the search section", () => {
       });
     at(3 * DAY);
     expect(await screen.findByText("About 3 days left.")).toBeTruthy();
-    expect(screen.getByText(/A higher speed, or running search on a faster computer/)).toBeTruthy();
+    expect(screen.getByText(/A higher setting below, or a faster computer/)).toBeTruthy();
     cleanup();
     at(30 * 3600, { speed: "full" });
     expect(await screen.findByText("About 30 hours left.")).toBeTruthy();
-    expect(screen.getByText(/^Running search on a faster computer shortens this/)).toBeTruthy();
+    expect(screen.getByText(/^A faster computer shortens this/)).toBeTruthy();
     cleanup();
     at(20 * 3600);
     expect(await screen.findByText("About 20 hours left.")).toBeTruthy();
@@ -372,22 +403,25 @@ describe("the search section", () => {
       },
     });
     await screen.findByText("Search is ready");
-    const main = screen.getByRole("main");
-    fireEvent.click(within(within(main).getByRole("radiogroup", { name: "Search runs on" })).getByRole("radio", { name: "Another computer" }));
-    fireEvent.click(within(main).getByRole("button", { name: "Pair" }));
-    expect(await within(main).findByText("Type the address.")).toBeTruthy();
-    expect(within(main).getByText("Type the pairing code.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Use another computer…" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Pair" }));
+    expect(await within(dialog).findByText("Type the address.")).toBeTruthy();
+    expect(within(dialog).getByText("Type the pairing code.")).toBeTruthy();
     expect(sent).toEqual([]);
-    fill(main, "Address", "nas.local:8471");
-    fill(main, "Pairing code", "fs1.token.print");
-    fill(main, "Your password", "wrong");
-    fireEvent.click(within(main).getByRole("button", { name: "Pair" }));
-    await waitFor(() => expect((within(main).getByLabelText("Your password") as HTMLInputElement).value).toBe(""));
-    fill(main, "Your password", "right");
-    fireEvent.click(within(main).getByRole("button", { name: "Pair" }));
+    fill(dialog, "Address", "nas.local:8471");
+    fill(dialog, "Pairing code", "fs1.token.print");
+    fill(dialog, "Your password", "wrong");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Pair" }));
+    await waitFor(() => expect((within(dialog).getByLabelText("Your password") as HTMLInputElement).value).toBe(""));
+    expect(document.activeElement).toBe(within(dialog).getByLabelText("Your password"));
+    fill(dialog, "Your password", "right");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Pair" }));
     await waitFor(() => expect(sent.at(-1)).toEqual({ url: "/api/admin/search/helper", method: "POST", body: { password: "right", address: "nas.local:8471", code: "fs1.token.print" } }));
-    expect(await within(main).findByText("Search runs on nas.local:8471.")).toBeTruthy();
-    expect(within(main).getByText(/fotela-search there is version 0\.0\.0, not this fotela's: upgrade it/)).toBeTruthy();
+    expect(await screen.findByText("nas.local:8471")).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByText("Saved.")).toBeTruthy();
+    expect(screen.getByText(/fotela-search there is version 0\.0\.0, not this fotela's: upgrade it/)).toBeTruthy();
   });
 
   it("goes back to this computer with the password", async () => {
@@ -395,18 +429,19 @@ describe("the search section", () => {
       ...routes(() => model({ helper: { where: "remote", address: "nas.local:8471", version: "0.0.1", outdated: false } })),
       "POST /api/admin/search/helper": { body: model() },
     });
-    await screen.findByText("Search runs on nas.local:8471.");
-    const main = screen.getByRole("main");
-    fireEvent.click(within(within(main).getByRole("radiogroup", { name: "Search runs on" })).getByRole("radio", { name: "This computer" }));
-    fill(main, "Your password", "right");
-    fireEvent.click(within(main).getByRole("button", { name: "Use this computer" }));
+    await screen.findByText("nas.local:8471");
+    fireEvent.click(screen.getByRole("button", { name: "Use this computer" }));
+    const dialog = await screen.findByRole("dialog");
+    fill(dialog, "Your password", "right");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Use this computer" }));
     await waitFor(() => expect(sent).toEqual([{ url: "/api/admin/search/helper", method: "POST", body: { password: "right", where: "this" } }]));
+    expect(await screen.findByText("This computer")).toBeTruthy();
   });
 
   it("asks no password and offers no pairing under --no-login", async () => {
     openAt(PATH, routes(), { noLogin: true });
     await screen.findByText("Search is ready");
-    expect(screen.queryByRole("button", { name: "Pair" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /another computer/ })).toBeNull();
     expect(screen.getByText(/password/i)).toBeTruthy();
   });
 
@@ -414,5 +449,29 @@ describe("the search section", () => {
     const { reads } = openAt(PATH, routes(), { account: { account_id: "A2", login: "rita", name: "Rita", role: "member" } });
     await waitFor(() => expect(screen.queryByText("Search is ready")).toBeNull());
     expect(reads["/api/admin/search/model"]).toBeUndefined();
+  });
+});
+
+// What whoever runs the server has fixed: the screen shows it and says so, and offers no way to change it.
+describe("with every setting fixed", () => {
+  const NOTE = "Set by whoever runs this server.";
+  const NAMES = ["listen", "backup", "search", "folders", "libraries"];
+  const world = (more: Record<string, Route> = {}, fixed = NAMES): Record<string, Route> => ({ "GET /api/admin/server": { body: serverState({ fixed }) }, ...more });
+  const pack = (id: string, more: Record<string, unknown>) => ({ id, name: `Model ${id}`, family: "siglip2", dim: 768, licence: "Apache-2.0", size: 400_000_000, installed: false, removable: false, ...more });
+  const search: Route = {
+    body: {
+      ready: true, model: "one", speed: "low", speeds: ["paused", "low"], helper: { where: "this" },
+      packs: [pack("one", { installed: true }), pack("two", { installed: true, removable: true }), pack("three", {})],
+    },
+  };
+  /** The buttons whose names say they change something fixed. */
+  const buttons = (names: RegExp) => screen.queryAllByRole("button", { name: names });
+
+  test("the search models and where search runs are shown, and how much of the computer indexing uses can still be chosen", async () => {
+    openAt("/admin/search", world({ "GET /api/admin/search/model": search }));
+    expect(await screen.findByText("Model three")).toBeTruthy();
+    expect((await screen.findAllByText(NOTE)).length).toBeGreaterThan(0);
+    expect(buttons(/download|delete|use/i)).toEqual([]);
+    expect(screen.getAllByRole("radio").length).toBe(2);
   });
 });

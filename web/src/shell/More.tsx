@@ -2,16 +2,18 @@ import { Link } from "@tanstack/react-router";
 import { useId } from "react";
 import { useFacesOn, useLibraries, useSession, useShared } from "../api/queries";
 import { formatNumber, t } from "../i18n";
-import { useAskToLogOut } from "../upload/useAskToLogOut";
-import { AlbumIcon, Button, FamilyIcon, HeartIcon, NoDateIcon, PageBar, PeopleIcon, TagIcon, TrashIcon } from "../ui";
+import { AlbumIcon, ClockIcon, FamilyIcon, HeartIcon, NoDateIcon, PageBar, PeopleIcon, Rows, TagIcon, TrashIcon } from "../ui";
+import { AdminBadge } from "./AdminNav";
 import { LibraryList } from "./LibraryPicker";
-import { AccountRow } from "./Sidebar";
+import { RowLink } from "./RowLink";
+import { AccountPicture, AccountRow } from "./Sidebar";
 import { navActive, navInactive } from "./SideNav";
-import { NoticesLink, SettingsLinks, useAdministrator } from "./SettingsFrame";
+import { NoticesLink, useAdministrator } from "./SettingsFrame";
+import { StandingLine, toneOf, useStanding } from "./standing";
 import { useCurrentLibrary } from "./useCurrentLibrary";
 import { useWide } from "./useWide";
 
-/** A row as the settings' below it (`SettingsLinks`), so that their icons and names are in one column. */
+/** A row of the list, its icon in the accent. */
 const row = "flex min-h-11 min-w-0 items-center gap-2 rounded-[7px] px-2 no-underline [&>svg]:mx-0.25 [&>svg]:size-4.5 [&>svg]:text-accent";
 
 /** What the bottom tabs have no room for. */
@@ -19,7 +21,6 @@ export function More() {
   const account = useSession().data?.account;
   const libraries = useLibraries().data ?? [];
   const current = useCurrentLibrary();
-  const logOut = useAskToLogOut();
   const sharedAnswer = useShared().data;
   const shared = (sharedAnswer?.albums.length ?? 0) + (sharedAnswer?.libraries.length ?? 0) > 0;
   // Said as the link's description, so that its name stays "Shared with me".
@@ -27,16 +28,34 @@ export function More() {
   const fresh = sharedAnswer !== undefined && (sharedAnswer.albums.some((a) => a.new) || sharedAnswer.libraries.some((l) => l.new));
   const people = useFacesOn(current?.slug);
   const administrator = useAdministrator();
+  const standing = useStanding();
   const wide = useWide();
   return (
     <main>
       <PageBar heading={{ title: t("shell.more") }} />
       <div className="mx-auto flex max-w-xl flex-col gap-4 px-3.5 pt-2 pb-6">
-        {/* What the foot of the sidebar says, which a phone has not. */}
-        {account || wide ? null : <AccountRow />}
-        {account ? (
-          <p className="min-w-0 break-words px-2 text-muted">{t("shell.loggedInAs", { name: account.name })}</p>
+        {account || administrator ? (
+          <Rows>
+            {account ? (
+              <RowLink
+                link={{ to: "/settings/$section", params: { section: "account" }, search: { library: current?.slug } }}
+                icon={<AccountPicture name={account.name} large />}
+                label={<span translate="no">{account.name}</span>}
+                hint={t("shell.yourAccount")}
+              />
+            ) : null}
+            {administrator ? (
+              <RowLink
+                link={{ to: "/admin", search: { library: current?.slug } }}
+                icon={<AdminBadge tone={toneOf(standing)} large />}
+                label={t("admin.title")}
+                hint={<StandingLine standing={standing} />}
+              />
+            ) : null}
+          </Rows>
         ) : null}
+        {/* Without an account, what the foot of the sidebar says of that, which a phone has not. */}
+        {account || wide ? null : <AccountRow />}
         <div className="flex flex-col">
           {current && people ? (
             <Link
@@ -104,6 +123,13 @@ export function More() {
               </span>
             </Link>
           ) : null}
+          {/* On a server without accounts nothing else leads there. */}
+          {account || administrator ? null : (
+            <Link to="/settings/$section" params={{ section: "time-zones" }} search={{ library: current?.slug }} className={row} activeProps={navActive} inactiveProps={navInactive}>
+              <ClockIcon />
+              <span className="min-w-0 flex-1 break-words">{t("zones.title")}</span>
+            </Link>
+          )}
           {account || administrator ? (
             <Link
               to="/family"
@@ -142,17 +168,7 @@ export function More() {
             <LibraryList libraries={libraries} current={current} />
           </section>
         ) : null}
-        <section>
-          <h2 className="px-2 pb-2 text-sm font-semibold text-muted">{t("shell.settings")}</h2>
-          <SettingsLinks level={3} />
-        </section>
-        {account ? (
-          <Button variant="bare" className="self-start px-2! text-danger" onClick={logOut.ask}>
-            {t("shell.logOut")}
-          </Button>
-        ) : null}
-        {logOut.dialog}
-        <NoticesLink />
+        {account || administrator ? null : <NoticesLink />}
       </div>
     </main>
   );

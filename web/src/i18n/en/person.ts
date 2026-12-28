@@ -5,7 +5,7 @@ export const person = {
   back: "Family & friends", administrator: "Administrator", member: "Member", joined: "joined {date}",
   removedNote: "{name} was removed. Their photos stay where they are.",
   onlyAdmin: "{name} is the only administrator. Make someone else an administrator first.",
-  you: "This is you.", youLink: "Change your own name and password under Settings → Account.",
+  you: "This is you.", youLink: "Change your own name and password in your account settings.",
   canSee: "Can see", seesAll: "Administrators see every library.",
   canView: "Can view", canAdd: "Can add and organise", owner: "Owner",
   accessTo: "Access to {library}", stop: "Stop", stopNamed: "Stop {library}", stopAlbum: "Stop showing {title}",

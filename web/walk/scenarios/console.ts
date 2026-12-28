@@ -1,10 +1,12 @@
-// The administrators' console, reached through the settings: a library created, a folder watched and no longer watched, a
+// Administration: a library created, a folder watched and no longer watched, a
 // verify followed until it ends, and the server moved to another port with the page following it there to keep it.
 import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import type { Jobs } from "../../src/api/shapes.ts";
+import { admin as adminWords } from "../../src/i18n/en/admin.ts";
 import { backup as backupWords } from "../../src/i18n/en/backup.ts";
+import { common } from "../../src/i18n/en/common.ts";
 import { jobs as jobsWords } from "../../src/i18n/en/jobs.ts";
 import { libraries as librariesWords } from "../../src/i18n/en/libraries.ts";
 import { login as loginWords } from "../../src/i18n/en/login.ts";
@@ -18,9 +20,11 @@ import type { RecordingPage } from "../browser.ts";
 import type { Report } from "../report.ts";
 import { freePort, madeUpTakeout } from "../server.ts";
 import {
+  addMember,
   browse,
   byDesign,
   type Client,
+  client,
   type Ctx,
   fotela,
   freshData,
@@ -34,6 +38,7 @@ import {
   serveSaved,
   setUpAdministrator,
   succeeded,
+  toAdministration,
   until,
   waitForAccount,
   withSessionOf,
@@ -41,12 +46,11 @@ import {
 
 const WHO = "Anna";
 
-/** From the front page, through the account's settings, to one of the administrators' sections. */
+/** From the front page to one of the pages of administration. */
 async function reach(page: RecordingPage, origin: string, section: string, title = section): Promise<void> {
   await page.goto(`${origin}/`);
   await waitForAccount(page, WHO);
-  await page.getByRole("link", { name: say(shellWords.accountOf, { name: WHO }) }).click();
-  await page.getByRole("link", { name: section, exact: true }).click();
+  await toAdministration(page, section);
   await page.getByRole("heading", { name: title, level: 1, exact: true }).waitFor();
 }
 
@@ -89,7 +93,7 @@ export async function adminConsole(report: Report, ctx: Ctx): Promise<void> {
     const designed = await byDesign(ctx);
     await scenarios(report, [
       [
-        "An administrator creates a library in Settings → Libraries",
+        "An administrator creates a library in Administration → Libraries",
         async () => {
           const server = await serve(ctx, freshData(ctx));
           try {
@@ -116,14 +120,61 @@ export async function adminConsole(report: Report, ctx: Ctx): Promise<void> {
         },
       ],
       [
-        "An administrator watches a folder and then stops watching it, in Settings → Watched folders",
+        "An old address leads to the page's new place, and a member finds nothing in administration",
+        async () => {
+          const server = await serve(ctx, freshData(ctx));
+          try {
+            const anna = await setUpAdministrator(server.url, "anna", WHO);
+            const page = await pageOf(browser, server.url, "the administrator, old addresses");
+            await withSessionOf(page, server.url, anna);
+            const moved: [string, string, string][] = [
+              ["/settings/server", "/admin/address", adminWords.address],
+              ["/settings/libraries", "/admin/libraries", shellWords.libraries],
+              ["/settings/watched-folders", "/admin/imports", adminWords.imports],
+              ["/settings/from-another-service", "/admin/imports", adminWords.imports],
+              ["/settings/search", "/admin/search", shellWords.search],
+              ["/settings/backup", "/admin/backup", shellWords.backup],
+              ["/settings/maintenance", "/admin/maintenance", adminWords.checks],
+              ["/settings/devices", "/settings/account", shellWords.yourAccount],
+              ["/settings/accounts", "/family", shellWords.familyAndFriends],
+            ];
+            for (const [old, now, title] of moved) {
+              await page.goto(`${server.url}${old}`);
+              await page.getByRole("heading", { name: title, level: 1, exact: true }).waitFor();
+              if (new URL(page.url()).pathname !== now) throw new Error(`${old} leads to ${page.url()}, not to ${now}`);
+              await quiet(page);
+            }
+            page.expectClean(designed);
+            await addMember(anna, "ben", "Ben", ["family"]);
+            const ben = client(server.url);
+            succeeded(await ben.post("/api/v1/session", { login: "ben", password: PASSWORD }), "ben's login");
+            const member = await pageOf(browser, server.url, "a member at administration");
+            await withSessionOf(member, server.url, ben);
+            await member.goto(`${server.url}/`);
+            await waitForAccount(member, "Ben");
+            if ((await member.getByRole("link", { name: new RegExp(`^${adminWords.title}`) }).count()) > 0) throw new Error("a member is offered administration");
+            for (const path of ["/admin", "/admin/backup", "/admin/libraries/family", "/admin/imports/last"]) {
+              await quiet(member);
+              await member.goto(`${server.url}${path}`);
+              await member.getByText(common.notFound, { exact: true }).waitFor();
+            }
+            await quiet(member);
+            member.expectClean(designed);
+            report.exercised(`${moved.length} old addresses led to where the page is now, and a member found nothing at four of administration's`);
+          } finally {
+            await server.stop();
+          }
+        },
+      ],
+      [
+        "An administrator watches a folder and then stops watching it, in Administration → Imports",
         async () => {
           const server = await serve(ctx, freshData(ctx));
           try {
             const anna = await setUpAdministrator(server.url, "anna", WHO);
             const page = await pageOf(browser, server.url, "the administrator, watched folders");
             await withSessionOf(page, server.url, anna);
-            await reach(page, server.url, shellWords.watchedFolders);
+            await reach(page, server.url, adminWords.imports);
             await page.getByText(watchedWords.none, { exact: true }).waitFor();
             const folder = realpathSync(mkdtempSync(join(ctx.dir, "drop-")));
             await page.getByRole("button", { name: watchedWords.add, exact: true }).click();
@@ -134,8 +185,9 @@ export async function adminConsole(report: Report, ctx: Ctx): Promise<void> {
             await dialog.waitFor({ state: "detached" });
             // The watcher reads watch.json after the answer: the page reads the list again until it shows the folder.
             await page.getByRole("main").getByText(folder, { exact: true }).waitFor({ timeout: 15000 });
-            await page.getByRole("radio", { name: watchedWords.keepShort, exact: true }).and(page.locator(":checked")).waitFor();
-            await page.getByRole("button", { name: watchedWords.remove, exact: true }).click();
+            await page.getByRole("main").getByText(watchedWords.keeps).waitFor();
+            await page.getByRole("button", { name: watchedWords.edit, exact: true }).click();
+            await page.getByRole("dialog", { name: watchedWords.editTitle, exact: true }).getByRole("button", { name: watchedWords.removeAsk, exact: true }).click();
             const asked = page.getByRole("dialog", { name: watchedWords.removeTitle, exact: true });
             await asked.getByRole("button", { name: watchedWords.remove, exact: true }).click();
             await asked.waitFor({ state: "detached" });
@@ -150,7 +202,7 @@ export async function adminConsole(report: Report, ctx: Ctx): Promise<void> {
         },
       ],
       [
-        "An administrator looks through a Google Takeout, imports it and finds its album, in Settings → From another service",
+        "An administrator looks through a Google Takeout, imports it and finds its album, in Administration → Imports",
         async () => {
           const server = await serve(ctx, freshData(ctx));
           try {
@@ -158,7 +210,7 @@ export async function adminConsole(report: Report, ctx: Ctx): Promise<void> {
             const page = await pageOf(browser, server.url, "the administrator, moving in");
             await withSessionOf(page, server.url, anna);
             const reads = countReads(page, "/api/admin/migrate");
-            await reach(page, server.url, shellWords.fromService, movingWords.title);
+            await reach(page, server.url, adminWords.imports);
             const journal = async () => (succeeded(await anna.get("/api/admin/server"), "server") as { libraries: { slug: string; assets: number; journal_seq: number }[] }).libraries.find((one) => one.slug === "family");
             const before = await journal();
             const look = async (folder: string) => {
@@ -172,6 +224,7 @@ export async function adminConsole(report: Report, ctx: Ctx): Promise<void> {
             await page.getByRole("button", { name: movingWords.choose, exact: true }).click();
             await look(realpathSync(mkdtempSync(join(ctx.dir, "plain-"))));
             await page.getByRole("heading", { name: movingWords.refused, exact: true }).waitFor();
+            if (new URL(page.url()).pathname !== "/admin/imports/last") throw new Error(`the import is at ${page.url()}, not on its own page`);
             await page.getByRole("button", { name: movingWords.chooseAnother, exact: true }).click();
             await look(madeUpTakeout(ctx.dir));
             // A check counts a file it has not opened as new: the two photos and the one that is none.
@@ -205,11 +258,10 @@ export async function adminConsole(report: Report, ctx: Ctx): Promise<void> {
             const page = await pageOf(browser, server.url, "the administrator, maintenance");
             await withSessionOf(page, server.url, anna);
             const reads = countReads(page, "/api/admin/jobs");
-            await reach(page, server.url, shellWords.maintenance);
+            await reach(page, server.url, adminWords.checks);
             await quiet(page);
-            await page.getByLabel(maintenanceWords.full, { exact: true }).check();
             const before = reads();
-            await page.getByRole("button", { name: maintenanceWords.start, exact: true }).click();
+            await page.getByRole("button", { name: maintenanceWords.fullStart, exact: true }).click();
             const last = page.getByRole("heading", { name: maintenanceWords.lastVerify, exact: true }).locator("xpath=ancestor::section[1]");
             await last.getByText(jobsWords.completed, { exact: true }).waitFor({ timeout: 60000 });
             const jobs = await jobEnded(anna, "verify");
@@ -241,10 +293,9 @@ export async function adminConsole(report: Report, ctx: Ctx): Promise<void> {
             const { supported } = succeeded(await anna.get("/api/backup"), "backup") as { supported: boolean };
             if (!supported) report.note("no restic: the backup's page was not walked with everything fixed");
             const sections: [string, string, string[]][] = [
-              [shellWords.server, serverWords.title, [serverWords.change]],
-              [shellWords.watchedFolders, watchedWords.title, [watchedWords.add]],
+              [adminWords.address, adminWords.address, [serverWords.change]],
+              [adminWords.imports, adminWords.imports, [watchedWords.add, movingWords.choose]],
               [shellWords.libraries, librariesWords.title, [librariesWords.create]],
-              [shellWords.fromService, movingWords.title, [movingWords.choose]],
               ...(supported ? ([[shellWords.backup, backupWords.title, [backupWords.setFolder]]] as [string, string, string[]][]) : []),
             ];
             for (const [section, title, buttons] of sections) {
@@ -253,12 +304,17 @@ export async function adminConsole(report: Report, ctx: Ctx): Promise<void> {
               await quiet(page);
               for (const name of buttons) if ((await main.getByRole("button", { name, exact: true }).count()) > 0) throw new Error(`${title} still offers "${name}"`);
             }
-            await reach(page, server.url, shellWords.server, serverWords.title);
-            await main.getByText(serverWords.storage, { exact: true }).waitFor();
-            await main.getByText(serverWords.used, { exact: true }).waitFor({ timeout: 25000 });
-            const said = await main.innerText();
-            for (const hidden of [data, serverWords.resources, serverWords.memory, serverWords.dataDir]) if (said.includes(hidden)) throw new Error(`the page still says "${hidden}"`);
-            report.exercised(`with everything fixed, ${sections.length} sections said who set it and offered no change, and the server's page showed what fotela keeps and nothing of the computer`);
+            const hides = async (hidden: string[]) => {
+              const said = await main.innerText();
+              for (const one of hidden) if (said.includes(one)) throw new Error(`${page.url()} still says "${one}"`);
+            };
+            await reach(page, server.url, adminWords.system);
+            await main.getByText(serverWords.computerHidden, { exact: true }).waitFor();
+            await hides([data, serverWords.resources, serverWords.memory, serverWords.dataDir]);
+            await page.getByRole("navigation", { name: adminWords.title, exact: true }).getByRole("link", { name: adminWords.overview, exact: true }).click();
+            await main.getByRole("heading", { name: adminWords.keptHere, exact: true }).waitFor();
+            await hides([data, serverWords.disk, adminWords.notFotelas]);
+            report.exercised(`with everything fixed, ${sections.length} sections said who set it and offered no change, and the overview and the system's page showed what fotela keeps and nothing of the computer`);
             page.expectClean(designed);
           } finally {
             await server.stop();
@@ -313,7 +369,7 @@ export async function adminConsole(report: Report, ctx: Ctx): Promise<void> {
             const anna = await setUpAdministrator(server.url, "anna", WHO);
             const page = await pageOf(browser, server.url, "the administrator, moving");
             await withSessionOf(page, server.url, anna);
-            await reach(page, server.url, shellWords.server);
+            await reach(page, server.url, adminWords.address);
             await quiet(page);
             const listening = page.getByRole("heading", { name: serverWords.listening, exact: true }).locator("xpath=ancestor::section[1]");
             await listening.getByText(serverWords.fromSaved, { exact: true }).first().waitFor();
@@ -337,7 +393,7 @@ export async function adminConsole(report: Report, ctx: Ctx): Promise<void> {
               if (answered && new URL(request.url()).origin === old.origin) late.push(`${request.method()} ${request.url()}`);
             });
             await dialog.getByRole("button", { name: serverWords.save, exact: true }).click();
-            await page.waitForURL(`${there}/settings/server`, { timeout: 15000 });
+            await page.waitForURL(`${there}/admin/address`, { timeout: 15000 });
             // The session cookie is named for the port: at the new one, the person logs in again.
             await page.getByRole("button", { name: loginWords.logIn, exact: true }).waitFor();
             if (!answered) throw new Error("the page moved without an answer of 200 to the change");
@@ -346,7 +402,7 @@ export async function adminConsole(report: Report, ctx: Ctx): Promise<void> {
             await logIn(page, "anna", PASSWORD);
             await waitForAccount(page, WHO);
             await quiet(page);
-            if (page.url() !== `${there}/settings/server`) throw new Error(`after logging in again the page is at ${page.url()}, not at ${there}/settings/server`);
+            if (page.url() !== `${there}/admin/address`) throw new Error(`after logging in again the page is at ${page.url()}, not at ${there}/admin/address`);
             // There, the change waits to be kept; once it is, the old port is let go.
             const waiting = page.getByRole("region", { name: serverWords.keepTitle, exact: true });
             await waiting.getByText(`127.0.0.1:${port}`, { exact: true }).waitFor();
