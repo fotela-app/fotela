@@ -1,4 +1,5 @@
 import { common } from "./common";
+import { admin } from "./admin";
 import { shell } from "./shell";
 import { login } from "./login";
 import { account } from "./account";
@@ -35,5 +36,5 @@ import { upload } from "./upload";
 import { moving } from "./moving";
 import { outside } from "./outside";
 
-export const catalogue = { language: "en-GB", messages: { common, shell, login, account, devices, zones, timeline, viewer, trash, backup, restore, organise, collections, jobs, server, libraries, watched, maintenance, faces, welcome, family, person, invite, join, relations, groups, access, shared, relate, who, collect, guest, search, upload, moving, outside } } as const;
+export const catalogue = { language: "en-GB", messages: { common, admin, shell, login, account, devices, zones, timeline, viewer, trash, backup, restore, organise, collections, jobs, server, libraries, watched, maintenance, faces, welcome, family, person, invite, join, relations, groups, access, shared, relate, who, collect, guest, search, upload, moving, outside } } as const;
 export type Messages = typeof catalogue.messages;

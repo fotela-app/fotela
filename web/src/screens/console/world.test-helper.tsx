@@ -62,6 +62,9 @@ export const resources = (more: Record<string, unknown> = {}) => ({
   ...more,
 });
 
+/** A search that can be used, with no model listed. */
+const readySearch = { ready: true, model: "eg2", speed: "low", serving: "eg2", packs: [], speeds: ["paused", "low", "normal", "full"], helper: { where: "this" } };
+
 type Answer = { status?: number; body?: unknown };
 export type Route = Answer | ((body: unknown) => Answer | Promise<Answer>);
 
@@ -69,7 +72,7 @@ export type Sent = { url: string; method: string; body: unknown };
 
 /**
  * Opens the page at `path` on a server that answers `routes` ("GET /api/…", "POST /api/…"), the session,
- * the libraries and the backup. `world.routes` may be changed between two readings.
+ * the libraries, and what the foot of the sidebar asks. `world.routes` may be changed between two readings.
  */
 export function openAt(path: string, routes: Record<string, Route>, opts: { account?: unknown; noLogin?: boolean } = {}) {
   const sent: Sent[] = [];
@@ -88,6 +91,10 @@ export function openAt(path: string, routes: Record<string, Route>, opts: { acco
         "GET /api/v1/libraries": { body: { libraries: [lib("family"), lib("trips")] } },
         "GET /api/backup": { body: { supported: true, settable: true, external_libraries: ["trips"] } },
         "GET /api/admin/jobs": { body: { last: {} } },
+        // What the foot of the sidebar also asks, with nothing wrong in it.
+        "GET /api/admin/server": { body: serverState() },
+        "GET /api/admin/search/model": { body: readySearch },
+        "GET /api/watch": { body: { folders: [] } },
       };
       const route = world.routes[key] ?? fallback[key];
       if (route === undefined) return new Response(JSON.stringify({ error: `no route ${key}` }), { status: 404, statusText: "Text" });

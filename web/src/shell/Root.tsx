@@ -4,9 +4,9 @@ import { ApiError } from "../api/client";
 import { useLibraries, useLoggedOut, useSession } from "../api/queries";
 import { language, t } from "../i18n";
 import { Login } from "../screens/Login";
-import { BackupLine } from "./BackupLine";
+import { AdminNav, AdminRow } from "./AdminNav";
 import { Frame } from "./Frame";
-import { SettingsNav, useAdministrator } from "./SettingsFrame";
+import { useAdministrator } from "./SettingsFrame";
 import { AccountRow } from "./Sidebar";
 import { SideNav } from "./SideNav";
 import { uploadsFor } from "../upload/uploads";
@@ -61,11 +61,11 @@ export function Root() {
   if (welcome) return setup || administrator ? <Outlet /> : <Navigate to="/" replace />;
   return (
     <Frame
-      // The settings have a sidebar of their own, with the way back to the photos.
-      nav={pathname.startsWith("/settings/") || pathname === "/admin" || pathname.startsWith("/admin/") ? <SettingsNav /> : <SideNav />}
+      // Administration has a sidebar of its own, for those it is for; a person's own settings keep the photos'.
+      nav={administrator && (pathname === "/admin" || pathname.startsWith("/admin/")) ? <AdminNav /> : <SideNav />}
       foot={
         <>
-          <BackupLine />
+          <AdminRow />
           <AccountRow />
         </>
       }

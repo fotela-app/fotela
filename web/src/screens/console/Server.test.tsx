@@ -63,7 +63,7 @@ describe("the server section", () => {
     expect(await screen.findByText("Not available")).toBeTruthy();
     expect(screen.getByText(/It refuses the key\..*cannot be opened or downloaded\./)).toBeTruthy();
     expect(screen.queryByText("Every original is there.")).toBeNull();
-    expect(document.querySelector('[aria-description="The storage of the originals has a problem"]')?.getAttribute("href")).toContain("/admin/address");
+    expect(document.querySelector('[aria-description="The storage of the originals is not available"]')?.getAttribute("href")).toContain("/admin/system");
     await show({ ...none, trouble: "a word of a later server" });
     expect(await screen.findByText(/^Something is wrong with it\./)).toBeTruthy();
     await show({ ...none, damaged: 2 });
