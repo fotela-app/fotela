@@ -1,5 +1,5 @@
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../api/queries";
@@ -113,6 +113,11 @@ async function notFoundShownDuring(run: () => Promise<void>): Promise<boolean> {
   return seen;
 }
 
+// The sidebar names the albums too: what is asked of the page is asked of its `main`.
+const inPage = () => within(screen.getByRole("main"));
+const card = (name: RegExp) => waitFor(() => inPage().getByRole("link", { name }));
+const listed = (title: string) => waitFor(() => inPage().getByText(title));
+
 const tiles = () => Array.from(document.querySelectorAll<HTMLElement>("[data-asset]")).map((el) => el.dataset["asset"]);
 
 /** Opens the album's menu and chooses `name` in it: Rename and Delete are there. */
@@ -124,14 +129,14 @@ async function chooseFromMenu(name: string) {
 describe("the albums screens", () => {
   it("lists the albums with their titles, counts and the thumbnail address of the cover", async () => {
     start("/albums/family");
-    const link = await screen.findByRole("link", { name: /Holiday/ });
+    const link = await card(/Holiday/);
     expect(link.getAttribute("href")).toBe("/albums/family/A1");
     expect(within(link).getByText("2 items")).toBeTruthy();
     expect(link.querySelector("img")?.getAttribute("src")).toBe("/t/p1/256?v=v1");
-    const other = screen.getByRole("link", { name: /Empty one/ });
+    const other = inPage().getByRole("link", { name: /Empty one/ });
     expect(within(other).getByText("0 items")).toBeTruthy();
     expect(other.querySelector("img")).toBeNull();
-    expect(screen.getByRole("link", { name: /No preview/ }).querySelector("img")).toBeNull();
+    expect(inPage().getByRole("link", { name: /No preview/ }).querySelector("img")).toBeNull();
   });
 
   it("makes an album with a ULID id and then shows that album", async () => {
@@ -146,6 +151,35 @@ describe("the albums screens", () => {
     expect(ops[0]!.args["album_id"]).toMatch(ULID);
     expect(ops[0]!.args["title"]).toBe("Winter");
     expect((await screen.findByRole("heading", { level: 1 })).textContent).toBe("Winter");
+  });
+
+  it("opens the dialog for a new album once when the history state asks for it, on arriving and when already there", async () => {
+    const ask = () => act(() => router.navigate({ to: "/albums/$slug", params: { slug: "family" }, state: { newAlbum: true } }));
+    start("/tags/family");
+    await screen.findByRole("heading", { level: 1, name: "Tags" });
+    for (const round of ["arriving", "there"]) {
+      await ask();
+      const dialog = await screen.findByRole("dialog", { hidden: true });
+      expect(within(dialog).getByLabelText("Title"), round).toBeTruthy();
+      await waitFor(() => expect(router.state.location.state.newAlbum).not.toBe(true));
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByRole("dialog", { hidden: true })).toBeNull());
+    }
+    await act(async () => router.history.back());
+    await act(async () => router.history.forward());
+    await card(/Holiday/);
+    expect(router.state.location.pathname).toBe("/albums/family");
+    expect(screen.queryByRole("dialog", { hidden: true })).toBeNull();
+    expect(ops).toEqual([]);
+  });
+
+  it("opens no dialog for a reader whom the history state asks for a new album", async () => {
+    level = "reader";
+    start("/albums/family");
+    await card(/Holiday/);
+    await act(() => router.navigate({ to: "/albums/$slug", params: { slug: "family" }, state: { newAlbum: true } }));
+    await waitFor(() => expect(router.state.location.state.newAlbum).toBe(false));
+    expect(screen.queryByRole("dialog", { hidden: true })).toBeNull();
   });
 
   it("renames an album with the title as typed, trimmed", async () => {
@@ -170,7 +204,7 @@ describe("the albums screens", () => {
       fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
       await waitFor(() => expect(ops).toEqual([{ op: "album.delete", args: { album_id: "A1" } }]));
       await waitFor(() => expect(router.state.location.pathname).toBe("/albums/family"));
-      expect(await screen.findByText("Empty one")).toBeTruthy();
+      expect(await listed("Empty one")).toBeTruthy();
     });
     expect(screen.queryByText("Holiday")).toBeNull();
     expect(shown).toBe(false);
@@ -184,7 +218,7 @@ describe("the albums screens", () => {
     const before = reads.length;
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/albums/family"));
-    await screen.findByText("Empty one");
+    await listed("Empty one");
     expect(reads.slice(before).filter((read) => read.includes("album=A1"))).toEqual([]);
   });
 
@@ -197,7 +231,7 @@ describe("the albums screens", () => {
     const before = reads.length;
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/albums/family"));
-    await screen.findByText("Empty one");
+    await listed("Empty one");
     expect(reads.slice(before).filter((read) => read.endsWith("/waiting"))).toEqual([]);
   });
 
@@ -272,7 +306,7 @@ describe("the albums screens", () => {
   it("gives a reader neither New album, Rename nor Delete", async () => {
     level = "reader";
     start("/albums/family");
-    await screen.findByRole("link", { name: /Holiday/ });
+    await card(/Holiday/);
     expect(screen.queryByRole("button", { name: "New album" })).toBeNull();
     cleanup();
     client = createQueryClient();
@@ -311,8 +345,8 @@ describe("the albums screens", () => {
   it("marks a shared album on its card in the list", async () => {
     albumList[0] = { ...albumList[0]!, shared: true, people: [] };
     start("/albums/family");
-    const link = await screen.findByRole("link", { name: /Holiday/ });
+    const link = await card(/Holiday/);
     expect(link.textContent).toContain("Shared");
-    expect((await screen.findByRole("link", { name: /Empty one/ })).textContent).not.toContain("Shared");
+    expect((await card(/Empty one/)).textContent).not.toContain("Shared");
   });
 });

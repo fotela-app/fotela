@@ -4,7 +4,7 @@ import { ApiError } from "../api/client";
 import { useSharedAlbum } from "../api/queries";
 import { t } from "../i18n";
 import { ErrorPage, LoadingPage, NotFound } from "../shell/states";
-import { BackIcon, circle, DownloadIcon, type Heading } from "../ui";
+import { BackIcon, capsule, circle, DownloadIcon, type Heading, tool } from "../ui";
 import { Grid } from "./collection/Grid";
 
 /** One album shown to this account: its title and Download in the toolbar, its count under it, and a grid with nothing to select or change. Read by album id; no library route is asked. */
@@ -27,9 +27,11 @@ export function SharedAlbum({ albumId }: { albumId: string }) {
     ),
     actions:
       album.count > 0 ? (
-        <a href={`/api/v1/albums/${encodeURIComponent(albumId)}/archive`} download aria-label={t("collections.downloadAlbum")} title={t("collections.downloadAlbum")} className={circle}>
-          <DownloadIcon size={18} />
-        </a>
+        <div className={capsule}>
+          <a href={`/api/v1/albums/${encodeURIComponent(albumId)}/archive`} download aria-label={t("collections.downloadAlbum")} title={t("collections.downloadAlbum")} className={tool}>
+            <DownloadIcon size={18} />
+          </a>
+        </div>
       ) : undefined,
   };
   return (

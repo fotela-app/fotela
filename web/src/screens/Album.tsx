@@ -8,13 +8,13 @@ import { ShareDialog } from "../organise/ShareDialog";
 import { ErrorText } from "../shell/ErrorText";
 import { ErrorPage, LoadingPage, NotFound } from "../shell/states";
 import { useWide } from "../shell/useWide";
-import { BackIcon, Button, capsule, circle, Dialog, DotsIcon, DownloadIcon, type Heading, PencilIcon, SharedIcon, tool, TrashIcon } from "../ui";
+import { BackIcon, Button, capsule, circle, Dialog, DotsIcon, DownloadIcon, type Heading, menuItem, PencilIcon, SharedIcon, tool, TrashIcon } from "../ui";
 import { TitleDialog } from "./Albums";
 import { Grid } from "./collection/Grid";
 import { CollectionFacts, FACTS } from "./collection/Heading";
 import { Toolbar } from "./timeline/Toolbar";
 import { usePlace } from "../upload/place";
-import { Menu, menuEntry } from "./viewer/Menu";
+import { Menu } from "./viewer/Menu";
 
 type AlbumInfo = NonNullable<ReturnType<typeof useAlbums>["data"]>[number];
 
@@ -149,7 +149,7 @@ export function Album({ slug, albumId, writer }: { slug: string; albumId: string
               {(close) => (
                 <>
                   {archive !== null && !wide ? (
-                    <a href={archive} download role="menuitem" className={menuEntry} onClick={close}>
+                    <a href={archive} download role="menuitem" className={menuItem} onClick={close}>
                       <DownloadIcon size={18} />
                       {t("collections.downloadAlbum")}
                     </a>
@@ -157,7 +157,7 @@ export function Album({ slug, albumId, writer }: { slug: string; albumId: string
                   <button
                     type="button"
                     role="menuitem"
-                    className={menuEntry}
+                    className={menuItem}
                     onClick={() => {
                       close();
                       setDialog("rename");
@@ -169,7 +169,7 @@ export function Album({ slug, albumId, writer }: { slug: string; albumId: string
                   <button
                     type="button"
                     role="menuitem"
-                    className={menuEntry.replace("text-ink", "text-danger")}
+                    className={menuItem.replace("text-ink", "text-danger")}
                     onClick={() => {
                       close();
                       setDialog("delete");
