@@ -31,18 +31,23 @@ const folder = (dir: string, more: Record<string, unknown> = {}) => ({
 
 const card = (dir: string) => within(within(screen.getByRole("main")).getByText(dir).closest("li")!);
 
+/** Opens the dialog of a folder that is there. */
+async function edit(dir: string) {
+  fireEvent.click(card(dir).getByRole("button", { name: "Edit…" }));
+  return screen.findByRole("dialog", { name: "Watched folder" });
+}
+
+const deleting = (dialog: HTMLElement) => within(dialog).getByLabelText("Delete files once they are in the library") as HTMLInputElement;
+
 describe("the watched folders section", () => {
-  it("shows each folder: its library, the switch, the counts, how changes are noticed and when it was last looked at", async () => {
-    openAt(PATH, { "GET /api/watch": { body: { folders: [folder("/mnt/phone", { waiting: 2 })] } } });
+  it("shows each folder: its library, the counts, what happens to the files, how changes are noticed and when it was last looked at", async () => {
+    openAt(PATH, { "GET /api/watch": { body: { folders: [folder("/mnt/phone", { waiting: 2 }), folder("/mnt/scans", { delete_after_import: true })] } } });
     await screen.findByText("/mnt/phone");
     const phone = card("/mnt/phone");
-    expect(phone.getByText("Into Name family")).toBeTruthy();
-    expect((phone.getByRole("radio", { name: "Keep files" }) as HTMLInputElement).checked).toBe(true);
-    const counts = phone.getByRole("list", { name: "What came in" });
-    expect(within(counts).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["4 files imported", "1 already in the library", "2 waiting to stop changing"]);
+    expect(phone.getByText("Into Name family · 4 imported · 1 already there · 2 waiting to stop changing · keeps the files")).toBeTruthy();
     expect(phone.getByText("Changes are noticed at once.")).toBeTruthy();
     expect(phone.getByText(/^Last looked at/).querySelector("time")?.getAttribute("datetime")).toBe("2026-12-04T10:00:00Z");
-    expect((phone.getByRole("radio", { name: "Delete files" }) as HTMLInputElement).disabled).toBe(false);
+    expect(card("/mnt/scans").getByText("Into Name family · 4 imported · 1 already there · deletes the files once they are safely in")).toBeTruthy();
   });
 
   it("says on an encrypted library, and only there, that a watched folder is not", async () => {
@@ -50,7 +55,7 @@ describe("the watched folders section", () => {
     const state = { "GET /api/watch": { body: { folders: [] } } };
     openAt(PATH, { ...state, "GET /api/admin/server": { body: serverState({ mode: "encrypted" }) } });
     expect(await screen.findByText(said)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Watch a folder" }));
+    fireEvent.click(screen.getByRole("button", { name: "Watch a folder…" }));
     expect(within(await screen.findByRole("dialog")).getByText(said)).toBeTruthy();
     cleanup();
     const { reads } = openAt(PATH, { ...state, "GET /api/admin/server": { body: serverState() } });
@@ -63,7 +68,14 @@ describe("the watched folders section", () => {
     openAt(PATH, { "GET /api/watch": { body: { folders: [] } } });
     expect(await screen.findByText("No folder is watched")).toBeTruthy();
     const moving = within(screen.getByRole("main")).getByRole("link", { name: "From another service" });
-    expect(moving.getAttribute("href")).toBe("/admin/imports?library=family");
+    expect(moving.getAttribute("href")).toBe("/admin/imports/last?library=family");
+  });
+
+  it("leads to the libraries, for photos that are to stay where they are", async () => {
+    openAt(PATH, { "GET /api/watch": { body: { folders: [] } } });
+    await screen.findByText("No folder is watched");
+    const libraries = within(screen.getByRole("main")).getByRole("link", { name: "external library" });
+    expect(libraries.getAttribute("href")).toBe("/admin/libraries?library=family");
   });
 
   it("shows a folder that cannot be listed, its problem, the files skipped and failed, and the watcher's own problem, in the server's words", async () => {
@@ -75,13 +87,13 @@ describe("the watched folders section", () => {
     });
     expect((await screen.findByText("watch.json cannot be read")).getAttribute("translate")).toBe("no");
     const nas = card("/mnt/nas");
-    expect(nas.getByText("The folder could not be listed at the last look.")).toBeTruthy();
+    expect(nas.getByText("It could not be listed at the last look. Is the drive connected?")).toBeTruthy();
     expect(nas.getByText("the folder is not there")).toBeTruthy();
     expect(nas.getByText("Changes are noticed at the next look, within a minute.")).toBeTruthy();
     fireEvent.click(nas.getByText("1 skipped", { selector: "summary > span" }));
     expect(nas.getByText("not a photo or video")).toBeTruthy();
-    // Counted with what came in, and listed in its fold.
-    expect(within(nas.getByRole("list", { name: "What came in" })).getByText("1 could not be imported")).toBeTruthy();
+    // Said in the folder's row, and listed in its fold.
+    expect(nas.getAllByText("1 could not be imported").filter((found) => found.closest("summary") === null)).toHaveLength(1);
     fireEvent.click(nas.getByText("1 could not be imported", { selector: "summary > span" }));
     expect(nas.getByText("b.jpg").getAttribute("translate")).toBe("no");
   });
@@ -89,11 +101,11 @@ describe("the watched folders section", () => {
   it("adds a folder with its library, the switch and the password, and reads the list until it shows it", async () => {
     const answer = { dir: "/private/mnt/phone", library: "trips", delete_after_import: true };
     const { sent, world, reads } = openAt(PATH, { "GET /api/watch": { body: { folders: [] } }, "POST /api/admin/watch": { status: 201, body: answer } });
-    fireEvent.click(await screen.findByRole("button", { name: "Watch a folder" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Watch a folder…" }));
     const dialog = await screen.findByRole("dialog");
     fill(dialog, "Folder on the server", " /mnt/phone ");
     fireEvent.change(within(dialog).getByLabelText("Library"), { target: { value: "trips" } });
-    fireEvent.click(within(dialog).getByLabelText("Delete files from the folder once they are in the library"));
+    fireEvent.click(within(dialog).getByLabelText("Delete files once they are in the library"));
     fill(dialog, "Your password", "pw");
     fireEvent.click(within(dialog).getByRole("button", { name: "Watch the folder" }));
     await waitFor(() => expect(sent).toEqual([{ url: "/api/admin/watch", method: "POST", body: { dir: "/mnt/phone", library: "trips", delete_after_import: true, password: "pw" } }]));
@@ -112,7 +124,7 @@ describe("the watched folders section", () => {
 
   it("asks for the folder and the password before sending anything", async () => {
     const { sent } = openAt(PATH, { "GET /api/watch": { body: { folders: [] } } });
-    fireEvent.click(await screen.findByRole("button", { name: "Watch a folder" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Watch a folder…" }));
     const dialog = await screen.findByRole("dialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "Watch the folder" }));
     expect(await within(dialog).findByText("Type the folder.")).toBeTruthy();
@@ -124,7 +136,7 @@ describe("the watched folders section", () => {
 
   it("empties and focuses a wrong password and keeps the folder; keeps all of it on a 409", async () => {
     const { world } = openAt(PATH, { "GET /api/watch": { body: { folders: [] } }, "POST /api/admin/watch": refusal(403, "the password is wrong") });
-    fireEvent.click(await screen.findByRole("button", { name: "Watch a folder" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Watch a folder…" }));
     const dialog = await screen.findByRole("dialog");
     fill(dialog, "Folder on the server", "/mnt/phone");
     fill(dialog, "Your password", "wrong");
@@ -147,28 +159,38 @@ describe("the watched folders section", () => {
       "POST /api/admin/watch/change": (body) => ({ body: { dir: "/mnt/phone", library: "family", delete_after_import: (body as { delete_after_import: boolean }).delete_after_import } }),
     });
     await screen.findByText("/mnt/phone");
-    // Cancelled, the choice shows what the server has.
-    fireEvent.click(card("/mnt/phone").getByRole("radio", { name: "Delete files" }));
-    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Cancel" }));
+    let dialog = await edit("/mnt/phone");
+    expect(within(dialog).getByText("/mnt/phone")).toBeTruthy();
+    expect(within(dialog).getByText("Name family")).toBeTruthy();
+    // Cancelled, the folder is as the server has it.
+    fireEvent.click(deleting(dialog));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect((card("/mnt/phone").getByRole("radio", { name: "Keep files" }) as HTMLInputElement).checked).toBe(true);
-    fireEvent.click(card("/mnt/phone").getByRole("radio", { name: "Delete files" }));
-    const dialog = await screen.findByRole("dialog");
+    dialog = await edit("/mnt/phone");
+    expect(deleting(dialog).checked).toBe(false);
+    expect(within(dialog).queryByLabelText("Your password")).toBeNull();
+    fireEvent.click(deleting(dialog));
     expect(within(dialog).getByText(/^From now on, a file in this folder is deleted/)).toBeTruthy();
+    expect(within(dialog).getByText(/^A file is deleted only after its copy/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(await within(dialog).findByText("Type your own password.")).toBeTruthy();
+    expect(sent).toHaveLength(0);
     fill(dialog, "Your password", "pw");
-    fireEvent.click(within(dialog).getByRole("button", { name: "Delete files after import" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(sent).toEqual([{ url: "/api/admin/watch/change", method: "POST", body: { dir: "/mnt/phone", delete_after_import: true, password: "pw" } }]));
     world.routes["GET /api/watch"] = { body: { folders: [folder("/mnt/phone", { delete_after_import: true })] } };
-    await waitFor(() => expect((card("/mnt/phone").getByRole("radio", { name: "Delete files" }) as HTMLInputElement).checked).toBe(true), { timeout: 2000 });
-    expect(card("/mnt/phone").getByText(/^A file is deleted only after its copy/)).toBeTruthy();
-    fireEvent.click(card("/mnt/phone").getByRole("radio", { name: "Keep files" }));
+    await waitFor(() => expect(card("/mnt/phone").getByText(/deletes the files once they are safely in$/)).toBeTruthy(), { timeout: 2000 });
+    dialog = await edit("/mnt/phone");
+    fireEvent.click(deleting(dialog));
+    expect(within(dialog).queryByLabelText("Your password")).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(sent[1]).toEqual({ url: "/api/admin/watch/change", method: "POST", body: { dir: "/mnt/phone", delete_after_import: false } }));
   });
 
   it("stops watching a folder after asking, and says the photos stay", async () => {
     const { sent, world } = openAt(PATH, { "GET /api/watch": { body: { folders: [folder("/mnt/phone")] } }, "POST /api/admin/watch/remove": { status: 204 } });
     await screen.findByText("/mnt/phone");
-    fireEvent.click(card("/mnt/phone").getByRole("button", { name: "Stop watching" }));
+    fireEvent.click(within(await edit("/mnt/phone")).getByRole("button", { name: "Stop watching…" }));
     const dialog = await screen.findByRole("dialog", { name: "Stop watching this folder?" });
     expect(within(dialog).getByText(/Photos already imported stay in the library/)).toBeTruthy();
     world.routes["GET /api/watch"] = { body: { folders: [] } };
@@ -181,17 +203,18 @@ describe("the watched folders section", () => {
     openAt(PATH, { "GET /api/watch": { body: { folders: [folder("/mnt/phone")] } } }, { noLogin: true });
     await screen.findByText("/mnt/phone");
     expect(screen.getByText(/login is off \(--no-login\)/)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Watch a folder" })).toBeNull();
-    expect((screen.getByRole("radio", { name: "Delete files" }) as HTMLInputElement).disabled).toBe(true);
-    expect(screen.getByRole("button", { name: "Stop watching" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Watch a folder…" })).toBeNull();
+    const dialog = await edit("/mnt/phone");
+    expect(deleting(dialog).disabled).toBe(true);
+    expect(within(dialog).getByRole("button", { name: "Stop watching…" })).toBeTruthy();
   });
 
   it("stops reading the list for a change it never shows, and drops the line, after 30 seconds", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"], shouldAdvanceTime: true });
     const { reads } = openAt(PATH, { "GET /api/watch": { body: { folders: [folder("/mnt/phone")] } }, "POST /api/admin/watch/remove": { status: 204 } });
     await screen.findByText("/mnt/phone");
-    fireEvent.click(card("/mnt/phone").getByRole("button", { name: "Stop watching" }));
-    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Stop watching" }));
+    fireEvent.click(within(await edit("/mnt/phone")).getByRole("button", { name: "Stop watching…" }));
+    fireEvent.click(within(await screen.findByRole("dialog", { name: "Stop watching this folder?" })).getByRole("button", { name: "Stop watching" }));
     expect(await screen.findByText("Saved. The list shows the change once the watcher has read it.")).toBeTruthy();
     await act(async () => {
       await vi.advanceTimersByTimeAsync(31_000);
@@ -234,7 +257,7 @@ describe("choosing the folder among the server's folders", () => {
   const field = (form: HTMLElement) => within(form).getByLabelText("Folder on the server") as HTMLInputElement;
 
   async function openForm() {
-    fireEvent.click(await screen.findByRole("button", { name: "Watch a folder" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Watch a folder…" }));
     return screen.findByRole("dialog", { name: "Watch a folder" });
   }
 
@@ -380,7 +403,7 @@ describe("with every setting fixed", () => {
     openAt("/admin/imports", world({ "GET /api/watch": watch }));
     expect(await screen.findByText(NOTE)).toBeTruthy();
     expect(screen.getByText("/srv/in")).toBeTruthy();
-    expect(buttons(/add|remove/i)).toEqual([]);
-    for (const choice of screen.getAllByRole("radio")) expect((choice as HTMLInputElement).matches(":disabled")).toBe(true);
+    expect(buttons(/watch|edit|remove/i)).toEqual([]);
+    expect(screen.queryAllByRole("checkbox")).toEqual([]);
   });
 });
