@@ -308,7 +308,7 @@ pub(crate) fn open_store(root: &Path, cache_dir: &Path, env: &Env, fence: Fence,
     } else {
         Durability::Skip
     };
-    let settings = storage_settings(root, keys.is_some(), env)?;
+    let settings = storage_settings(root, keys.is_some())?;
     let Some(keys) = keys else {
         return Ok(Stores::open_fenced(root, cache_dir, durability, fence)?);
     };
@@ -348,18 +348,13 @@ fn has_photos(store: &Stores) -> Result<bool> {
 }
 
 /// The storage `[originals]` names, where this data directory may have one.
-fn storage_settings(root: &Path, encrypted: bool, env: &Env) -> Result<Option<OriginalsSettings>> {
+fn storage_settings(root: &Path, encrypted: bool) -> Result<Option<OriginalsSettings>> {
     let Some(settings) = originals_settings_at(root)? else {
         return Ok(None);
     };
     if !encrypted {
         return Err(no_storage(
             "only an encrypted data directory keeps its originals in a storage".into(),
-        ));
-    }
-    if env.storage.originals == OriginalsChoice::Refused {
-        return Err(no_storage(
-            "this version of fotela cannot keep originals in a storage yet".into(),
         ));
     }
     Ok(Some(settings))
@@ -383,7 +378,7 @@ fn open_storage(settings: &OriginalsSettings, store: &SealedStore, env: &Env) ->
     let client = Client::new(settings.access(key), Patience::default()).map_err(no_storage)?;
     let storage = match env.storage.originals {
         OriginalsChoice::AtOnce => Storage::moving_at_once(client),
-        _ => Storage::new(client),
+        OriginalsChoice::Moved => Storage::new(client),
     };
     let limit = settings.waiting_gb.map(|gb| gb.saturating_mul(1_000_000_000));
     Ok(storage.limited(env.tuning.originals_waiting_bytes.or(limit)))

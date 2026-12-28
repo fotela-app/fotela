@@ -298,8 +298,7 @@ enum Command {
         #[command(subcommand)]
         command: OperatorCommand,
     },
-    /// Originals in S3-compatible storage. Hidden until they can be kept there.
-    #[command(hide = true)]
+    /// The originals of an encrypted data directory in an S3-compatible storage
     Originals {
         #[command(subcommand)]
         command: originals_cli::OriginalsCommand,
@@ -680,11 +679,9 @@ fn env() -> Result<Env, Failure> {
         let path = std::path::absolute(&value).map_err(|e| Failure::Usage(format!("FOTELA_MEMORY_DIR: {e}")))?;
         env.storage.memory_dir = Some(path);
     }
-    env.storage.originals = match set("FOTELA_DEBUG_ORIGINALS").as_deref() {
-        Some("on") => OriginalsChoice::Moved,
-        Some("at_once") => OriginalsChoice::AtOnce,
-        _ => OriginalsChoice::Refused,
-    };
+    if set("FOTELA_DEBUG_ORIGINALS").as_deref() == Some("at_once") {
+        env.storage.originals = OriginalsChoice::AtOnce;
+    }
     if let Some(value) = set("FOTELA_FS_CHECKS") {
         env.storage.fs_checks = match value.as_str() {
             "warn" => FsChecks::Warn,

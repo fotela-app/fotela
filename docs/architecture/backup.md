@@ -107,7 +107,7 @@ A backup made before the passphrase was changed keeps opening with the old one, 
 
 ### 34.8 Originals in a storage (2026-12-27)
 
-OpenSpec change `s3-originals`. For a library whose [originals are in a storage](encrypted-mode.md#originals-in-a-storage), restic is not given the originals: they are sealed, so it could neither shrink nor share them, and it would fetch each again to look at it. fotela copies them into the backup folder itself. **Nobody can use this yet**, since `[originals]` is still refused.
+OpenSpec change `s3-originals`. For a library whose [originals are in a storage](encrypted-mode.md#originals-in-a-storage), restic is not given the originals: they are sealed, so it could neither shrink nor share them, and it would fetch each again to look at it. fotela copies them into the backup folder itself.
 
 ```
 <backup folder>/

@@ -11,7 +11,7 @@ use super::restore::{At, Copying, LOST_COPIES, NotMade, OriginalsPlace, Refused,
 use super::tool_error;
 use crate::config::{OriginalsSettings, checked_originals};
 use crate::instance::{no_storage, open_store};
-use crate::{Env, Error, OriginalsChoice, Result, failpoint};
+use crate::{Env, Error, Result, failpoint};
 use fotela_protocol::{ContentHash, CopyState, LibraryId, Locator, OriginalsList};
 use fotela_store::backup::{Busy, Copies, CopySent, Original, Repo, Restoring, Scratch};
 use fotela_store::s3::{Access, Cause, Client, Fault, Part, Patience, check_that_none_is_replaced};
@@ -110,8 +110,15 @@ fn at_fault(cause: Option<Cause>) -> Option<At> {
 }
 
 fn faulty(fault: &Fault, error: impl FnOnce(String) -> Error) -> Refused {
+    let at = match fault {
+        // What S3 and R2 answer to a region that is not theirs.
+        Fault::Refused { code, .. } if ["AuthorizationHeaderMalformed", "InvalidRegionName"].contains(&code.as_str()) => {
+            Some(At::Region)
+        }
+        _ => at_fault(Cause::of(fault)),
+    };
     Refused {
-        at: at_fault(Cause::of(fault)),
+        at,
         error: error(fault.to_string()),
     }
 }
@@ -124,16 +131,6 @@ fn counted(libraries: usize) -> String {
     match libraries {
         1 => "one library".into(),
         n => format!("{n} libraries"),
-    }
-}
-
-/// Before anything else is asked, by the person or by the storage.
-pub(super) fn may_have_a_storage(env: &Env) -> Result<()> {
-    match env.storage.originals {
-        OriginalsChoice::Refused => Err(Error::Environment(
-            "this version of fotela cannot restore into a storage yet".into(),
-        )),
-        _ => Ok(()),
     }
 }
 

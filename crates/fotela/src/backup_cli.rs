@@ -3,10 +3,10 @@
 
 use crate::{Failure, env, human_bytes, print};
 use clap::{Subcommand, ValueEnum};
+use fotela_core::Instance;
 use fotela_core::backup::{
     Copying, InStorage, OriginalsPlace, OriginalsTo, Progress, Report, RestoreOptions, Setup, Step, ToStorage, Whose,
 };
-use fotela_core::{Instance, OriginalsChoice};
 use fotela_protocol::{InstanceId, Mode};
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -172,8 +172,8 @@ fn ask_originals(env: &fotela_core::Env, options: &RestoreOptions) -> Result<Opt
         human_bytes(asked.bytes),
         if asked.copies { ", beside its files" } else { "" }
     );
-    // Suggested is what the backup had, as far as this version can.
-    let storage = asked.had_storage && env.storage.originals != OriginalsChoice::Refused;
+    // Suggested is what the backup had.
+    let storage = asked.had_storage;
     if storage {
         eprintln!("They were in a storage. `storage` uses that one again; for another one see --endpoint.");
     }

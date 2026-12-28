@@ -551,12 +551,6 @@ fn what_no_storage_can_be_chosen_for_is_refused_before_anything_is_made() {
         let options = options(&w, &to(&w), Some(OriginalsTo::Storage(storage)));
         backup::restore_with(env, options, &how).unwrap_err().to_string()
     };
-    let mut without = new_server(&w);
-    without.storage.originals = OriginalsChoice::Refused;
-    assert_eq!(
-        refused(without, the_same(true)),
-        "this version of fotela cannot restore into a storage yet"
-    );
     let no_key = ToStorage {
         key_file: None,
         ..another(&w, "elsewhere")

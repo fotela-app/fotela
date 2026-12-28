@@ -44,9 +44,10 @@ target/release/fotela search status   # the model packs the search helper knows,
 `backup restore --originals` says where the originals of an encrypted backup go. At a terminal the
 command asks. Without one, it is needed for a backup that has the originals beside restic's files.
 `--originals storage` takes `--take-over` and `--key-file`. For another storage than the backup
-names, it takes `--endpoint` with `--bucket` and `--key-file` (and `--folder`, `--region`). **This version
-refuses it**, as it cannot keep originals in a storage yet ([backup](../architecture/backup.md)
-§34.8).
+names, it takes `--endpoint` with `--bucket` and `--key-file` (and `--folder`, `--region`). See
+[backup](../architecture/backup.md) §34.8, and
+[keeping the originals in a storage](originals-in-a-storage.md) for how to set one up. `fotela originals
+check|status|take-over` are for that.
 
 Which way in is for what:
 

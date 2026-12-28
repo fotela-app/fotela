@@ -279,6 +279,13 @@ fn what_is_wrong_with_a_storage_is_refused_with_its_code_and_nothing_is_made_or_
         ..Default::default()
     });
     refused("storage_replaces", named(storage, "elsewhere"));
+    for code in ["AuthorizationHeaderMalformed", "InvalidRegionName"] {
+        storage.trouble(Trouble {
+            deny: Some(("", 400, code)),
+            ..Default::default()
+        });
+        refused("storage_region", named(storage, "elsewhere"));
+    }
     storage.trouble(Trouble::default());
 
     let mut lacking = named(storage, "elsewhere");
@@ -465,19 +472,6 @@ fn the_list_says_the_bytes_of_the_originals_and_whether_a_copy_may_go_into_a_sto
     assert!(found.get("into_storage").is_none(), "{found:#}");
     assert!(found["backups"][0].get("originals_bytes").is_none(), "{found:#}");
     not_made_into_a_storage(&world, &page);
-}
-
-#[test]
-fn a_server_that_was_not_told_to_use_storages_offers_none_and_makes_no_copy_into_one() {
-    let Some(world) = world_of(Cli::on_the_disk) else {
-        return;
-    };
-    let page = Page::open(&world.cli, &[("FOTELA_DEBUG_ORIGINALS", "")]);
-    let found = page.backups();
-    assert!(found.get("into_storage").is_none(), "{found:#}");
-    not_made_into_a_storage(&world, &page);
-    page.begin_copy(&page.newest(), &world.at("copy"), None);
-    assert_eq!(page.ended()["ok"], true);
 }
 
 /// A copy into a storage that is named although none is offered.

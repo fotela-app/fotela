@@ -612,7 +612,7 @@ impl Target {
 
     /// Whether a copy may keep its originals in a storage.
     pub fn may_copy_into_storage(&self) -> bool {
-        self.keys.is_some() && self.originals != OriginalsChoice::Refused
+        self.keys.is_some()
     }
 
     /// The bytes of the originals in `backup`. Runs restic for one that has them among restic's files.
