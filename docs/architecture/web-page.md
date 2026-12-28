@@ -178,6 +178,8 @@ OpenSpec change `web-macos-photos` (2026-12-27): the user asked for the page to 
 - **The phone's tabs** (`shell/PhoneTabs.tsx`) are Library, Albums and More. The current tab is in the accent and the others are muted, with no filled box. The bar is 56 px (3.5rem): the content's padding, the scrubber and the review's footer sit on that.
 - **Icons** are line icons drawn on a 24 px grid with round ends and corners. The mark (`Mark` in `ui/icons.tsx`) is the four petals of `src/icon/icon.svg` without the tile, the gradients named by `useId`; the login page and the first-run wizard have it too.
 
+- **Verified** on 2026-12-27 (this machine, Chrome, debug build): `npm run check`, `npm test` (1304), `npm run licences`, `FOTELA_TEST_WEB=works cargo test -p fotela --test page` (4), clippy, and every walk on a build of the finished page. `cargo nextest run --workspace` ran 2917 tests beside the walks: 2913 passed, and the other four passed run again alone (three had waited too long under the load, one needs its folder on the system's own disk). Every screen was looked at at 1440, 1000, 820 and 375 px in both themes. The disk was nearly full, so what a guest sends was tested on a disk image. **Not verified**: Safari, Firefox and a real phone.
+
 ### 32.12 The detail page
 
 An open photo (`Viewer.tsx`) is a `<dialog>` named "Photo". Its content is of OpenSpec change `web-icloud-look` (2026-12-10); its place and look are of `web-macos-photos` (2026-12-27).
