@@ -28,12 +28,18 @@ export function ConsolePage<T>({
   lead,
   query,
   children,
+  actions,
+  back,
 }: {
   title: string;
   /** A line under the title, for a section whose status card does not say what it is for. */
   lead?: string;
   query: UseQueryResult<T>;
   children: (data: T) => ReactNode;
+  /** The page's own button in its toolbar, once there is a reading. */
+  actions?: (data: T) => ReactNode;
+  /** The way back of a page under another: there also when its reading failed. */
+  back?: ReactNode;
 }) {
   const administrator = useAdministrator();
   const session = useSession();
@@ -55,7 +61,7 @@ export function ConsolePage<T>({
     if (!query.isError) return <LoadingPage />;
     if (query.error instanceof ApiError && query.error.kind === "network") return <UnreachablePage onRetry={() => void query.refetch()} />;
     return (
-      <SettingsPage title={title}>
+      <SettingsPage title={title} back={back}>
         <ErrorText error={query.error} />
         <div>
           <Button onClick={() => void query.refetch()}>{t("common.tryAgain")}</Button>
@@ -64,7 +70,7 @@ export function ConsolePage<T>({
     );
   }
   return (
-    <SettingsPage title={title}>
+    <SettingsPage title={title} actions={actions?.(query.data)} back={back}>
       {lead === undefined ? null : <p className="-mt-4 text-muted">{lead}</p>}
       {children(query.data)}
     </SettingsPage>

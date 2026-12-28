@@ -15,27 +15,48 @@ export const progressBar =
 /** How something stands: fine, worth a look, wrong, at work, or neither. */
 export type Tone = "ok" | "attention" | "bad" | "busy" | "neutral";
 
-const BADGE: Record<Tone, string> = {
-  ok: "bg-good text-bg",
-  attention: "bg-warn text-warn-ink",
-  bad: "bg-danger text-bg",
-  busy: "bg-tint text-tint-ink",
-  neutral: "bg-field text-muted",
+/** The colour of the icon that says how something stands. */
+const INK: Record<Tone, string> = {
+  ok: "text-good",
+  attention: "text-attention",
+  bad: "text-danger",
+  busy: "text-accent",
+  neutral: "text-muted",
 };
 
 /** A Settings section: its title, then its parts, all at the same measure. */
-export function SettingsPage({ title, children, headingRef }: { title: string; children?: ReactNode; headingRef?: React.Ref<HTMLHeadingElement> }) {
+export function SettingsPage({
+  title,
+  children,
+  headingRef,
+  actions,
+  back,
+}: {
+  title: string;
+  children?: ReactNode;
+  headingRef?: React.Ref<HTMLHeadingElement>;
+  /** The page's own button in its toolbar. */
+  actions?: ReactNode;
+  /** The way back of a page under another, in place of the frame's. */
+  back?: ReactNode;
+}) {
+  const heading = {
+    title,
+    ...(headingRef === undefined ? {} : { headingRef }),
+    ...(actions === undefined ? {} : { actions }),
+    ...(back === undefined ? {} : { back }),
+  };
   return (
     <main>
-      <PageBar heading={headingRef === undefined ? { title } : { title, headingRef }} />
+      <PageBar heading={heading} />
       <div className="mx-auto flex w-full max-w-172 min-w-0 flex-col gap-5.5 px-3.5 pt-2 pb-10 rail:px-6">{children}</div>
     </main>
   );
 }
 
 /**
- * Where a section stands, first: a badge in its tone, a line that names the state, a line more,
- * and what to do about it. `picture` takes the badge's place (a person's picture).
+ * Where a section stands, first: an icon in its tone, a heading that names the state, a line more,
+ * and what to do about it, with no box round them. `picture` takes the icon's place (a person's picture).
  */
 export function StatusCard({
   tone,
@@ -57,13 +78,13 @@ export function StatusCard({
   label?: string;
 }) {
   return (
-    <section aria-label={label} className="flex min-w-0 flex-col gap-4 rounded-[11px] bg-group p-3.5">
+    <section aria-label={label} className="flex min-w-0 flex-col gap-4 px-0.5 py-1">
       <div className="flex min-w-0 flex-wrap items-center gap-3.5">
         <div className="flex min-w-0 flex-[1_1_18rem] items-center gap-3.5">
-          {picture ?? <span className={`flex size-11 flex-none items-center justify-center rounded-[11px] ${BADGE[tone]}`}>{icon}</span>}
+          {picture ?? (icon === undefined ? null : <span className={`flex flex-none self-start pt-px ${INK[tone]}`}>{icon}</span>)}
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <h2 className="text-md font-bold">{title}</h2>
-            {detail === undefined || detail === null ? null : <div className="min-w-0 break-words text-muted">{detail}</div>}
+            <h2 className="text-2xl leading-tight font-bold tracking-[-0.015em] text-balance">{title}</h2>
+            {detail === undefined || detail === null ? null : <div className="max-w-[62ch] min-w-0 break-words text-muted">{detail}</div>}
           </div>
         </div>
         {action === undefined || action === null ? null : <div className="flex w-full flex-wrap gap-2 [&>*]:grow rail:w-auto rail:[&>*]:grow-0">{action}</div>}
@@ -143,19 +164,19 @@ export function Row({
   hint?: ReactNode;
   children?: ReactNode;
   head?: boolean;
-  tone?: "attention";
+  /** Colours the icon alone: the row's words say what is wrong. */
+  tone?: "ok" | "attention" | "bad";
   labelId?: string;
 }) {
-  const look = tone === "attention" ? "bg-warn text-warn-ink" : "";
   return (
-    <div className={`flex min-h-12 min-w-0 flex-wrap items-center gap-x-3 gap-y-2 px-3.5 rail:pointer-fine:min-h-10.5 ${head ? "py-3" : "py-1.75"} ${look}`}>
-      {icon === undefined ? null : <span className={`flex flex-none ${tone === "attention" ? "" : "text-muted"}`}>{icon}</span>}
+    <div className={`flex min-h-12 min-w-0 flex-wrap items-center gap-x-3 gap-y-2 px-3.5 rail:pointer-fine:min-h-10.5 ${head ? "py-3" : "py-1.75"}`}>
+      {icon === undefined ? null : <span className={`flex flex-none ${INK[tone ?? "neutral"]}`}>{icon}</span>}
       {label === undefined ? null : (
         <div className="flex min-w-0 flex-[1_1_12rem] flex-col gap-0.5">
           <span id={labelId} className={`min-w-0 break-words ${head ? "font-semibold" : ""}`}>
             {label}
           </span>
-          {hint === undefined || hint === null ? null : <span className={`text-xs ${tone === "attention" ? "" : "text-muted"}`}>{hint}</span>}
+          {hint === undefined || hint === null ? null : <span className="text-xs text-muted">{hint}</span>}
         </div>
       )}
       {children === undefined || children === null ? null : (
@@ -164,6 +185,64 @@ export function Row({
         </div>
       )}
     </div>
+  );
+}
+
+/** The look of a row that is itself a link, a button or a label: the whole of it answers. */
+export const rowLook =
+  "flex w-full min-h-12 min-w-0 items-center gap-3 px-3.5 py-1.75 text-left no-underline hover:bg-hover focus-visible:-outline-offset-2 rail:pointer-fine:min-h-10.5";
+
+/**
+ * A row that is one of a few choices: put them in one `<Rows>` inside a `role="radiogroup"`. The radio
+ * button is named by the label alone; the hint describes it.
+ */
+export function RadioRow({
+  name,
+  value,
+  checked,
+  onChange,
+  label,
+  hint,
+  end,
+  disabled = false,
+}: {
+  name: string;
+  value: string;
+  checked: boolean;
+  onChange: () => void;
+  label: ReactNode;
+  hint?: ReactNode;
+  end?: ReactNode;
+  disabled?: boolean;
+}) {
+  const labelId = useId();
+  const hintId = useId();
+  const hinted = hint !== undefined && hint !== null;
+  return (
+    <label className={rowLook}>
+      <input
+        type="radio"
+        name={name}
+        value={value}
+        checked={checked}
+        disabled={disabled}
+        onChange={onChange}
+        aria-labelledby={labelId}
+        aria-describedby={hinted ? hintId : undefined}
+        className="m-0 size-4 flex-none accent-accent"
+      />
+      <span className="flex min-w-0 flex-[1_1_8rem] flex-col gap-0.5">
+        <span id={labelId} className="min-w-0 break-words">
+          {label}
+        </span>
+        {hinted ? (
+          <span id={hintId} className="text-xs text-muted">
+            {hint}
+          </span>
+        ) : null}
+      </span>
+      {end === undefined || end === null ? null : <span className="min-w-0 break-words text-right text-muted">{end}</span>}
+    </label>
   );
 }
 
