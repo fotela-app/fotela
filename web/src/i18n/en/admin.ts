@@ -33,7 +33,7 @@ export const admin = {
   downloading: "Downloading the search model",
   working: "A job is running",
   // The disk, and what the server is.
-  keptHere: "What fotela keeps here", freeOf: "{free} free of {total}",
+  keptHere: "What fotela keeps here", freeOf: "{free} free of {total}", almostFull: "Almost full: {free} free of {total}",
   notMoved: "Originals not moved yet", derived: "Thumbnails, faces and index", notFotelas: "Not fotela’s",
   thisServer: "This server", loginOffHint: "Start the server without --no-login to use accounts",
   familyHint: "Accounts, invitations and what each person can see",

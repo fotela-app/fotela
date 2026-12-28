@@ -3,6 +3,7 @@ import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdtempSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { common } from "../../src/i18n/en/common.ts";
+import { admin as adminWords } from "../../src/i18n/en/admin.ts";
 import { devices as devicesWords } from "../../src/i18n/en/devices.ts";
 import { login as loginWords } from "../../src/i18n/en/login.ts";
 import { family as familyWords } from "../../src/i18n/en/family.ts";
@@ -69,7 +70,7 @@ async function everyScreen(page: RecordingPage, origin: string, each: (screen: s
   };
   const tile = page.locator(ON_THE_SCREEN).first();
   const me = page.getByRole("link", { name: say(shellWords.accountOf, { name: "Anna" }) });
-  const settings = page.getByRole("navigation", { name: shellWords.settings });
+  const administration = page.getByRole("navigation", { name: adminWords.title });
   await page.goto(`${origin}/`);
   await waitForAccount(page, "Anna");
   await next("the timeline", async () => {}, () => tile.waitFor());
@@ -84,10 +85,13 @@ async function everyScreen(page: RecordingPage, origin: string, each: (screen: s
     () => page.getByRole("dialog", { name: viewerWords.photo }).getByRole("complementary", { name: viewerWords.info }).getByText(viewerWords.rating).waitFor(),
   );
   await next("the timeline again", () => page.getByRole("button", { name: viewerWords.back }).click(), () => tile.waitFor());
-  await next("your account", () => me.click(), () => page.getByRole("heading", { name: "Your account" }).waitFor());
-  await next("the devices", () => settings.getByRole("link", { name: shellWords.devices }).click(), () => page.getByRole("heading", { name: devicesWords.title }).waitFor());
-  await next("the time zones", () => settings.getByRole("link", { name: shellWords.timeZones }).click(), () => page.getByRole("heading", { name: zonesWords.title }).waitFor());
-  await next("family & friends", () => settings.getByRole("link", { name: shellWords.photos, exact: true }).click().then(() => page.getByRole("link", { name: shellWords.familyAndFriends }).first().click()), () => page.getByRole("heading", { name: familyWords.title }).waitFor());
+  await next("your account", () => me.click(), () => page.getByRole("heading", { name: devicesWords.title }).waitFor());
+  await next("the time zones", () => page.getByRole("main").getByRole("link", { name: /time zone/ }).click(), () => page.getByRole("heading", { name: zonesWords.title }).waitFor());
+  await next("family & friends", () => page.getByRole("link", { name: shellWords.familyAndFriends }).first().click(), () => page.getByRole("heading", { name: familyWords.title }).waitFor());
+  await next("administration", () => page.getByRole("link", { name: new RegExp(`^${adminWords.title}`) }).click(), () => page.getByRole("heading", { name: adminWords.overview, level: 1 }).waitFor());
+  for (const name of [shellWords.libraries, adminWords.imports, shellWords.search, shellWords.backup, adminWords.checks, adminWords.address, adminWords.system]) {
+    await next(name, () => administration.getByRole("link", { name, exact: true }).click(), () => page.getByRole("heading", { name, level: 1, exact: true }).waitFor());
+  }
   await next("a library with nothing in it", () => page.goto(`${origin}/`).then(() => page.getByRole("button", { name: /Change library/ }).click()).then(() => page.getByRole("link", { name: "trips" }).click()), () => page.getByText(timelineWords.emptyUpload).waitFor());
   await next("photos with no date", () => page.getByRole("navigation", { name: shellWords.views }).getByRole("link", { name: shellWords.noDate }).first().click(), () => page.getByRole("heading", { name: shellWords.noDate }).waitFor());
   await next("more", async () => page.goto(`${origin}/more`), () => page.getByRole("heading", { name: shellWords.more }).waitFor());

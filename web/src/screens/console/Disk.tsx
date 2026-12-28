@@ -27,13 +27,15 @@ export function Disk({ state }: { state: ServerState }) {
     ? [...kept, { colour: "bg-edge", name: t("admin.notFotelas"), bytes: known ? Math.max(0, total - free - own) : null }]
     : kept;
   const whole = measured ? total : own;
-  const beside = hidden ? (known ? formatBytes(own) : null) : measured ? t("admin.freeOf", { free: formatBytes(free), total: formatBytes(total) }) : null;
+  // Said in words as well as in red: fotela takes no photo in once there is no room.
+  const full = measured && free <= total * 0.1;
+  const beside = hidden ? (known ? formatBytes(own) : null) : measured ? t(full ? "admin.almostFull" : "admin.freeOf", { free: formatBytes(free), total: formatBytes(total) }) : null;
   return (
     <Group
       title={hidden ? t("admin.keptHere") : t("server.disk")}
       action={
         beside === null ? undefined : (
-          <span className="text-xs text-muted" data-format>
+          <span className={`text-xs ${full ? "font-semibold text-danger" : "text-muted"}`} data-format>
             {beside}
           </span>
         )

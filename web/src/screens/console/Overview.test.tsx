@@ -177,6 +177,14 @@ describe("the rest of the page", () => {
     expect(sizes()).toEqual(["52 GB", "1.6 GB", "546.4 GB"]);
   });
 
+  it("says in words that the disk is almost full, from nine tenths on", async () => {
+    openAt(PATH, world(server({ resources: resources({ disk_total: 1e12, disk_available: 1e11 }) })));
+    expect(await screen.findByText("Almost full: 100 GB free of 1 TB")).toBeTruthy();
+    cleanup();
+    openAt(PATH, world(server({ resources: resources({ disk_total: 1e12, disk_available: 1.01e11 }) })));
+    expect(await screen.findByText("101 GB free of 1 TB")).toBeTruthy();
+  });
+
   it("counts only the originals not moved yet where they are kept in a storage, and says what is not measured", async () => {
     openAt(
       PATH,

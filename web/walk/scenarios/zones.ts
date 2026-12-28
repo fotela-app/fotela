@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { shell as shellWords } from "../../src/i18n/en/shell.ts";
+import { libraries as librariesWords } from "../../src/i18n/en/libraries.ts";
 import { zones as words } from "../../src/i18n/en/zones.ts";
 import type { Asset } from "../../src/api/shapes.ts";
 import type { RecordingPage } from "../browser.ts";
@@ -48,11 +48,10 @@ async function assetNamed(api: Client, name: string): Promise<Asset> {
   return succeeded(await api.get(`/api/v1/assets/${found.item.id}`), `asset ${name}`) as Asset;
 }
 
-/** From a server without accounts: More, then Time zones. */
+/** From a server without accounts: the page of the library in administration, then its photos with no time zone. */
 async function openZones(page: RecordingPage, origin: string, slug: string): Promise<void> {
-  await page.goto(`${origin}/photos/${slug}`);
-  await page.getByRole("link", { name: shellWords.more }).click();
-  await page.getByRole("link", { name: shellWords.timeZones }).click();
+  await page.goto(`${origin}/admin/libraries/${slug}`);
+  await page.getByRole("main").getByRole("link", { name: /no time zone/ }).click();
   await page.getByRole("heading", { name: words.title }).waitFor();
 }
 
@@ -71,6 +70,8 @@ export async function zones(report: Report, ctx: Ctx): Promise<void> {
             await openZones(page, server.url, SLUG);
             const before = truth(data);
             if (!(await page.getByRole("button", { name: words.apply }).isDisabled())) throw new Error("Apply can be pressed before anything was previewed");
+            // The newest month is chosen at first; without dates every photo is.
+            await page.getByRole("radio", { name: words.otherDates, exact: true }).check();
             await page.getByLabel(words.zone, { exact: true }).fill(ZONE);
             await page.getByRole("button", { name: words.preview }).click();
             await page.getByText(say(words.wouldConvert, { count: 2, zone: ZONE })).waitFor();
@@ -99,7 +100,7 @@ export async function zones(report: Report, ctx: Ctx): Promise<void> {
             const august = await assetNamed(api, "t2.jpg");
             const page = await pageOf(browser, server.url, "a month converted");
             await openZones(page, server.url, SLUG);
-            await page.getByRole("button", { name: say(words.month, { month: month(2015, 6), count: 1 }) }).click();
+            await page.getByRole("radio", { name: month(2015, 6) }).check();
             await page.getByLabel(words.zone, { exact: true }).fill(ZONE);
             await page.getByRole("button", { name: words.preview }).click();
             await page.getByText(say(words.wouldConvert, { count: 1, zone: ZONE })).waitFor();
@@ -129,16 +130,15 @@ export async function zones(report: Report, ctx: Ctx): Promise<void> {
           try {
             const designed = await byDesign(ctx);
             const page = await pageOf(browser, server.url, "nothing flagged");
-            // The library that has flagged photos offers the view; trips does not.
-            await page.goto(`${server.url}/photos/${SLUG}`);
-            await page.getByRole("link", { name: shellWords.more }).click();
-            await page.getByRole("link", { name: shellWords.timeZones }).waitFor();
+            // The page of the library that has flagged photos offers the view; that of trips does not.
+            const offer = page.getByRole("main").getByRole("link", { name: /no time zone/ });
+            await page.goto(`${server.url}/admin/libraries/${SLUG}`);
+            await offer.waitFor();
             await quiet(page);
-            await page.goto(`${server.url}/photos/trips`);
-            await page.getByRole("link", { name: shellWords.more }).click();
-            await page.getByRole("heading", { name: shellWords.settings }).waitFor();
+            await page.goto(`${server.url}/admin/libraries/trips`);
+            await page.getByRole("heading", { name: librariesWords.details, exact: true }).waitFor();
             await quiet(page);
-            if ((await page.getByRole("link", { name: shellWords.timeZones }).count()) !== 0) throw new Error("Time zones is offered for a library with nothing flagged");
+            if ((await offer.count()) !== 0) throw new Error("Time zones is offered for a library with nothing flagged");
             // Opened by its address, there is no form.
             await quiet(page);
             await page.goto(`${server.url}/settings/time-zones?library=trips`);

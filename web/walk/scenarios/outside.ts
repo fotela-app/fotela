@@ -136,7 +136,7 @@ export async function outside(report: Report, ctx: Ctx): Promise<void> {
               await dialog.waitFor();
             };
             const again = dialog.getByRole("link", { name: say(outsideWords.againLink, { name: NAME }) });
-            await page.goto(`${server.url}/settings/maintenance`);
+            await page.goto(`${server.url}/admin/maintenance`);
             await open();
             if ((await dialog.getByLabel(jobsWords.yourPassword, { exact: true }).count()) !== 0) throw new Error("a password is asked of a person who has none");
             service.asksFirst = true;
@@ -147,14 +147,14 @@ export async function outside(report: Report, ctx: Ctx): Promise<void> {
             await page.reload();
             await goOn(page);
             await page.getByText(say(outsideWords.againRefused, { name: NAME })).waitFor();
-            if (pathOf(page) !== "/settings/maintenance") throw new Error(`back at ${page.url()}`);
+            if (pathOf(page) !== "/admin/maintenance") throw new Error(`back at ${page.url()}`);
             await waitForAccount(page, "Anna");
 
             service.who = ID;
             await open();
             await again.click();
             await goOn(page);
-            await page.waitForURL(`${server.url}/settings/maintenance`);
+            await page.waitForURL(`${server.url}/admin/maintenance`);
             const asked = service.asked.at(-1);
             if (asked?.get("prompt") !== "login" || asked.get("max_age") !== "0") throw new Error(`asked ${asked?.get("prompt")}, ${asked?.get("max_age")}`);
             await open();
@@ -225,7 +225,7 @@ export async function outside(report: Report, ctx: Ctx): Promise<void> {
             await page.goto(`${server.url}/sign-in/start`);
             await waitForAccount(page, "Anna");
             await quiet(page);
-            await page.goto(`${server.url}/settings/devices`);
+            await page.goto(`${server.url}/settings/account`);
             await page.getByText(say(outsideWords.devicesIntro, { name: NAME })).waitFor();
             await page.getByRole("button", { name: devicesWords.add }).click();
             const link = page.getByRole("link", { name: devicesWords.openHere });

@@ -101,7 +101,7 @@ describe("changing where the server listens", () => {
 
   it("offers no change when login is off, and says why", async () => {
     openAt(PATH, { "GET /api/admin/server": { body: saved } }, { noLogin: true });
-    await screen.findByRole("heading", { name: "Where the server listens" });
+    await screen.findByRole("heading", { name: "How people reach it" });
     expect(screen.queryByRole("button", { name: "Change where it listens" })).toBeNull();
     expect(screen.getByText(/login is off \(--no-login\)/)).toBeTruthy();
   });
@@ -185,7 +185,7 @@ describe("the address for guests", () => {
     expect(screen.getByText(/^Guests with a collect link come in here/)).toBeTruthy();
     cleanup();
     openAt(PATH, { "GET /api/admin/server": { body: serverState(none) } });
-    expect(await screen.findByText("None: guests use the address above.")).toBeTruthy();
+    expect(await screen.findByText("The same as above")).toBeTruthy();
     expect(screen.queryByText("Names for guests")).toBeNull();
   });
 

@@ -16,13 +16,13 @@ import {
   pageOf,
   PASSWORD,
   quiet,
-  say,
   scenarios,
   serve,
   setUpAdministrator,
   until,
   waitForAccount,
   withSessionOf,
+  toAdministration,
 } from "../walks.ts";
 
 const WHO = "Anna";
@@ -34,12 +34,11 @@ function resticHere(): boolean {
   return dir !== undefined && dir !== "" && (existsSync(join(dir, "restic")) || existsSync(join(dir, "restic.exe")));
 }
 
-/** From the front page, through the account's settings, to the backup screen. */
+/** From the front page, through administration, to the backup screen. */
 async function reachBackup(page: RecordingPage, origin: string): Promise<void> {
   await page.goto(`${origin}/`);
   await waitForAccount(page, WHO);
-  await page.getByRole("link", { name: say(shellWords.accountOf, { name: WHO }) }).click();
-  await page.getByRole("link", { name: shellWords.backup, exact: true }).click();
+  await toAdministration(page, shellWords.backup);
   await page.getByRole("button", { name: words.setFolder, exact: true }).waitFor();
 }
 

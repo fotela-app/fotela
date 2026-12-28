@@ -244,21 +244,48 @@ const screens: Screen[] = [
   viewing("IMG_1.JPG", (page) => page.locator(DIALOG).getByRole("button", { name: named(viewerWords.playLive) }).waitFor()),
   viewing("broken.jpg", (page) => page.locator(DIALOG).getByText(named(viewerWords.cannotShow)).waitFor()),
   { name: "More", needs: "session", open: (page, world) => at(page, world, "/more", "main h1") },
-  { name: "settings: your account", needs: "session", open: (page, world) => at(page, world, "/settings/account", "main h1") },
+  { name: "administration: the overview", needs: "session", open: (page, world) => at(page, world, "/admin", "main dl") },
   {
-    name: "settings: devices, with one device",
+    name: "administration: backup",
     needs: "session",
     async open(page, world) {
-      await at(page, world, "/settings/devices", "main h1");
+      await at(page, world, "/admin/backup", "main h1");
+      await quiet(page);
+    },
+  },
+  {
+    name: "administration: imports, a watched folder's dialog",
+    needs: "session",
+    async open(page, world) {
+      await at(page, world, "/admin/imports", "main h1");
+      await page.getByRole("button", { name: named(watchedWords.edit) }).click();
+      await page.locator(DIALOG).waitFor();
+    },
+  },
+  {
+    name: "administration: an external library, the dialog of a scan",
+    needs: "session",
+    async open(page, world) {
+      await at(page, world, "/admin/libraries/holiday", "main h1");
+      await page.getByRole("button", { name: named(librariesWords.scanOptions) }).click();
+      await page.locator(DIALOG).waitFor();
+    },
+  },
+  { name: "account settings", needs: "session", open: (page, world) => at(page, world, "/settings/account", "main h1") },
+  {
+    name: "account settings, with one phone",
+    needs: "session",
+    async open(page, world) {
+      await at(page, world, "/settings/account", "main h1");
       await page.getByText("Phone A", { exact: true }).waitFor();
     },
   },
   {
-    name: "settings: time zones, with a preview",
+    name: "time zones, with a preview",
     needs: "session",
     async open(page, world) {
-      await at(page, world, "/settings/time-zones?library=family", "main input");
-      await page.locator("main input").first().fill("America/New_York");
+      await at(page, world, "/settings/time-zones?library=family", "main input[list]");
+      await page.locator("main input[list]").fill("America/New_York");
       await page.getByRole("button", { name: named(zonesWords.preview) }).click();
       const apply = page.getByRole("button", { name: named(zonesWords.apply) });
       await until("Apply to be pressable after the preview", async () => ((await apply.isEnabled()) ? true : undefined));
@@ -290,88 +317,88 @@ const screens: Screen[] = [
       await page.locator("main section").first().waitFor();
     },
   },
+  { name: "administration: system", needs: "session", open: (page, world) => at(page, world, "/admin/system", "main progress") },
   {
-    name: "settings: server",
+    name: "administration: address",
     needs: "session",
     async open(page, world) {
-      await at(page, world, "/settings/server", "main h1");
+      await at(page, world, "/admin/address", "main h1");
       await page.getByRole("button", { name: named(serverWords.change) }).waitFor();
     },
   },
   {
-    name: "settings: server, the listening dialog",
+    name: "administration: address, the listening dialog",
     needs: "session",
     async open(page, world) {
-      await at(page, world, "/settings/server", "main h1");
+      await at(page, world, "/admin/address", "main h1");
       await page.getByRole("button", { name: named(serverWords.change) }).click();
       await page.locator(DIALOG).waitFor();
     },
   },
   {
-    name: "settings: libraries, an external one scanned",
+    name: "administration: an external library, scanned",
     needs: "session",
     async open(page, world) {
-      await at(page, world, "/settings/libraries", "main h1");
+      await at(page, world, "/admin/libraries/holiday", "main h1");
       await page.getByRole("heading", { name: named(librariesWords.lastScan) }).waitFor();
     },
   },
   {
-    name: "settings: libraries, the create dialog",
+    name: "administration: libraries, the dialog of a new one",
     needs: "session",
     async open(page, world) {
-      await at(page, world, "/settings/libraries", "main h1");
+      await at(page, world, "/admin/libraries", "main h1");
       await page.getByRole("button", { name: named(librariesWords.create) }).click();
       await page.locator(DIALOG).waitFor();
     },
   },
   {
-    name: "settings: watched folders, with one folder",
+    name: "administration: imports, with a watched folder",
     needs: "session",
     async open(page, world) {
-      await at(page, world, "/settings/watched-folders", "main h1");
-      await page.getByRole("button", { name: named(watchedWords.remove) }).waitFor();
+      await at(page, world, "/admin/imports", "main h1");
+      await page.getByRole("button", { name: named(watchedWords.edit) }).waitFor();
     },
   },
   {
-    name: "settings: watched folders, the add dialog",
+    name: "administration: imports, the add dialog",
     needs: "session",
     async open(page, world) {
-      await at(page, world, "/settings/watched-folders", "main h1");
+      await at(page, world, "/admin/imports", "main h1");
       await page.getByRole("button", { name: named(watchedWords.add) }).click();
       await page.locator(DIALOG).waitFor();
     },
   },
   {
-    name: "settings: from another service, what was found",
+    name: "administration: an import, what was found",
     needs: "session",
     async open(page, world) {
-      await at(page, world, "/settings/from-another-service", "main h1");
+      await at(page, world, "/admin/imports/last", "main h1");
       await page.getByRole("button", { name: named(movingWords.import) }).waitFor();
     },
   },
   {
-    name: "settings: from another service, the start and its dialog",
+    name: "administration: imports, the dialog of an export",
     needs: "session",
     async open(page, world) {
-      await at(page, world, "/settings/from-another-service", "main h1");
-      await page.getByRole("button", { name: named(movingWords.notNow) }).click();
+      await at(page, world, "/admin/imports", "main h1");
       await page.getByRole("button", { name: named(movingWords.choose) }).click();
       await page.locator(DIALOG).waitFor();
     },
   },
   {
-    name: "settings: search",
+    name: "administration: search",
     needs: "session",
     async open(page, world) {
-      await at(page, world, "/settings/search", "main h1");
+      await at(page, world, "/admin/search", "main h1");
       await page.getByRole("heading", { name: named(searchWords.models) }).waitFor();
     },
   },
   {
-    name: "settings: maintenance, after a verify",
+    name: "administration: checks and trash, after a check",
     needs: "session",
     async open(page, world) {
-      await at(page, world, "/settings/maintenance", "main h1");
+      await at(page, world, "/admin/maintenance", "main h1");
       await page.getByRole("heading", { name: named(maintenanceWords.lastVerify) }).waitFor();
     },
   },

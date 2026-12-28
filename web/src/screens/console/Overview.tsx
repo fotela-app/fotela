@@ -29,7 +29,7 @@ import {
 } from "../../ui";
 import { Disk } from "./Disk";
 import { ConsolePage } from "./parts";
-import { uptimeText } from "./Server";
+import { uptimeText } from "./System";
 
 /** How often the page reads the server again. */
 const EVERY = 10_000;
