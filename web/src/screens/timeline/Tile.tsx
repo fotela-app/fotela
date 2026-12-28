@@ -5,7 +5,7 @@ import { formatDuration, formatMoment, t } from "../../i18n";
 import { selection, useIsSelected } from "../../organise/selection";
 import { CheckIcon, LivePhotoIcon } from "../../ui";
 import { typeLabel } from "./groups";
-import { GUTTER, GUTTER_SCRUBBED, layoutDays, optionsFor } from "./layout";
+import { GUTTER, layoutDays, optionsFor } from "./layout";
 import { TileTools, TOOL, toolsFor } from "./TileTools";
 
 declare module "@tanstack/history" {
@@ -377,8 +377,8 @@ const ASPECTS = [1.5, 0.75, 1, 1.33, 1.5, 1, 0.75, 1.33];
 const SKELETON_PIECES = Array.from({ length: 48 }, (_, index) => ({ id: `s${index}`, aspect: ASPECTS[index % ASPECTS.length]! }));
 const SKELETON_BANDS = 4;
 
-/** Grey tiles in the shape of the rows to come, announced as busy; `Loading` is for screen readers. `scrubber` leaves the column's room. */
-export function Skeleton({ scrubber = false }: { scrubber?: boolean }) {
+/** Grey tiles in the shape of the rows to come, announced as busy; `Loading` is for screen readers. */
+export function Skeleton() {
   const [element, setElement] = useState<HTMLDivElement | null>(null);
   const [width, setWidth] = useState(0);
   useLayoutEffect(() => {
@@ -391,7 +391,7 @@ export function Skeleton({ scrubber = false }: { scrubber?: boolean }) {
     width > 0 ? layoutDays([{ key: "skeleton", label: null, pieces: SKELETON_PIECES }], optionsFor(width)).bands.slice(0, SKELETON_BANDS) : [];
   const height = bands.reduce((sum, band) => sum + band.height, 0);
   return (
-    <div aria-busy="true" className={scrubber ? GUTTER_SCRUBBED : GUTTER}>
+    <div aria-busy="true" className={GUTTER}>
       <span className="sr-only">{t("common.loading")}</span>
       <div ref={setElement} className="relative" style={{ height }}>
         {bands.flatMap((band) =>

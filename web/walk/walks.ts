@@ -305,9 +305,9 @@ export async function logIn(page: RecordingPage, login: string, password: string
   await page.getByRole("button", { name: loginWords.logIn }).click();
 }
 
-/** Waits for the round button of the top bar that names this person: the frame is shown, for them. */
+/** Waits for the row of the sidebar that names this person (in the document though hidden, in a window with no room for it): the frame is shown, for them. */
 export async function waitForAccount(page: RecordingPage, name: string): Promise<void> {
-  await page.getByRole("link", { name: say(shellWords.accountOf, { name }) }).waitFor();
+  await page.locator(`[data-sidebar] a[aria-label="${say(shellWords.accountOf, { name })}"]`).waitFor({ state: "attached" });
 }
 
 /** What the page does when it gets the focus back: it reads again what it shows. */

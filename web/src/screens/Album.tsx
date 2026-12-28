@@ -7,11 +7,11 @@ import { Waiting } from "../organise/Waiting";
 import { ShareDialog } from "../organise/ShareDialog";
 import { ErrorText } from "../shell/ErrorText";
 import { ErrorPage, LoadingPage, NotFound } from "../shell/states";
-import { BackIcon, Button, Dialog, DotsIcon, DownloadIcon, PencilIcon, SharedIcon, TrashIcon } from "../ui";
+import { useWide } from "../shell/useWide";
+import { BackIcon, Button, capsule, circle, Dialog, DotsIcon, DownloadIcon, type Heading, PencilIcon, SharedIcon, tool, TrashIcon } from "../ui";
 import { TitleDialog } from "./Albums";
 import { Grid } from "./collection/Grid";
-import { CollectionFacts, CollectionHeading, headingAction, headingTool } from "./collection/Heading";
-import { GUTTER } from "./timeline/layout";
+import { CollectionFacts, FACTS } from "./collection/Heading";
 import { Toolbar } from "./timeline/Toolbar";
 import { usePlace } from "../upload/place";
 import { Menu, menuEntry } from "./viewer/Menu";
@@ -82,13 +82,14 @@ function DeleteAlbum({
 const noTop = () => {};
 
 /**
- * One album: its title in the toolbar as the library has its dates, with Download, and for a writer Share and a menu of
- * Rename and Delete; what is known of it under the toolbar (count, guests' photos waiting, who sees it, who changed it
- * last); and its photos in a grid that can be selected in.
+ * One album: its title in the toolbar with what is known of it (count, guests' photos waiting, who sees it, who changed
+ * it last; under the toolbar on a phone), Download, and for a writer Share and a menu of Rename and Delete; and its
+ * photos in a grid that can be selected in.
  */
 export function Album({ slug, albumId, writer }: { slug: string; albumId: string; writer: boolean }) {
   const albums = useAlbums(slug);
   const place = usePlace();
+  const wide = useWide();
   // The album as it was when its deletion was asked for: the list read again after it no longer has it, and its
   // photos and waiting files are not read again (the library would answer 404), until the list of albums is shown.
   const [leaving, setLeaving] = useState<AlbumInfo | null>(null);
@@ -111,82 +112,82 @@ export function Album({ slug, albumId, writer }: { slug: string; albumId: string
   if (leaving === null && photos.error instanceof ApiError && photos.error.kind === "answer" && photos.error.status === 404) return <NotFound />;
   const people = album.people ?? [];
   const waitingCount = writer ? (waiting.data?.assets.length ?? 0) : 0;
-  const heading = (
-    <CollectionHeading
-      title={album.title}
-      translate={false}
-      back={
-        <Link to="/albums/$slug" params={{ slug }} aria-label={t("collections.backToAlbums")} title={t("collections.backToAlbums")} className={headingTool}>
-          <BackIcon size={22} />
-        </Link>
-      }
-      actions={
-        <>
-          {album.count > 0 ? (
-            <a href={`/api/v1/albums/${encodeURIComponent(albumId)}/archive`} download aria-label={t("collections.downloadAlbum")} title={t("collections.downloadAlbum")} className={headingTool}>
-              <DownloadIcon size={20} />
+  const archive = album.count > 0 ? `/api/v1/albums/${encodeURIComponent(albumId)}/archive` : null;
+  const facts = [
+    t("collections.items", { count: album.count }),
+    waitingCount > 0 && t("collect.waitingCount", { count: waitingCount }),
+    album.shared === true && people.length > 0
+      ? t("collections.sharedWith", { names: new Intl.ListFormat(language, { type: "conjunction" }).format(people.map((one) => one.name)) })
+      : people.length > 0 && t("collections.sharingOff"),
+    album.changed !== undefined && t("collections.changedBy", { by: album.changed.by, when: formatInstant(album.changed.at) }),
+  ];
+  const heading: Heading = {
+    title: album.title,
+    translate: false,
+    subtitle: wide ? <CollectionFacts facts={facts} /> : undefined,
+    back: (
+      <Link to="/albums/$slug" params={{ slug }} aria-label={t("collections.backToAlbums")} title={t("collections.backToAlbums")} className={circle}>
+        <BackIcon size={18} />
+      </Link>
+    ),
+    actions:
+      writer || archive !== null ? (
+        <div className={capsule}>
+          {writer ? (
+            <button type="button" onClick={() => setDialog("share")} aria-label={t("collections.share")} title={t("collections.share")} className={tool}>
+              <SharedIcon size={18} />
+            </button>
+          ) : null}
+          {/* A writer's phone has it in the menu, so that the title keeps its room. */}
+          {archive !== null && (wide || !writer) ? (
+            <a href={archive} download aria-label={t("collections.downloadAlbum")} title={t("collections.downloadAlbum")} className={tool}>
+              <DownloadIcon size={18} />
             </a>
           ) : null}
           {writer ? (
-            <>
-              {/* On a phone its icon alone, round as the others, so that the title keeps its room. */}
-              <button
-                type="button"
-                onClick={() => setDialog("share")}
-                title={t("collections.share")}
-                className={`${headingAction()} max-rail:w-11 max-rail:justify-center max-rail:rounded-full max-rail:bg-transparent max-rail:px-0`}
-              >
-                <SharedIcon size={18} />
-                <span className="max-rail:sr-only">{t("collections.share")}</span>
-              </button>
-              <Menu label={t("collections.albumMenu")} icon={<DotsIcon size={20} />} className={headingTool}>
-                {(close) => (
-                  <>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className={menuEntry}
-                      onClick={() => {
-                        close();
-                        setDialog("rename");
-                      }}
-                    >
-                      <PencilIcon size={18} />
-                      {t("collections.rename")}
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className={menuEntry.replace("text-ink", "text-danger")}
-                      onClick={() => {
-                        close();
-                        setDialog("delete");
-                      }}
-                    >
-                      <TrashIcon size={18} />
-                      {t("collections.delete")}
-                    </button>
-                  </>
-                )}
-              </Menu>
-            </>
+            <Menu label={t("collections.albumMenu")} icon={<DotsIcon size={18} />} className={tool}>
+              {(close) => (
+                <>
+                  {archive !== null && !wide ? (
+                    <a href={archive} download role="menuitem" className={menuEntry} onClick={close}>
+                      <DownloadIcon size={18} />
+                      {t("collections.downloadAlbum")}
+                    </a>
+                  ) : null}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={menuEntry}
+                    onClick={() => {
+                      close();
+                      setDialog("rename");
+                    }}
+                  >
+                    <PencilIcon size={18} />
+                    {t("collections.rename")}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={menuEntry.replace("text-ink", "text-danger")}
+                    onClick={() => {
+                      close();
+                      setDialog("delete");
+                    }}
+                  >
+                    <TrashIcon size={18} />
+                    {t("collections.delete")}
+                  </button>
+                </>
+              )}
+            </Menu>
           ) : null}
-        </>
-      }
-    />
-  );
-  const facts = (
-    <div className={GUTTER}>
-      <CollectionFacts
-        facts={[
-          t("collections.items", { count: album.count }),
-          waitingCount > 0 && t("collect.waitingCount", { count: waitingCount }),
-          album.shared === true && people.length > 0
-            ? t("collections.sharedWith", { names: new Intl.ListFormat(language, { type: "conjunction" }).format(people.map((one) => one.name)) })
-            : people.length > 0 && t("collections.sharingOff"),
-          album.changed !== undefined && t("collections.changedBy", { by: album.changed.by, when: formatInstant(album.changed.at) }),
-        ]}
-      />
+        </div>
+      ) : undefined,
+  };
+  const under = (
+    <div className={FACTS}>
+      {wide ? null : <CollectionFacts facts={facts} wrap />}
       {writer ? <Waiting slug={slug} albumId={albumId} read={leaving === null} /> : null}
     </div>
   );
@@ -198,16 +199,14 @@ export function Album({ slug, albumId, writer }: { slug: string; albumId: string
           filter={{ album: albumId }}
           scope={{ key: `album:${slug}:${albumId}`, slug, writer, all: { album: albumId }, album: { id: albumId, title: album.title } }}
           heading={heading}
-          title={facts}
+          title={under}
           empty={t(place === null ? "collections.emptyAlbum" : "collections.emptyAlbumUpload")}
           link={link}
         />
       ) : (
         <main>
-          <Toolbar slug={slug} sized={false} gutter={GUTTER} onTop={noTop}>
-            {heading}
-          </Toolbar>
-          {facts}
+          <Toolbar slug={slug} sized={false} onTop={noTop} heading={heading} />
+          {under}
         </main>
       )}
       {dialog === "rename" ? <RenameAlbum slug={slug} albumId={albumId} title={album.title} onClose={() => setDialog(null)} /> : null}

@@ -33,7 +33,7 @@ function Ago({ iso }: { iso: string }) {
 }
 
 /**
- * The foot of the full sidebar, for administrators only (`GET /api/backup` is theirs): whether this server is backed up,
+ * At the foot of the sidebar, for administrators only (`GET /api/backup` is theirs): whether this server is backed up,
  * leading to Settings › Backup. Nobody else asks for it.
  */
 export function BackupLine() {
@@ -43,12 +43,12 @@ export function BackupLine() {
   if (!administrator || backup.data === undefined) return null;
   const state = backupState(backup.data);
   return (
-    <div className="mt-auto hidden pt-5 wide:block">
+    <div className="pb-1">
       <Link
         to="/settings/$section"
         params={{ section: "backup" }}
         search={{ library: library?.slug }}
-        className="flex items-start gap-2.25 rounded-lg px-3 py-1 text-xs hover:bg-hover"
+        className="flex items-start gap-2.25 rounded-lg px-2 py-1 text-xs hover:bg-hover"
       >
         <span aria-hidden="true" className={`mt-1.25 size-1.75 flex-none rounded-full ${DOT[state.kind]}`} />
         <span className="min-w-0 break-words">

@@ -462,7 +462,7 @@ export async function timeline(report: Report, ctx: Ctx): Promise<void> {
           // What the scrubber's label, the toolbar with the dates in view, and the photos in view show.
           const look = async () => {
             const now = await page.evaluate(() => {
-              const bar = document.querySelector("header")?.getBoundingClientRect().bottom ?? 0;
+              const bar = 0;
               const toolbar = document.querySelector<HTMLElement>("[data-toolbar]");
               const range = document.querySelector<HTMLElement>("[data-range]");
               const line = toolbar?.getBoundingClientRect().bottom ?? bar;
@@ -747,8 +747,8 @@ export async function timeline(report: Report, ctx: Ctx): Promise<void> {
           // The tile Tab comes back to, 20 px of it under the toolbar, is scrolled by the browser to clear the toolbar.
           const line = () => page.evaluate(() => document.querySelector("[data-toolbar]")!.getBoundingClientRect().bottom);
           const topOf = (id: string | null) => page.evaluate((one) => document.querySelector(`[data-asset="${one}"]`)!.getBoundingClientRect().top, id);
-          // Upload is the last thing in the toolbar, before the photos.
-          await page.locator("[data-toolbar] button").last().focus();
+          // Search is the last thing in the toolbar, before the photos.
+          await page.locator("[data-toolbar] :is(button, input)").last().focus();
           await page.evaluate((by) => window.scrollBy({ top: by, behavior: "instant" }), (await topOf(opened)) - ((await line()) - 20));
           await settle(page);
           if ((await topOf(opened)) >= (await line())) throw new Error("the tile is not under the toolbar to begin with");

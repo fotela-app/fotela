@@ -308,12 +308,12 @@ describe("the undated timeline", () => {
     start();
     await waitFor(() => expect(tiles()).toContain("p0"));
     document.querySelector<HTMLElement>("[data-asset=p0]")!.focus();
-    // Rows of seven, 143 px each: at 3000 the first band whose bottom is below the bar (3056) is the 22nd, from p147.
+    // Rows of seven, 143 px each: at 3000 the first band whose bottom is below it is the 21st, from p140.
     act(() => moveTo(3000));
     await waitFor(() => expect(tiles()).not.toContain("p0"));
     await waitFor(() => {
       const stops = Array.from(document.querySelectorAll<HTMLElement>("[data-asset]")).filter((el) => el.tabIndex === 0);
-      expect(stops.map((el) => el.dataset["asset"])).toEqual(["p147"]);
+      expect(stops.map((el) => el.dataset["asset"])).toEqual(["p140"]);
     });
   });
 

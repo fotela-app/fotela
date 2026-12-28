@@ -4,11 +4,13 @@ import notices from "../generated/notices.txt?url";
 import { useBackup, useFlagged, useSearchModel, useServerState, useSession } from "../api/queries";
 import {
   BackIcon,
+  circle,
   ClockIcon,
   Dot,
   DownloadIcon,
   DriveIcon,
   EyeIcon,
+  PageBack,
   PersonIcon,
   PhoneIcon,
   PhotosIcon,
@@ -164,36 +166,46 @@ export function NoticesLink() {
   );
 }
 
-/** A settings screen with the settings links beside it (on a phone, a way back to More). */
-export function SettingsFrame({ children }: { children: ReactNode }) {
+/** The sidebar of the settings: the way back to the photos, then the sections. */
+export function SettingsNav() {
   const library = useCurrentLibrary();
+  const row = "flex min-h-11 min-w-0 items-center gap-2 rounded-[7px] px-2 no-underline hover:bg-hover rail:pointer-fine:min-h-7";
   const back = (
     <>
-      <BackIcon />
+      <span className="flex w-5 flex-none justify-center text-accent">
+        <BackIcon size={16} />
+      </span>
       <span className="min-w-0 break-words">{t("shell.photos")}</span>
     </>
   );
-  const backLink = "flex min-h-11 min-w-0 items-center gap-3 self-start rounded-lg px-2.5 hover:bg-hover";
   return (
-    <div className="mx-auto flex max-w-6xl flex-col gap-4 p-4 rail:flex-row rail:gap-10 rail:px-8 rail:py-6">
-      <Link to="/more" className={`${backLink} rail:hidden`}>
-        <BackIcon />
-        <span className="min-w-0 break-words">{t("shell.more")}</span>
-      </Link>
-      <nav aria-label={t("shell.settings")} className="hidden w-56 flex-none flex-col gap-3 rail:sticky rail:top-6 rail:flex rail:self-start">
-        {library ? (
-          <Link to="/photos/$slug" params={{ slug: library.slug }} className={backLink}>
-            {back}
-          </Link>
-        ) : (
-          <Link to="/" className={backLink}>
-            {back}
-          </Link>
-        )}
-        <SettingsLinks />
-        <NoticesLink />
-      </nav>
-      <div className="min-w-0 flex-1">{children}</div>
-    </div>
+    <nav aria-label={t("shell.settings")} className="flex flex-col gap-3">
+      {library ? (
+        <Link to="/photos/$slug" params={{ slug: library.slug }} className={row}>
+          {back}
+        </Link>
+      ) : (
+        <Link to="/" className={row}>
+          {back}
+        </Link>
+      )}
+      <SettingsLinks />
+      <NoticesLink />
+    </nav>
+  );
+}
+
+/** Around a settings screen: on a phone, which has no sidebar, its toolbar leads back to More. */
+export function SettingsFrame({ children }: { children: ReactNode }) {
+  return (
+    <PageBack
+      value={
+        <Link to="/more" aria-label={t("shell.more")} title={t("shell.more")} className={`${circle} rail:hidden`}>
+          <BackIcon size={18} />
+        </Link>
+      }
+    >
+      {children}
+    </PageBack>
   );
 }

@@ -4,9 +4,7 @@ import { useAlbums, useOp } from "../api/queries";
 import { opId } from "../api/opId";
 import { t } from "../i18n";
 import { ErrorText } from "../shell/ErrorText";
-import { AddIcon, AlbumIcon, Button, Dialog, Field, inputClass, SharedIcon } from "../ui";
-import { CollectionHeading, headingAction } from "./collection/Heading";
-import { GUTTER } from "./timeline/layout";
+import { AddIcon, AlbumIcon, Button, circle, Dialog, Field, inputClass, SharedIcon } from "../ui";
 import { Toolbar } from "./timeline/Toolbar";
 
 /** The title of an album as typed: trimmed, at least one and at most 200 characters, or the reason it is not. */
@@ -105,20 +103,20 @@ export function Albums({ slug, writer }: { slug: string; writer: boolean }) {
   const [making, setMaking] = useState(false);
   return (
     <main>
-      <Toolbar slug={slug} sized={false} gutter={GUTTER} onTop={noTop}>
-        <CollectionHeading
-          title={t("collections.albums")}
-          actions={
-            writer ? (
-              <button type="button" onClick={() => setMaking(true)} className={headingAction("go")}>
-                <AddIcon size={18} />
-                {t("organise.newAlbum")}
-              </button>
-            ) : undefined
-          }
-        />
-      </Toolbar>
-      <div className={`${GUTTER} pt-1 pb-8`}>
+      <Toolbar
+        slug={slug}
+        sized={false}
+        onTop={noTop}
+        heading={{
+          title: t("collections.albums"),
+          actions: writer ? (
+            <button type="button" onClick={() => setMaking(true)} aria-label={t("organise.newAlbum")} title={t("organise.newAlbum")} className={circle}>
+              <AddIcon size={18} />
+            </button>
+          ) : undefined,
+        }}
+      />
+      <div className="px-3.5 pt-2 pb-8 rail:px-5">
         {albums === undefined ? (
           query.isError ? (
             <div className="flex flex-col items-start gap-4 py-4">

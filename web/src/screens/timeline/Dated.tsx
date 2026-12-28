@@ -10,7 +10,7 @@ import { ErrorText, errorMessage } from "../../shell/ErrorText";
 import { Button } from "../../ui";
 import { groupByDay } from "./groups";
 import { move, page, selectionKey } from "./keys";
-import { estimateHeight, GUTTER_SCRUBBED, layoutFlowing, optionsFor, type Band, type Day, type Layout, type Piece } from "./layout";
+import { estimateHeight, GUTTER, layoutFlowing, optionsFor, type Band, type Day, type Layout, type Piece } from "./layout";
 import {
   addressWriter,
   anchorOf,
@@ -41,7 +41,7 @@ import { RangeHeading } from "./RangeHeading";
 import { Scrubber } from "./Scrubber";
 import { useSize } from "./size";
 import { seenFrom, Skeleton, Tile } from "./Tile";
-import { Toolbar } from "./Toolbar";
+import { LibraryLine, Toolbar } from "./Toolbar";
 import { usePlace } from "../../upload/place";
 import { UploadHere } from "../../upload/UploadButton";
 
@@ -881,11 +881,18 @@ export function Dated({ slug }: { slug: string }) {
   const uploadTo = usePlace();
   return (
     <main>
-      <h1 className="sr-only">{t("shell.photos")}</h1>
       <div inert={open !== undefined}>
-        <Toolbar slug={slug} sized={list !== undefined && list.length > 0} gutter={GUTTER_SCRUBBED} onTop={setTop}>
-          {list?.length === 0 ? null : <RangeHeading rows={rows} margin={margin} top={top} />}
-        </Toolbar>
+        <h1 className="sr-only">{t("shell.photos")}</h1>
+        <Toolbar
+          slug={slug}
+          sized={list !== undefined && list.length > 0}
+          onTop={setTop}
+          heading={{
+            plain: true,
+            title: list?.length === 0 ? <p className="m-0">{t("shell.photos")}</p> : <RangeHeading rows={rows} margin={margin} top={top} />,
+            subtitle: <LibraryLine slug={slug} of="dated" />,
+          }}
+        />
         {list === undefined ? (
           months.isError ? (
             <div className="flex flex-col items-start gap-4 p-4">
@@ -893,10 +900,10 @@ export function Dated({ slug }: { slug: string }) {
               <Button onClick={() => void months.refetch()}>{t("common.tryAgain")}</Button>
             </div>
           ) : (
-            <Skeleton scrubber />
+            <Skeleton />
           )
         ) : list.length === 0 ? null : (
-          <div className={GUTTER_SCRUBBED} style={seenFrom(top)}>
+          <div className={GUTTER} style={seenFrom(top)}>
             <Rows
               rows={rows}
               margin={margin}

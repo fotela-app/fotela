@@ -7,6 +7,7 @@ import { facesOn } from "../faces/world.test-helper";
 import { formatNumber } from "../i18n";
 import { selection } from "../organise/selection";
 import { createAppRouter } from "../router";
+import { showSidebar } from "../ui";
 
 const boom = vi.hoisted(() => ({ on: false }));
 
@@ -353,7 +354,7 @@ describe("the states", () => {
 });
 
 describe("the frame", () => {
-  it("marks the current link and names every link of the rail", async () => {
+  it("marks the current link and names every link of the sidebar", async () => {
     open("/no-date/family", world());
     await screen.findByText(/timeline family undated/);
     const nav = screen.getAllByRole("navigation", { name: "Views" })[0]!;
@@ -366,7 +367,7 @@ describe("the frame", () => {
     }
   });
 
-  it("leads to the settings from the sidebar when there is no account, and from the top bar when there is one", async () => {
+  it("leads to the settings from More in the sidebar when there is no account, and from the account at its foot when there is one", async () => {
     for (const session of [{ setup: true, no_login: true }, { setup: false, no_login: true }]) {
       open("/photos/family", world({ session, flagged: { months: [{ month: "2020-01", count: 1 }], other: 0 } }));
       await screen.findByText(/timeline family/);
@@ -470,7 +471,66 @@ describe("the sidebar", () => {
     cleanup();
     open("/more", world());
     const more = await screen.findByRole("heading", { name: "More" });
-    expect(within(more.parentElement!).getByRole("link", { name: "Family & friends" }).getAttribute("href")).toBe("/family");
+    expect(within(more.closest("main")!).getByRole("link", { name: "Family & friends" }).getAttribute("href")).toBe("/family");
+  });
+});
+
+describe("hiding the sidebar", () => {
+  /** A window `width` px wide, for the queries the page asks. */
+  const windowOf = (width: number) =>
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: width >= Number(/min-width: (\d+)px/.exec(query)?.[1] ?? 0),
+      media: query,
+      addEventListener() {},
+      removeEventListener() {},
+    }));
+  const sidebar = () => document.querySelector<HTMLElement>("[data-sidebar]")!;
+  const hidden = () => sidebar().classList.contains("invisible");
+
+  afterEach(() => act(() => showSidebar(true, true)));
+
+  it("is by a button in it, which leaves the focus on the one in the page's toolbar that shows it again, and is kept in the browser", async () => {
+    windowOf(1440);
+    open("/more", world());
+    fireEvent.click(await screen.findByRole("button", { name: "Hide sidebar" }));
+    expect(hidden()).toBe(true);
+    expect(window.localStorage.getItem("fotela.sidebar")).toBe("hidden");
+    const show = screen.getByRole("button", { name: "Show sidebar" });
+    await waitFor(() => expect(document.activeElement).toBe(show));
+    fireEvent.click(show);
+    expect(hidden()).toBe(false);
+    expect(window.localStorage.getItem("fotela.sidebar")).toBe("shown");
+    expect(screen.queryByRole("button", { name: "Show sidebar" })).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Hide sidebar" })));
+  });
+
+  it("is how a window narrower than 900 px starts; it opens over the page until Escape, a press outside or a link followed, and that is not kept", async () => {
+    windowOf(820);
+    const { router } = open("/more", world());
+    const show = await screen.findByRole("button", { name: "Show sidebar" });
+    expect(hidden()).toBe(true);
+    fireEvent.click(show);
+    expect(hidden()).toBe(false);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(hidden()).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Show sidebar" }));
+    fireEvent.pointerDown(sidebar().previousElementSibling!);
+    expect(hidden()).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Show sidebar" }));
+    fireEvent.click(within(sidebar()).getByRole("link", { name: "Library" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/photos/family"));
+    await waitFor(() => expect(hidden()).toBe(true));
+    expect(window.localStorage.getItem("fotela.sidebar")).not.toBe("hidden");
+  });
+
+  it("is of the settings' own sidebar too, with the way back to the photos in it", async () => {
+    windowOf(1440);
+    open("/settings/account", world());
+    await screen.findByText("account screen");
+    const settings = within(sidebar()).getByRole("navigation", { name: "Settings" });
+    expect(within(settings).getByRole("link", { name: "Photos" }).getAttribute("href")).toBe("/photos/family");
+    expect(within(sidebar()).queryByRole("navigation", { name: "Views" })).toBeNull();
+    expect(within(sidebar()).getByRole("button", { name: "Hide sidebar" })).toBeTruthy();
   });
 });
 

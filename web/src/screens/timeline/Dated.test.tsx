@@ -7,7 +7,8 @@ import { formatDates, formatDayHeading, t } from "../../i18n";
 import { selection } from "../../organise/selection";
 import { doubleClick, mouseClick } from "./clicks.test-utils";
 import { Dated } from "./Dated";
-import { BAR, parsePlace } from "./place";
+import { parsePlace } from "./place";
+import { BAR, toolbarHeight } from "./toolbar.test-utils";
 
 type Entry = { id: string; captured: string; aspect?: number };
 const entry = (e: Entry) => ({ mime: "image/jpeg", version: "v1", thumb: true, ...e });
@@ -78,6 +79,7 @@ function start(at = "/photos/family") {
 }
 
 beforeEach(() => {
+  toolbarHeight();
   y = 0;
   calls = [];
   library(3, 4);
@@ -343,7 +345,7 @@ describe("the dates in view, above the photos", () => {
   // Three months of four square photos on their 1st, at 1000 px. The rows flow across the months: December's four
   // and November's share one row of eight, 126 px high (122 of photos, 4 below), from 0; October's four are the
   // timeline's last row, short, from 126 to 290. The window is 200 px high; the photos are seen from the line under
-  // the bar (BAR: happy-dom gives the toolbar no height).
+  // the toolbar (52).
   const range = () => document.querySelector<HTMLElement>("[data-range]");
   beforeEach(() => {
     Object.defineProperty(window, "innerHeight", { value: 200, configurable: true });
@@ -352,9 +354,9 @@ describe("the dates in view, above the photos", () => {
   it("names the newest day at the top of the window and the oldest at its bottom, and follows the page as it scrolls", async () => {
     start();
     await waitFor(() => expect(tiles()).toHaveLength(12));
-    // At the top: the shared row's first photo, December's, at the line (56), and October's row above the bottom (200).
+    // At the top: the shared row's first photo, December's, at the line (52), and October's row above the bottom (200).
     await waitFor(() => expect(range()?.textContent).toBe(formatDates("2024-10-01", "2024-12-01")));
-    // From 80: the line at 136, past the shared row's photos (122), and the bottom at 280, both in October.
+    // From 80: the line at 132, past the shared row's photos (122), and the bottom at 280, both in October.
     act(() => moveTo(80));
     await waitFor(() => expect(range()?.textContent).toBe(formatDates("2024-10-01", "2024-10-01")));
     // Back to the top.

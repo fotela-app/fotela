@@ -2,8 +2,8 @@
 // the anchor that keeps what is on screen still, idleness, and the place written in the address.
 import type { Band } from "./layout";
 
-/** The bottom of the top bar, from the top of the window. */
-export const BAR = 56;
+/** Where the photos start being seen until the toolbar is measured, from the top of the window: nothing is above them. */
+export const BAR = 0;
 
 /** One month in the list: where it starts and how high it is, laid out (`applied`) or estimated. Coordinates are the list's. */
 export type Slot = { month: string; top: number; height: number; applied: boolean };

@@ -6,7 +6,7 @@ import { createQueryClient } from "../../api/queries";
 import { t } from "../../i18n";
 import { selection } from "../../organise/selection";
 import { doubleClick, mouseClick } from "../timeline/clicks.test-utils";
-import { BAR } from "../timeline/place";
+import { BAR, toolbarHeight } from "../timeline/toolbar.test-utils";
 import { Grid } from "./Grid";
 
 const WIDTH = 1000;
@@ -26,7 +26,7 @@ function start(writer: boolean) {
         slug="family"
         filter={{ favorite: true }}
         scope={{ key: "favorites:family", slug: "family", writer, all: { favorite: true }, favorites: true }}
-        title={<h1>Favourites</h1>}
+        heading={{ title: "Favourites" }}
         empty="Nothing here"
         link={(id) => ({ to: "/favorites/$slug/$assetId", params: { slug: "family", assetId: id } })}
       />
@@ -47,6 +47,7 @@ function start(writer: boolean) {
 }
 
 beforeEach(() => {
+  toolbarHeight();
   calls = [];
   pages = {};
   client = createQueryClient();

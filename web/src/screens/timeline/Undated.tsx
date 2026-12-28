@@ -13,7 +13,7 @@ import { BAR, photoToKeep, scrollBefore, scrollToKeep, tileBox, type Kept, type 
 import { rangeBetween } from "./range";
 import { useSize } from "./size";
 import { seenFrom, Skeleton, Tile } from "./Tile";
-import { Toolbar } from "./Toolbar";
+import { LibraryLine, Toolbar } from "./Toolbar";
 
 /** The room a phone's tabs take at the bottom of the window. */
 const TABS = 80;
@@ -430,9 +430,13 @@ export function Undated({ slug }: { slug: string }) {
 
   return (
     <main>
-      <h1 className="sr-only">{t("shell.noDate")}</h1>
       <div inert={open !== undefined}>
-        <Toolbar slug={slug} sized={loaded > 0} gutter={GUTTER} onTop={setTop} />
+        <Toolbar
+          slug={slug}
+          sized={loaded > 0}
+          onTop={setTop}
+          heading={{ title: t("shell.noDate"), subtitle: <LibraryLine slug={slug} of="undated" /> }}
+        />
         {data === undefined ? (
           query.isError ? (
             <div className="flex flex-col items-start gap-4 p-4">

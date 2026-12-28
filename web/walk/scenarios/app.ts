@@ -42,7 +42,7 @@ const ON_THE_SCREEN = '[data-asset]';
 const tileIds = (page: RecordingPage): Promise<string[]> =>
   page.evaluate((selector) => Array.from(document.querySelectorAll<HTMLElement>(selector)).map((one) => one.dataset["asset"] ?? ""), ON_THE_SCREEN);
 
-/** Where the first tile that is below the top bar is, and which. */
+/** Where the first tile that is below the toolbar is, and which. */
 const topTile = (page: RecordingPage): Promise<{ id: string; top: number } | null> =>
   page.evaluate((selector) => {
     const from = (document.querySelector("[data-toolbar]") ?? document.querySelector("header"))?.getBoundingClientRect().bottom ?? 0;
@@ -87,7 +87,7 @@ async function everyScreen(page: RecordingPage, origin: string, each: (screen: s
   await next("your account", () => me.click(), () => page.getByRole("heading", { name: "Your account" }).waitFor());
   await next("the devices", () => settings.getByRole("link", { name: shellWords.devices }).click(), () => page.getByRole("heading", { name: devicesWords.title }).waitFor());
   await next("the time zones", () => settings.getByRole("link", { name: shellWords.timeZones }).click(), () => page.getByRole("heading", { name: zonesWords.title }).waitFor());
-  await next("family & friends", () => page.getByRole("link", { name: shellWords.familyAndFriends }).first().click(), () => page.getByRole("heading", { name: familyWords.title }).waitFor());
+  await next("family & friends", () => settings.getByRole("link", { name: shellWords.photos, exact: true }).click().then(() => page.getByRole("link", { name: shellWords.familyAndFriends }).first().click()), () => page.getByRole("heading", { name: familyWords.title }).waitFor());
   await next("a library with nothing in it", () => page.goto(`${origin}/`).then(() => page.getByRole("button", { name: /Change library/ }).click()).then(() => page.getByRole("link", { name: "trips" }).click()), () => page.getByText(timelineWords.emptyUpload).waitFor());
   await next("photos with no date", () => page.getByRole("navigation", { name: shellWords.views }).getByRole("link", { name: shellWords.noDate }).first().click(), () => page.getByRole("heading", { name: shellWords.noDate }).waitFor());
   await next("more", async () => page.goto(`${origin}/more`), () => page.getByRole("heading", { name: shellWords.more }).waitFor());
@@ -444,7 +444,7 @@ export async function app(report: Report, ctx: Ctx): Promise<void> {
                 return now.focused === wanted ? now : undefined;
               });
               if (!placed.inside) throw new Error(`the tile of the photo (${how}) is not inside the window (top ${placed.top}, window ${(await page.viewportSize())?.height})`);
-              if (placed.top !== null && placed.top < placed.bar) report.note(`${how}: the tile is inside the window but under the top bar (top ${placed.top}, bar ends at ${placed.bar})`);
+              if (placed.top !== null && placed.top < placed.bar) report.note(`${how}: the tile is inside the window but under the toolbar (top ${placed.top}, bar ends at ${placed.bar})`);
               await quiet(page);
             }
             page.expectClean(designed);

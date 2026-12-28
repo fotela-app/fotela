@@ -20,7 +20,7 @@ export function PhoneTabs() {
   return (
     <nav
       aria-label={t("shell.views")}
-      className="fixed inset-x-0 bottom-0 z-20 flex border-t border-line bg-surface pb-[env(safe-area-inset-bottom)] rail:hidden"
+      className="fixed inset-x-0 bottom-0 z-20 flex border-t-[0.5px] border-line bg-bg/94 backdrop-blur-lg pb-[env(safe-area-inset-bottom)] rail:hidden"
     >
       {library ? (
         <Link to="/photos/$slug" params={{ slug: library.slug }} className={tab} activeProps={active} inactiveProps={inactive}>

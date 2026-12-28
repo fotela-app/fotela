@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { t } from "../i18n";
-import { UploadIcon } from "../ui";
+import { UploadIcon, useSidebar } from "../ui";
 import { dropped } from "./files";
 import { nameOf, usePlace } from "./place";
 import { upload } from "./uploads";
@@ -17,6 +17,7 @@ export function DropArea() {
   const client = useQueryClient();
   const to = usePlace();
   const [over, setOver] = useState(false);
+  const beside = useSidebar();
   useEffect(() => {
     // A photo of the page itself being dragged: a browser says that it holds a file too.
     let own = false;
@@ -61,7 +62,7 @@ export function DropArea() {
   }, [client, to]);
   if (!over || to === null) return null;
   return (
-    <div data-drop className="pointer-events-none fixed inset-x-0 top-14 bottom-0 z-40 bg-bg/85 p-4 rail:left-18 wide:left-62">
+    <div data-drop className={`pointer-events-none fixed inset-0 z-30 bg-bg/85 p-4 ${beside.shown && beside.room ? "side:left-59" : ""}`}>
       <div className="flex h-full flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed border-accent p-4 text-center">
         <span className="text-accent">
           <UploadIcon size={32} />

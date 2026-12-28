@@ -4,12 +4,10 @@ import { ApiError } from "../api/client";
 import { useSharedAlbum } from "../api/queries";
 import { t } from "../i18n";
 import { ErrorPage, LoadingPage, NotFound } from "../shell/states";
-import { BackIcon, DownloadIcon } from "../ui";
+import { BackIcon, circle, DownloadIcon, type Heading } from "../ui";
 import { Grid } from "./collection/Grid";
-import { CollectionFacts, CollectionHeading, headingTool } from "./collection/Heading";
-import { GUTTER } from "./timeline/layout";
 
-/** One album shown to this account: its title and Download in the toolbar, its count, and a grid with nothing to select or change. Read by album id; no library route is asked. */
+/** One album shown to this account: its title and Download in the toolbar, its count under it, and a grid with nothing to select or change. Read by album id; no library route is asked. */
 export function SharedAlbum({ albumId }: { albumId: string }) {
   const query = useSharedAlbum(albumId);
   const link = useCallback((id: string) => ({ to: "/shared/$albumId/$assetId", params: { albumId, assetId: id } }), [albumId]);
@@ -18,35 +16,28 @@ export function SharedAlbum({ albumId }: { albumId: string }) {
     return query.isError ? <ErrorPage error={query.error} onRetry={() => void query.refetch()} /> : <LoadingPage />;
   }
   const album = query.data;
-  const heading = (
-    <CollectionHeading
-      title={album.title}
-      translate={false}
-      back={
-        <Link to="/shared" aria-label={t("collections.backToShared")} title={t("collections.backToShared")} className={headingTool}>
-          <BackIcon size={22} />
-        </Link>
-      }
-      actions={
-        album.count > 0 ? (
-          <a href={`/api/v1/albums/${encodeURIComponent(albumId)}/archive`} download aria-label={t("collections.downloadAlbum")} title={t("collections.downloadAlbum")} className={headingTool}>
-            <DownloadIcon size={20} />
-          </a>
-        ) : undefined
-      }
-    />
-  );
+  const heading: Heading = {
+    title: album.title,
+    translate: false,
+    subtitle: t("collections.items", { count: album.count }),
+    back: (
+      <Link to="/shared" aria-label={t("collections.backToShared")} title={t("collections.backToShared")} className={circle}>
+        <BackIcon size={18} />
+      </Link>
+    ),
+    actions:
+      album.count > 0 ? (
+        <a href={`/api/v1/albums/${encodeURIComponent(albumId)}/archive`} download aria-label={t("collections.downloadAlbum")} title={t("collections.downloadAlbum")} className={circle}>
+          <DownloadIcon size={18} />
+        </a>
+      ) : undefined,
+  };
   return (
     <Grid
       slug=""
       filter={{ shared: albumId }}
       scope={{ key: `shared:${albumId}`, slug: "", writer: false }}
       heading={heading}
-      title={
-        <div className={GUTTER}>
-          <CollectionFacts facts={[t("collections.items", { count: album.count })]} />
-        </div>
-      }
       empty={t("collections.emptyShared")}
       link={link}
     />

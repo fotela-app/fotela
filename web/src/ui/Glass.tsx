@@ -8,8 +8,8 @@ export const capsule = "glass inline-flex h-11 flex-none items-center rounded-fu
 const press =
   "cursor-pointer border-0 text-ink no-underline hover:bg-[linear-gradient(var(--hover),var(--hover))] active:bg-[linear-gradient(var(--pressed),var(--pressed))] aria-expanded:bg-[linear-gradient(var(--hover),var(--hover))] aria-pressed:bg-[linear-gradient(var(--tint),var(--tint))] aria-pressed:text-tint-ink disabled:cursor-default disabled:opacity-45 aria-disabled:cursor-default aria-disabled:opacity-45";
 
-/** One button or link of a `capsule`: an icon, or an icon and a word. */
-export const tool = `inline-flex h-full min-w-11 flex-none items-center justify-center gap-1.5 rounded-full bg-transparent px-2.25 whitespace-nowrap rail:pointer-fine:min-w-8.5 ${press}`;
+/** One button or link of a `capsule`: an icon, or an icon and a word. For a finger it is over the capsule's hairline too: 44 px. */
+export const tool = `-my-px inline-flex h-11 min-w-11 flex-none items-center justify-center gap-1.5 rounded-full bg-transparent px-2.25 whitespace-nowrap rail:pointer-fine:my-0 rail:pointer-fine:h-7.5 rail:pointer-fine:min-w-8.5 ${press}`;
 
 /** A round button standing alone: Back, the sidebar's. */
 export const circle = `glass inline-flex size-11 flex-none items-center justify-center rounded-full p-0 rail:pointer-fine:size-8 ${press}`;

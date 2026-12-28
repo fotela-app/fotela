@@ -33,12 +33,8 @@ export type Band = {
 };
 export type Layout = { height: number; bands: Band[] };
 
-/**
- * The room around the photos, as in the mockup: 24 px from 600 px (the scrubber's room at the right where there is
- * one), 14 px on a phone. One string per kind, so the toolbar above lines up with the photos under it.
- */
-export const GUTTER = "px-3.5 rail:px-6";
-export const GUTTER_SCRUBBED = "px-3.5 rail:pl-6 rail:pr-14";
+/** The room around the photos: 8 px at the sides from 600 px, 2 on a phone, and 8 under the toolbar. The scrubber floats over them. */
+export const GUTTER = "px-0.5 pt-2 rail:px-2";
 
 /** The size slider's range: a factor of the width's own row height. The phone (under 600 px) keeps 1. */
 export const SIZE = { min: 0.6, max: 1.8, step: 0.1 } as const;

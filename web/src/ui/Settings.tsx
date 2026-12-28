@@ -3,6 +3,7 @@
 // ones folded away.
 import { type ReactNode, useId } from "react";
 import { ChevronDownIcon } from "./icons";
+import { PageBar } from "./PageBar";
 
 /**
  * A `<progress>` in the theme's colours: the browser's own takes its colours from the system. Without
@@ -25,11 +26,9 @@ const BADGE: Record<Tone, string> = {
 /** A Settings section: its title, then its parts, all at the same measure. */
 export function SettingsPage({ title, children, headingRef }: { title: string; children?: ReactNode; headingRef?: React.Ref<HTMLHeadingElement> }) {
   return (
-    <main className="flex mx-auto w-full min-w-0 max-w-160 flex-col gap-5.5">
-      <h1 ref={headingRef} tabIndex={headingRef === undefined ? undefined : -1}>
-        {title}
-      </h1>
-      {children}
+    <main>
+      <PageBar heading={headingRef === undefined ? { title } : { title, headingRef }} />
+      <div className="mx-auto flex w-full max-w-172 min-w-0 flex-col gap-5.5 px-3.5 pt-2 pb-10 rail:px-6">{children}</div>
     </main>
   );
 }

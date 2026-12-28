@@ -101,7 +101,7 @@ const TOOL =
 
 /** Previous and next: over the stage, shown while the pointer is on it or one has the focus, and always on a touch screen. */
 const NAV =
-  "pointer-events-auto inline-flex size-11 cursor-pointer items-center justify-center rounded-full border-0 bg-field p-0 text-ink opacity-0 shadow-[0_4px_14px_rgb(0_0_0/0.14)] transition-opacity group-hover/stage:opacity-100 hover:bg-hover focus-visible:opacity-100 disabled:invisible pointer-coarse:opacity-100";
+  "pointer-events-auto inline-flex size-11 cursor-pointer items-center justify-center glass rounded-full p-0 text-ink opacity-0 transition-opacity group-hover/stage:opacity-100 hover:bg-[linear-gradient(var(--hover),var(--hover))] focus-visible:opacity-100 disabled:invisible pointer-coarse:opacity-100";
 
 export function Viewer({ slug, source, assetId }: { slug: string; source: Source; assetId: string }) {
   const undated = source.kind === "undated";
@@ -399,8 +399,7 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
           toggleFavourite();
         }
       }}
-      // Under the title bar, which stays in sight (and does nothing while the photo is open).
-      className="fixed inset-x-0 top-14 bottom-0 m-0 h-auto max-h-none w-auto max-w-none flex-col overflow-hidden bg-stage p-0 text-ink backdrop:bg-transparent open:flex"
+      className="fixed inset-0 m-0 h-auto max-h-none w-auto max-w-none flex-col overflow-hidden bg-stage p-0 text-ink backdrop:bg-transparent open:flex"
     >
       <header className="grid min-h-14 flex-none grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-1.5 py-1 pr-[calc(0.375rem+env(safe-area-inset-right))] pl-[calc(0.375rem+env(safe-area-inset-left))] wide:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] wide:gap-x-3 wide:px-2.5">
         <div className="flex min-w-0 items-center">

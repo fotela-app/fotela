@@ -3,11 +3,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../api/queries";
 import { Frame } from "../shell/Frame";
-import { SelectionTools } from "./SelectionBar";
+import { Toolbar } from "../screens/timeline/Toolbar";
 import { selection, type Scope } from "./selection";
 import { resetBatch } from "./useBatch";
 
-vi.mock("../shell/TopBar", () => ({ TopBar: () => <header>top bar</header> }));
+vi.mock("../shell/Sidebar", () => ({ Sidebar: () => null }));
 vi.mock("../shell/PhoneTabs", () => ({ PhoneTabs: () => null }));
 
 const scope = (over: Partial<Scope> = {}): Scope => ({ key: "k", slug: "family", writer: true, ...over });
@@ -24,8 +24,8 @@ function windowOf(wide: boolean) {
 }
 
 beforeEach(() => {
-  // The bar is a phone's: on a wider screen the toolbar above the photos holds the selection.
   windowOf(false);
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   calls = [];
   answer = (call) => {
     if (call.url.endsWith("/batch")) return new Response(JSON.stringify({ op_id: call.body.op_id, duplicate: false, left_out: [] }));
@@ -56,7 +56,9 @@ afterEach(() => {
   resetBatch();
 });
 
-function page(s: Scope = scope(), content = <p>content</p>) {
+const noTop = () => {};
+
+function page(s: Scope = scope(), content = <Toolbar slug="" sized={false} heading={{ title: "Photos" }} onTop={noTop} />) {
   act(() => selection.setScope(s));
   return render(
     <QueryClientProvider client={createQueryClient()}>
@@ -69,36 +71,28 @@ function page(s: Scope = scope(), content = <p>content</p>) {
 
 const batches = () => calls.filter((call) => call.url.endsWith("/batch"));
 
-describe("the selection bar", () => {
-  it("on a wider screen leaves the top bar, and how many with Clear and the actions are in the toolbar while anything is selected", () => {
-    windowOf(true);
-    page(scope(), <SelectionTools />);
-    // Nothing selected: no count, and no action waiting greyed out.
-    expect(screen.queryByRole("button", { name: "Move to trash" })).toBeNull();
-    act(() => selection.select(["a", "b"]));
-    expect(screen.getByText("top bar")).toBeTruthy();
-    expect(screen.getByText("2 selected")).toBeTruthy();
-    for (const name of ["Add to album", "Favourite", "Tag", "Move to trash"]) expect(screen.getByRole("button", { name })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Clear selection" }));
-    expect(selection.count()).toBe(0);
-    expect(screen.queryByText("2 selected")).toBeNull();
-    act(() => selection.toggle("a"));
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(selection.count()).toBe(0);
-  });
-
-  it("on a phone replaces the top bar while one id is selected and goes on Clear and on Esc", () => {
-    page();
-    expect(screen.getByText("top bar")).toBeTruthy();
-    act(() => selection.toggle("a"));
-    expect(screen.queryByText("top bar")).toBeNull();
-    expect(screen.getByText("1 selected")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Clear selection" }));
-    expect(screen.getByText("top bar")).toBeTruthy();
-    act(() => selection.toggle("a"));
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.getByText("top bar")).toBeTruthy();
-  });
+describe("the selection in the toolbar", () => {
+  for (const [name, wide] of [["a wider screen", true], ["a phone", false]] as const) {
+    it(`takes the title's place in the toolbar on ${name} while anything is selected, and goes on Clear and on Esc`, () => {
+      windowOf(wide);
+      page();
+      // Nothing selected: no count, and no action waiting greyed out.
+      expect(screen.getByRole("heading", { level: 1, name: "Photos" }).className).not.toContain("sr-only");
+      expect(screen.queryByRole("button", { name: "Move to trash" })).toBeNull();
+      act(() => selection.select(["a", "b"]));
+      expect(screen.getByText("2 selected")).toBeTruthy();
+      // The heading stays, for a screen reader.
+      expect(screen.getByRole("heading", { level: 1, name: "Photos" }).className).toContain("sr-only");
+      for (const action of ["Add to album", "Favourite", "Tag", "Move to trash"]) expect(screen.getByRole("button", { name: action })).toBeTruthy();
+      expect(screen.queryByText("Shift-click to select a range") !== null).toBe(wide);
+      fireEvent.click(screen.getByRole("button", { name: "Clear selection" }));
+      expect(selection.count()).toBe(0);
+      expect(screen.queryByText("2 selected")).toBeNull();
+      act(() => selection.toggle("a"));
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(selection.count()).toBe(0);
+    });
+  }
 
   it("reads Unfavourite when every selected item is a favourite", () => {
     page();

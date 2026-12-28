@@ -8,17 +8,17 @@ import { useCurrentLibrary } from "./useCurrentLibrary";
 
 /** A row: 38 px, 44 where the pointer is a finger; its icon muted, in the accent on the current row. */
 export const navLink =
-  "group flex min-h-9.5 min-w-0 items-center justify-center gap-3 rounded-lg px-3 pointer-coarse:min-h-11 wide:justify-start [&>svg]:text-muted aria-[current=page]:[&>svg]:text-accent";
+  "group flex min-h-9.5 min-w-0 items-center gap-3 rounded-lg px-3 pointer-coarse:min-h-11 [&>svg]:text-muted aria-[current=page]:[&>svg]:text-accent";
 export const navActive = { className: "bg-tint text-tint-ink font-semibold" };
 export const navInactive = { className: "hover:bg-hover" };
 
-/** What a row shows besides its icon, from 1100 px: the name, and a count when it has one that is not 0 (as the mockup's rows). */
+/** What a row shows besides its icon: the name, and a count when it has one that is not 0 (as the mockup's rows). */
 function Label({ name, count }: { name: string; count?: number }) {
   return (
     <>
-      <span className="hidden min-w-0 flex-1 break-words wide:block">{name}</span>
+      <span className="min-w-0 flex-1 break-words">{name}</span>
       {count === undefined || count === 0 ? null : (
-        <span data-format className="hidden text-xs text-muted group-aria-[current=page]:text-tint-ink wide:block">
+        <span data-format className="text-xs text-muted group-aria-[current=page]:text-tint-ink">
           {formatNumber(count)}
         </span>
       )}
@@ -26,17 +26,17 @@ function Label({ name, count }: { name: string; count?: number }) {
   );
 }
 
-/** A group of rows under a small label; in the rail neither the label nor the space above it is drawn. */
+/** A group of rows under a small label. */
 function Section({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="flex flex-col wide:not-first:mt-5">
-      <h2 className="mb-1 hidden px-3 text-xs font-semibold text-muted wide:block">{label}</h2>
+    <div className="flex flex-col not-first:mt-5">
+      <h2 className="mb-1 px-3 text-xs font-semibold text-muted">{label}</h2>
       {children}
     </div>
   );
 }
 
-/** The sidebar: a rail of icons from 600 to 1100 px, the full list from 1100, in three sections (Photos, Collections, Sharing). The library is chosen in the toolbar above the photos. */
+/** The rows of the sidebar, in three sections (Photos, Collections, Sharing). The library is chosen in the toolbar above the photos. */
 export function SideNav() {
   const session = useSession().data;
   const current = useCurrentLibrary();
@@ -191,12 +191,12 @@ export function SideNav() {
         </Section>
       ) : null}
       {session && !session.account ? (
-        // With an account the round button of the top bar leads to the settings; without one this does.
+        // With an account the row at the foot of the sidebar leads to the settings; without one this does.
         <Link
           to="/more"
           aria-label={t("shell.more")}
           title={t("shell.more")}
-          className={`${navLink} mt-3 wide:mt-5`}
+          className={`${navLink} mt-5`}
           activeProps={navActive}
           inactiveProps={navInactive}
         >

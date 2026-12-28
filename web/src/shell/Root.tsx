@@ -6,7 +6,8 @@ import { language, t } from "../i18n";
 import { Login } from "../screens/Login";
 import { BackupLine } from "./BackupLine";
 import { Frame } from "./Frame";
-import { useAdministrator } from "./SettingsFrame";
+import { SettingsNav, useAdministrator } from "./SettingsFrame";
+import { AccountRow } from "./Sidebar";
 import { SideNav } from "./SideNav";
 import { uploadsFor } from "../upload/uploads";
 import { ErrorPage, LoadingPage, UnreachablePage } from "./states";
@@ -46,7 +47,7 @@ export function Root() {
   if (pathname === "/join" || pathname === "/reset") return <Outlet />;
   const { account, setup, no_login: noLogin } = session.data;
   // A new server, with no account, login on and no photos, is set up first, whatever the address. One that already
-  // has photos shows them as before, with the top bar's offer to set up accounts.
+  // has photos shows them as before, with the sidebar's offer to set up accounts.
   if (unclaimed && !welcome) {
     if (libraries.isPending) return <LoadingPage />;
     const empty = libraries.data?.every((one) => one.dated + one.undated + one.trashed === 0) ?? false;
@@ -60,10 +61,12 @@ export function Root() {
   if (welcome) return setup || administrator ? <Outlet /> : <Navigate to="/" replace />;
   return (
     <Frame
-      nav={
+      // The settings have a sidebar of their own, with the way back to the photos.
+      nav={pathname.startsWith("/settings/") ? <SettingsNav /> : <SideNav />}
+      foot={
         <>
-          <SideNav />
           <BackupLine />
+          <AccountRow />
         </>
       }
     >

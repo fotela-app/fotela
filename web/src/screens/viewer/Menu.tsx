@@ -58,7 +58,7 @@ export function Menu({ label, icon, className, children }: { label: string; icon
   };
 
   return (
-    <div ref={box} className="relative flex-none">
+    <div ref={box} className="relative flex flex-none">
       <button
         ref={button}
         id={opener}
