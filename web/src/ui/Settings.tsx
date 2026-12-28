@@ -171,7 +171,7 @@ export function Row({
 const PILL: Record<Tone, string> = {
   ok: "bg-tint text-tint-ink",
   attention: "bg-warn text-warn-ink",
-  bad: "bg-danger/15 text-danger",
+  bad: "bg-danger/10 text-danger",
   busy: "bg-tint text-tint-ink",
   neutral: "bg-field text-muted",
 };
@@ -251,7 +251,7 @@ export function Switch({
         checked={checked}
         disabled={disabled}
         onChange={(event) => onChange(event.target.checked)}
-        className="peer absolute -inset-x-1 -inset-y-2.5 m-0 cursor-pointer appearance-none bg-transparent outline-none disabled:cursor-default"
+        className="peer absolute -inset-x-1 -inset-y-2.75 m-0 cursor-pointer appearance-none bg-transparent outline-none disabled:cursor-default"
       />
       <span className="pointer-events-none absolute inset-0 rounded-full bg-switch transition-colors duration-150 peer-checked:bg-accent peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent peer-disabled:opacity-45 after:absolute after:top-0.5 after:left-0.5 after:h-4.5 after:w-5.5 after:rounded-full after:bg-on-badge after:shadow-raised after:transition-transform after:duration-200 after:ease-[cubic-bezier(0.2,0.8,0.2,1)] peer-checked:after:translate-x-3" />
     </span>

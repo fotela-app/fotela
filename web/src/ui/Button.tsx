@@ -4,11 +4,13 @@ import type * as React from "react";
 const base =
   "inline-flex min-h-11 items-center justify-center gap-1.5 rounded-full border border-transparent px-4 text-base font-medium disabled:opacity-45 disabled:cursor-default cursor-pointer rail:pointer-fine:min-h-7 rail:pointer-fine:px-3.25";
 
+// Under the pointer a shade is laid over a see-through ground: a filter would not change it. `bad` takes its own colour's,
+// which leaves its text readable.
 const variants = {
-  plain: "bg-pressed text-ink enabled:hover:brightness-95",
+  plain: "bg-pressed text-ink enabled:hover:bg-[linear-gradient(var(--hover),var(--hover))]",
   go: "bg-accent text-on-accent font-semibold enabled:hover:brightness-110",
   bare: "bg-transparent text-accent enabled:hover:bg-hover",
-  bad: "bg-field text-danger enabled:hover:brightness-95",
+  bad: "bg-field text-danger enabled:hover:bg-danger/10",
 };
 
 /** A push button. It is not a submit button unless it says so. */
@@ -24,7 +26,7 @@ export function Button({
 /** A link that looks as a push button does: it leaves this page. */
 export function ButtonLink({ className, children, ...rest }: React.ComponentProps<"a">) {
   return (
-    <a className={[base, "bg-pressed text-center text-ink hover:brightness-95", className].filter(Boolean).join(" ")} {...rest}>
+    <a className={[base, "bg-pressed text-center text-ink hover:bg-[linear-gradient(var(--hover),var(--hover))]", className].filter(Boolean).join(" ")} {...rest}>
       {children}
     </a>
   );

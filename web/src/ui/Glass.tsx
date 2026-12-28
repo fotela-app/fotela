@@ -4,8 +4,9 @@
 /** A group of tools on one piece of glass. Its children are `tool`s. */
 export const capsule = "glass inline-flex h-11 flex-none items-center rounded-full rail:pointer-fine:h-8";
 
+// A state's shade is see-through, so it is painted as an image over the ground: a colour would replace the glass.
 const press =
-  "cursor-pointer border-0 text-ink no-underline hover:bg-hover active:bg-pressed aria-expanded:bg-hover aria-pressed:bg-tint aria-pressed:text-tint-ink disabled:cursor-default disabled:opacity-45 aria-disabled:cursor-default aria-disabled:opacity-45";
+  "cursor-pointer border-0 text-ink no-underline hover:bg-[linear-gradient(var(--hover),var(--hover))] active:bg-[linear-gradient(var(--pressed),var(--pressed))] aria-expanded:bg-[linear-gradient(var(--hover),var(--hover))] aria-pressed:bg-[linear-gradient(var(--tint),var(--tint))] aria-pressed:text-tint-ink disabled:cursor-default disabled:opacity-45 aria-disabled:cursor-default aria-disabled:opacity-45";
 
 /** One button or link of a `capsule`: an icon, or an icon and a word. */
 export const tool = `inline-flex h-full min-w-11 flex-none items-center justify-center gap-1.5 rounded-full bg-transparent px-2.25 whitespace-nowrap rail:pointer-fine:min-w-8.5 ${press}`;
@@ -16,8 +17,8 @@ export const circle = `glass inline-flex size-11 flex-none items-center justify-
 /** A button of one word standing alone: Clear. */
 export const word = `glass inline-flex h-11 flex-none items-center justify-center rounded-full px-3.25 font-medium whitespace-nowrap rail:pointer-fine:h-8 ${press}`;
 
-/** The box of a menu. Whoever draws it places it. */
-export const menuPanel = "glass flex min-w-50 flex-col rounded-xl p-1.25 text-ink shadow-panel";
+/** The box of a menu. Whoever draws it places it. Its shadow is marked important: `glass` comes later and has its own. */
+export const menuPanel = "glass flex min-w-50 flex-col rounded-xl p-1.25 text-ink shadow-panel!";
 
 /** A row of a menu, in the accent under the pointer and with the focus, as the system's menus are. */
 export const menuItem =
