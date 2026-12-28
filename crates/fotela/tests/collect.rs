@@ -1332,7 +1332,7 @@ fn a_link_that_would_pass_its_bytes_refuses_the_file_and_keeps_nothing() {
 #[cfg(unix)]
 #[test]
 fn with_little_space_left_a_guests_file_is_refused_before_any_byte_and_an_accounts_is_taken() {
-    let w = world(false, "guest_floor_percent=101", json!({ "review": false }));
+    let w = world(false, &format!("guest_floor_bytes={}", u64::MAX), json!({ "review": false }));
     let cookie = w.guest("Rose");
     let before = w.stored();
     let refused = w.upload(&cookie, "a.jpg", "Rose", &photo("no room"), &[]);

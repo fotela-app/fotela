@@ -9,7 +9,7 @@ export const repoRoot = resolve(import.meta.dirname, "..", "..");
 
 // A sign-in wait is held 3 s, not 25 s, so a walk that waits for a "still waiting" answer is quick.
 // A guest's file is taken however full this computer's disk is.
-const TUNING = "durable=0,password_memory_kib=64,password_passes=1,sign_in_wait_ms=3000,guest_floor_bytes=0,guest_floor_percent=0";
+const TUNING = "durable=0,password_memory_kib=64,password_passes=1,sign_in_wait_ms=3000,guest_floor_bytes=0";
 
 /** Reads the pretty-printed JSON a server announces itself with, up to its line `}`. Gives its `url` once the line has come, in however many chunks. */
 export function announcementReader(): { push(chunk: string): { url: string } | null } {

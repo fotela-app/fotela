@@ -357,7 +357,6 @@ fn a_link_full_by_files_or_by_bytes_refuses_in_guest_room() {
         guest_files_per_link: files,
         guest_bytes_per_link: bytes,
         guest_floor_bytes: 0,
-        guest_floor_percent: 0,
         ..Tuning::default()
     };
     assert_eq!(room(&inst, &sb, &loose(2, 1_000_000), Some(10)), Ok(()));
@@ -387,7 +386,6 @@ fn the_floor_of_free_space_refuses_in_guest_room() {
     let sb = inst_sb;
     let open = Tuning {
         guest_floor_bytes: 0,
-        guest_floor_percent: 0,
         ..Tuning::default()
     };
     assert_eq!(room(&inst, &sb, &open, None), Ok(()));
@@ -398,11 +396,6 @@ fn the_floor_of_free_space_refuses_in_guest_room() {
             ..open.clone()
         };
         assert_eq!(room(&inst, &sb, &all, None), Err(GuestRefusal::LowSpace));
-        let percent = Tuning {
-            guest_floor_percent: 101,
-            ..open.clone()
-        };
-        assert_eq!(room(&inst, &sb, &percent, None), Err(GuestRefusal::LowSpace));
         // A file as long as the whole disk leaves less than nothing.
         assert_eq!(room(&inst, &sb, &open, Some(u64::MAX / 2)), Err(GuestRefusal::LinkTooBig));
         let big = Tuning {
@@ -497,7 +490,6 @@ fn bytes_a_guest_of_any_link_has_yet_to_send_are_spoken_for_against_the_floor() 
     let tuning = Tuning {
         guest_bytes_per_link: u64::MAX,
         guest_floor_bytes: 1,
-        guest_floor_percent: 0,
         ..Tuning::default()
     };
     assert_eq!(room(&inst, &sb, &tuning, Some(10)), Ok(()));
@@ -551,7 +543,6 @@ fn a_guests_finished_upload_waiting_to_be_imported_counts_however_long_it_waits(
     let tuning = Tuning {
         guest_files_per_link: 1,
         guest_floor_bytes: 0,
-        guest_floor_percent: 0,
         ..Tuning::default()
     };
     // The half of a pair whose other half has not come: finished, staged, not in the index.
