@@ -92,10 +92,11 @@ export function FacesSetting({ slug, name }: { slug: string; name: string }) {
         </Row>
       ) : null}
       {asking !== null ? (
-        <Dialog title={t("faces.modelChangeTitle")} onClose={() => setAsking(null)}>
+        <Dialog title={t("faces.modelChangeTitle", { model: modelName(asking) })} onClose={() => setAsking(null)}>
           <div className="mt-4 flex flex-col gap-4">
-            <p className="m-0">{t("faces.modelChangeAsk", { model: modelName(asking) })}</p>
-            {state.fetch_bytes === undefined ? null : (
+            <p className="m-0">{state.enabled ? t("faces.modelChangeAsk", { name }) : t("faces.modelChangeAskOff", { name })}</p>
+            <p className="m-0">{t("faces.modelChangeKept")}</p>
+            {state.fetch_bytes === undefined || !state.enabled ? null : (
               <p className="m-0" data-format>
                 {t("server.farFetch", { size: formatBytes(state.fetch_bytes) })}
               </p>
@@ -110,7 +111,7 @@ export function FacesSetting({ slug, name }: { slug: string; name: string }) {
                   setAsking(null);
                 }}
               >
-                {t("faces.modelChange")}
+                {state.enabled ? t("faces.modelChangeAgain") : t("faces.modelChange")}
               </Button>
             </div>
           </div>

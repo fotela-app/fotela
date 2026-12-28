@@ -51,11 +51,11 @@ function inspect(arg: { width: number }): Inspection {
     return false;
   };
   // One line that may end in an ellipsis: a name in the sidebar or a title, whose tooltip says the whole of it; or a line of
-  // the toolbar, as long as it has the room.
+  // the toolbar, or of the open photo's, as long as it has the room.
   const cutOnPurpose = (element: Element) => {
     const line = element.closest(".truncate, [class*=':truncate']");
     if (line === null) return false;
-    return line.closest("[title]") !== null || (line.closest("[data-toolbar]") !== null && line.scrollWidth <= line.clientWidth + 1);
+    return line.closest("[title]") !== null || (line.closest("[data-toolbar], dialog > header") !== null && line.scrollWidth <= line.clientWidth + 1);
   };
   const ownText = (element: Element) => Array.from(element.childNodes).some((node) => node.nodeType === Node.TEXT_NODE && /\S/.test(node.textContent ?? ""));
 

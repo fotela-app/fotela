@@ -72,9 +72,8 @@ const BETWEEN = "\u00a0· ";
  */
 function When({ captured, position, wide }: { captured: string | undefined; position: { n: number; total: number } | null; wide: boolean }) {
   const when = captured === undefined ? null : wide ? formatMoment(captured) : formatShortDay(captured);
-  const at = position === null ? "" : `${BETWEEN}${t("viewer.position", { n: position.n, total: position.total })}`;
   return (
-    <p title={`${when ?? t("viewer.noDate")}${at}`} className="m-0 text-xs leading-tight text-muted rail:truncate">
+    <p className="m-0 text-xs leading-tight text-muted rail:truncate">
       {captured === undefined || when === null ? <span>{t("viewer.noDate")}</span> : <time dateTime={captured}>{when}</time>}
       {position !== null ? (
         <>
