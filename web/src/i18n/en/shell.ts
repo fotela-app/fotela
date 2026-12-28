@@ -3,6 +3,9 @@ export const shell = {
   library: "Library", sharedNew: "Something new", shareLibrary: "Share this library", leaveLibrary: "Leave this library",
   // The sidebar's sections.
   photosSection: "Photos", collections: "Collections", sharing: "Sharing",
+  showSidebar: "Show sidebar", hideSidebar: "Hide sidebar",
+  // The sidebar's albums: the page of all of them, and the menu beside the heading.
+  allAlbums: "All albums", albumsMore: "Albums: more actions", newAlbum: "New album…", sortChanged: "Recently changed", sortName: "By name",
   // The line at the foot of the sidebar, for administrators; "Backed up" is followed by a time such as "2 hours ago".
   thisServer: "This server", backedUp: "Backed up", backupIncomplete: "Last backup not complete", noBackupYet: "Not backed up yet", noBackup: "No backup set up",
   changeLibrary: "Library: {name}. Change library", libraryMenu: "Library: {name}. Share or leave",

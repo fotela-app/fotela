@@ -569,3 +569,38 @@ export function StopIcon({ size = 20 }: { size?: number }) {
     </Icon>
   );
 }
+
+/** The window with its sidebar: shows and hides it. */
+export function SidebarIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size} {...LINE}>
+      <rect x="3" y="4.5" width="18" height="15" rx="3.2" />
+      <path d="M9.3 4.5v15M5.7 8.2h1.2M5.7 11h1.2" />
+    </Icon>
+  );
+}
+
+/** Beside a name that is one of a few: a press offers the others. */
+export function UpDownIcon({ size = 12 }: { size?: number }) {
+  return (
+    <Icon size={size} viewBox="0 0 12 12" strokeWidth={1.4}>
+      <path d="M3.5 4.7 6 2.2l2.5 2.5M3.5 7.3 6 9.8l2.5-2.5" />
+    </Icon>
+  );
+}
+
+export function MinusIcon({ size = 12 }: { size?: number }) {
+  return (
+    <Icon size={size} viewBox="0 0 12 12" strokeWidth={1.4}>
+      <path d="M2.5 6h7" />
+    </Icon>
+  );
+}
+
+export function PlusIcon({ size = 12 }: { size?: number }) {
+  return (
+    <Icon size={size} viewBox="0 0 12 12" strokeWidth={1.4}>
+      <path d="M2.5 6h7M6 2.5v7" />
+    </Icon>
+  );
+}

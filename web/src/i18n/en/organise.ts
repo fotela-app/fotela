@@ -2,6 +2,8 @@ export const organise = {
   clear: "Clear selection",
   // The short form, beside the count in the toolbar; its name for a screen reader is "Clear selection".
   clearShort: "Clear",
+  // Under the count, for a mouse.
+  rangeHint: "Shift-click to select a range",
   selected: { one: "1 selected", other: "{count} selected" },
   addToAlbum: "Add to album",
   favourite: "Favourite",

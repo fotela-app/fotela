@@ -1,13 +1,14 @@
 import type * as React from "react";
 
+// 28 px high for a mouse, 44 for a finger and on a phone. The border is for a theme of forced colours, which draws no ground.
 const base =
-  "inline-flex min-h-11 items-center justify-center gap-2 rounded border px-4 text-base disabled:opacity-45 disabled:cursor-default cursor-pointer";
+  "inline-flex min-h-11 items-center justify-center gap-1.5 rounded-full border border-transparent px-4 text-base font-medium disabled:opacity-45 disabled:cursor-default cursor-pointer rail:pointer-fine:min-h-7 rail:pointer-fine:px-3.25";
 
 const variants = {
-  plain: "border-edge bg-surface text-ink enabled:hover:bg-hover",
-  go: "border-accent bg-accent text-on-accent font-semibold enabled:hover:brightness-110",
-  bare: "border-transparent bg-transparent text-accent font-semibold enabled:hover:bg-hover",
-  bad: "border-danger bg-surface text-danger enabled:hover:bg-hover",
+  plain: "bg-pressed text-ink enabled:hover:brightness-95",
+  go: "bg-accent text-on-accent font-semibold enabled:hover:brightness-110",
+  bare: "bg-transparent text-accent enabled:hover:bg-hover",
+  bad: "bg-field text-danger enabled:hover:brightness-95",
 };
 
 /** A push button. It is not a submit button unless it says so. */
@@ -23,7 +24,7 @@ export function Button({
 /** A link that looks as a push button does: it leaves this page. */
 export function ButtonLink({ className, children, ...rest }: React.ComponentProps<"a">) {
   return (
-    <a className={[base, "border-edge bg-surface text-center text-ink hover:bg-hover", className].filter(Boolean).join(" ")} {...rest}>
+    <a className={[base, "bg-pressed text-center text-ink hover:brightness-95", className].filter(Boolean).join(" ")} {...rest}>
       {children}
     </a>
   );
@@ -44,7 +45,7 @@ export function IconButton({
       aria-label={label}
       title={label}
       className={[
-        "inline-flex size-11 flex-none items-center justify-center rounded-full border-0 bg-transparent text-inherit cursor-pointer enabled:hover:bg-icon-hover disabled:opacity-25 disabled:cursor-default aria-pressed:bg-icon-hover",
+        "inline-flex size-11 rail:pointer-fine:size-8 flex-none items-center justify-center rounded-full border-0 bg-transparent text-inherit cursor-pointer enabled:hover:bg-icon-hover disabled:opacity-25 disabled:cursor-default aria-pressed:bg-icon-hover",
         className,
       ]
         .filter(Boolean)

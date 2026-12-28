@@ -1,4 +1,4 @@
-// The parts every Settings section is made of (design: mockups/settings): a status card that says
+// The parts every Settings section is made of (design: mockups/macos-photos): a status card that says
 // where things stand, then groups of rows, an explanation only where it is needed, and the longer
 // ones folded away.
 import { type ReactNode, useId } from "react";
@@ -15,7 +15,7 @@ export const progressBar =
 export type Tone = "ok" | "attention" | "bad" | "busy" | "neutral";
 
 const BADGE: Record<Tone, string> = {
-  ok: "bg-tint text-tint-ink",
+  ok: "bg-good text-bg",
   attention: "bg-warn text-warn-ink",
   bad: "bg-danger text-bg",
   busy: "bg-tint text-tint-ink",
@@ -25,7 +25,7 @@ const BADGE: Record<Tone, string> = {
 /** A Settings section: its title, then its parts, all at the same measure. */
 export function SettingsPage({ title, children, headingRef }: { title: string; children?: ReactNode; headingRef?: React.Ref<HTMLHeadingElement> }) {
   return (
-    <main className="flex min-w-0 max-w-170 flex-col gap-7">
+    <main className="flex mx-auto w-full min-w-0 max-w-160 flex-col gap-5.5">
       <h1 ref={headingRef} tabIndex={headingRef === undefined ? undefined : -1}>
         {title}
       </h1>
@@ -58,12 +58,12 @@ export function StatusCard({
   label?: string;
 }) {
   return (
-    <section aria-label={label} className="flex min-w-0 flex-col gap-4 rounded-xl border border-line bg-surface p-4 rail:px-5">
-      <div className="flex min-w-0 flex-wrap items-center gap-4">
-        <div className="flex min-w-0 flex-[1_1_18rem] items-center gap-4">
-          {picture ?? <span className={`flex size-12 flex-none items-center justify-center rounded-full ${BADGE[tone]}`}>{icon}</span>}
+    <section aria-label={label} className="flex min-w-0 flex-col gap-4 rounded-[11px] bg-group p-3.5">
+      <div className="flex min-w-0 flex-wrap items-center gap-3.5">
+        <div className="flex min-w-0 flex-[1_1_18rem] items-center gap-3.5">
+          {picture ?? <span className={`flex size-11 flex-none items-center justify-center rounded-[11px] ${BADGE[tone]}`}>{icon}</span>}
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <h2 className="text-lg font-semibold">{title}</h2>
+            <h2 className="text-md font-bold">{title}</h2>
             {detail === undefined || detail === null ? null : <div className="min-w-0 break-words text-muted">{detail}</div>}
           </div>
         </div>
@@ -93,20 +93,23 @@ export function Group({
 }) {
   const id = useId();
   return (
-    <section aria-labelledby={title === undefined ? undefined : id} aria-label={title === undefined ? label : undefined} className="flex min-w-0 flex-col gap-2">
+    <section aria-labelledby={title === undefined ? undefined : id} aria-label={title === undefined ? label : undefined} className="flex min-w-0 flex-col gap-1.5">
       {title === undefined && action === undefined ? null : (
-        <div className="flex min-h-9 min-w-0 flex-wrap items-center justify-between gap-x-3 px-1">
+        <div className="flex min-h-7 min-w-0 flex-wrap items-center justify-between gap-x-3 px-1">
           {title === undefined ? <span /> : <h2 id={id}>{title}</h2>}
           {action}
         </div>
       )}
       {children}
-      {foot === undefined || foot === null ? null : <div className="max-w-[62ch] px-1 text-sm text-muted">{foot}</div>}
+      {foot === undefined || foot === null ? null : <div className="max-w-[68ch] px-1 text-xs text-muted">{foot}</div>}
     </section>
   );
 }
 
-const ROWS = "min-w-0 divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface";
+/** The line between two rows starts where their text does, as the system's lists draw it.
+ * In a dialog, whose own ground is near a group's in the dark, they are the field's shade. */
+const ROWS =
+  "min-w-0 overflow-hidden rounded-[11px] bg-group [dialog_&]:bg-field [&>*]:relative [&>*+*]:before:pointer-events-none [&>*+*]:before:absolute [&>*+*]:before:inset-x-3.5 [&>*+*]:before:top-0 [&>*+*]:before:h-px [&>*+*]:before:bg-line";
 
 /** The rounded box rows sit in, a line between each two. With `list`, a list whose items are its rows. */
 export function Rows({ children, label, list = false }: { children: ReactNode; label?: string; list?: boolean }) {
@@ -146,14 +149,14 @@ export function Row({
 }) {
   const look = tone === "attention" ? "bg-warn text-warn-ink" : "";
   return (
-    <div className={`flex min-h-12 min-w-0 flex-wrap items-center gap-x-3.5 gap-y-2 px-4 ${head ? "py-3.5" : "py-2.5"} ${look}`}>
+    <div className={`flex min-h-12 min-w-0 flex-wrap items-center gap-x-3 gap-y-2 px-3.5 rail:pointer-fine:min-h-10.5 ${head ? "py-3" : "py-1.75"} ${look}`}>
       {icon === undefined ? null : <span className={`flex flex-none ${tone === "attention" ? "" : "text-muted"}`}>{icon}</span>}
       {label === undefined ? null : (
         <div className="flex min-w-0 flex-[1_1_12rem] flex-col gap-0.5">
           <span id={labelId} className={`min-w-0 break-words ${head ? "font-semibold" : ""}`}>
             {label}
           </span>
-          {hint === undefined || hint === null ? null : <span className={`text-sm ${tone === "attention" ? "" : "text-muted"}`}>{hint}</span>}
+          {hint === undefined || hint === null ? null : <span className={`text-xs ${tone === "attention" ? "" : "text-muted"}`}>{hint}</span>}
         </div>
       )}
       {children === undefined || children === null ? null : (
@@ -202,7 +205,7 @@ export function Segmented<V extends string>({
 }) {
   const name = useId();
   return (
-    <div role="radiogroup" aria-label={label} aria-describedby={describedBy} className="flex w-full max-w-full gap-0.5 rounded-lg bg-field p-0.75 rail:inline-flex rail:w-auto">
+    <div role="radiogroup" aria-label={label} aria-describedby={describedBy} className="flex w-full max-w-full gap-0.5 rounded-full bg-field p-0.5 rail:inline-flex rail:w-auto">
       {options.map((option) => (
         <label key={option.value} className="relative flex min-w-0 flex-1 rail:flex-initial">
           <input
@@ -214,7 +217,7 @@ export function Segmented<V extends string>({
             onChange={() => onChange(option.value)}
             className="peer absolute inset-0 m-0 cursor-pointer appearance-none bg-transparent outline-none disabled:cursor-default"
           />
-          <span className="pointer-events-none flex min-h-11 w-full items-center justify-center rounded px-3 py-1 text-center text-sm [overflow-wrap:anywhere] rail:min-h-9 font-semibold text-muted peer-checked:bg-surface peer-checked:text-ink peer-checked:shadow-raised peer-focus-visible:outline-2 peer-focus-visible:outline-offset-1 peer-focus-visible:outline-accent peer-disabled:opacity-45">
+          <span className="pointer-events-none flex min-h-11 w-full items-center justify-center rounded-full px-3 py-0.5 text-center text-base [overflow-wrap:anywhere] rail:pointer-fine:min-h-6 text-muted peer-checked:bg-raised peer-checked:font-semibold peer-checked:text-ink peer-checked:shadow-raised peer-focus-visible:outline-2 peer-focus-visible:outline-offset-1 peer-focus-visible:outline-accent peer-disabled:opacity-45">
             {option.label}
           </span>
         </label>
@@ -238,7 +241,7 @@ export function Switch({
   describedBy?: string;
 }) {
   return (
-    <span className="relative inline-flex h-6 w-10 flex-none">
+    <span className="relative inline-flex h-5.5 w-9.5 flex-none">
       <input
         type="checkbox"
         role="switch"
@@ -250,7 +253,7 @@ export function Switch({
         onChange={(event) => onChange(event.target.checked)}
         className="peer absolute -inset-x-1 -inset-y-2.5 m-0 cursor-pointer appearance-none bg-transparent outline-none disabled:cursor-default"
       />
-      <span className="pointer-events-none absolute inset-0 rounded-full bg-edge transition-colors duration-150 peer-checked:bg-accent peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent peer-disabled:opacity-45 after:absolute after:top-0.75 after:left-0.75 after:size-4.5 after:rounded-full after:bg-on-badge after:shadow-raised after:transition-transform after:duration-200 after:ease-[cubic-bezier(0.2,0.8,0.2,1)] peer-checked:after:translate-x-4" />
+      <span className="pointer-events-none absolute inset-0 rounded-full bg-switch transition-colors duration-150 peer-checked:bg-accent peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent peer-disabled:opacity-45 after:absolute after:top-0.5 after:left-0.5 after:h-4.5 after:w-5.5 after:rounded-full after:bg-on-badge after:shadow-raised after:transition-transform after:duration-200 after:ease-[cubic-bezier(0.2,0.8,0.2,1)] peer-checked:after:translate-x-3" />
     </span>
   );
 }
@@ -259,7 +262,7 @@ export function Switch({
 export function Disclosure({ summary, children, open }: { summary: ReactNode; children: ReactNode; open?: boolean }) {
   return (
     <details className="group min-w-0" open={open}>
-      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 px-1 text-muted hover:text-ink [&::-webkit-details-marker]:hidden">
+      <summary className="flex min-h-11 rail:pointer-fine:min-h-7 cursor-pointer list-none items-center gap-2 px-1 text-muted hover:text-ink [&::-webkit-details-marker]:hidden">
         <span className="flex -rotate-90 transition-transform duration-150 group-open:rotate-0">
           <ChevronDownIcon />
         </span>
