@@ -11,6 +11,9 @@ import { NoticesLink, SettingsLinks, useAdministrator } from "./SettingsFrame";
 import { useCurrentLibrary } from "./useCurrentLibrary";
 import { useWide } from "./useWide";
 
+/** A row as the settings' below it (`SettingsLinks`), so that their icons and names are in one column. */
+const row = "flex min-h-11 min-w-0 items-center gap-2 rounded-[7px] px-2 no-underline [&>svg]:mx-0.25 [&>svg]:size-4.5 [&>svg]:text-accent";
+
 /** What the bottom tabs have no room for. */
 export function More() {
   const account = useSession().data?.account;
@@ -32,117 +35,119 @@ export function More() {
         {/* What the foot of the sidebar says, which a phone has not. */}
         {account || wide ? null : <AccountRow />}
         {account ? (
-          <p className="min-w-0 break-words text-muted">{t("shell.loggedInAs", { name: account.name })}</p>
+          <p className="min-w-0 break-words px-2 text-muted">{t("shell.loggedInAs", { name: account.name })}</p>
         ) : null}
-        {current && people ? (
-          <Link
-            to="/people/$slug"
-            params={{ slug: current.slug }}
-            className="flex min-h-11 min-w-0 items-center gap-3.5 rounded px-3.5"
-            activeProps={navActive}
-            inactiveProps={navInactive}
-          >
-            <PeopleIcon />
-            <span className="min-w-0 flex-1 break-words">{t("faces.people")}</span>
-          </Link>
-        ) : null}
-        {current ? (
-          <Link
-            to="/favorites/$slug"
-            params={{ slug: current.slug }}
-            className="flex min-h-11 min-w-0 items-center gap-3.5 rounded px-3.5"
-            activeProps={navActive}
-            inactiveProps={navInactive}
-          >
-            <HeartIcon />
-            <span className="min-w-0 flex-1 break-words">{t("shell.favourites")}</span>
-          </Link>
-        ) : null}
-        {current ? (
-          <Link
-            to="/tags/$slug"
-            params={{ slug: current.slug }}
-            className="flex min-h-11 min-w-0 items-center gap-3.5 rounded px-3.5"
-            activeProps={navActive}
-            inactiveProps={navInactive}
-          >
-            <TagIcon />
-            <span className="min-w-0 flex-1 break-words">{t("shell.tags")}</span>
-          </Link>
-        ) : null}
-        {current ? (
-          <Link
-            to="/no-date/$slug"
-            params={{ slug: current.slug }}
-            className="flex min-h-11 min-w-0 items-center gap-3.5 rounded px-3.5"
-            activeProps={navActive}
-            inactiveProps={navInactive}
-          >
-            <NoDateIcon />
-            <span className="min-w-0 flex-1 break-words">{t("shell.noDate")}</span>
-            <span data-format className="text-muted">
-              {formatNumber(current.undated)}
-            </span>
-          </Link>
-        ) : null}
-        {current ? (
-          <Link
-            to="/trash/$slug"
-            params={{ slug: current.slug }}
-            className="flex min-h-11 min-w-0 items-center gap-3.5 rounded px-3.5"
-            activeProps={navActive}
-            inactiveProps={navInactive}
-          >
-            <TrashIcon />
-            <span className="min-w-0 flex-1 break-words">{t("shell.trash")}</span>
-            <span data-format className="text-muted">
-              {formatNumber(current.trashed)}
-            </span>
-          </Link>
-        ) : null}
-        {account || administrator ? (
-          <Link
-            to="/family"
-            className="flex min-h-11 min-w-0 items-center gap-3.5 rounded px-3.5"
-            activeProps={navActive}
-            inactiveProps={navInactive}
-          >
-            <FamilyIcon />
-            <span className="min-w-0 flex-1 break-words">{t("shell.familyAndFriends")}</span>
-          </Link>
-        ) : null}
-        {shared ? (
-          <Link
-            to="/shared"
-                aria-describedby={fresh ? freshId : undefined}
-            className="flex min-h-11 min-w-0 items-center gap-3.5 rounded px-3.5"
-            activeProps={navActive}
-            inactiveProps={navInactive}
-          >
-            <AlbumIcon />
-            <span className="min-w-0 flex-1 break-words">{t("shell.shared")}</span>
-            {fresh ? (
-              <>
-                <span aria-hidden="true" className="size-2 flex-none rounded-full bg-accent" />
-                <span id={freshId} aria-hidden="true" className="sr-only">
-                      {t("shell.sharedNew")}
-                    </span>
-              </>
-            ) : null}
-          </Link>
-        ) : null}
+        <div className="flex flex-col">
+          {current && people ? (
+            <Link
+              to="/people/$slug"
+              params={{ slug: current.slug }}
+              className={row}
+              activeProps={navActive}
+              inactiveProps={navInactive}
+            >
+              <PeopleIcon />
+              <span className="min-w-0 flex-1 break-words">{t("faces.people")}</span>
+            </Link>
+          ) : null}
+          {current ? (
+            <Link
+              to="/favorites/$slug"
+              params={{ slug: current.slug }}
+              className={row}
+              activeProps={navActive}
+              inactiveProps={navInactive}
+            >
+              <HeartIcon />
+              <span className="min-w-0 flex-1 break-words">{t("shell.favourites")}</span>
+            </Link>
+          ) : null}
+          {current ? (
+            <Link
+              to="/tags/$slug"
+              params={{ slug: current.slug }}
+              className={row}
+              activeProps={navActive}
+              inactiveProps={navInactive}
+            >
+              <TagIcon />
+              <span className="min-w-0 flex-1 break-words">{t("shell.tags")}</span>
+            </Link>
+          ) : null}
+          {current ? (
+            <Link
+              to="/no-date/$slug"
+              params={{ slug: current.slug }}
+              className={row}
+              activeProps={navActive}
+              inactiveProps={navInactive}
+            >
+              <NoDateIcon />
+              <span className="min-w-0 flex-1 break-words">{t("shell.noDate")}</span>
+              <span data-format className="text-muted">
+                {formatNumber(current.undated)}
+              </span>
+            </Link>
+          ) : null}
+          {current ? (
+            <Link
+              to="/trash/$slug"
+              params={{ slug: current.slug }}
+              className={row}
+              activeProps={navActive}
+              inactiveProps={navInactive}
+            >
+              <TrashIcon />
+              <span className="min-w-0 flex-1 break-words">{t("shell.trash")}</span>
+              <span data-format className="text-muted">
+                {formatNumber(current.trashed)}
+              </span>
+            </Link>
+          ) : null}
+          {account || administrator ? (
+            <Link
+              to="/family"
+              className={row}
+              activeProps={navActive}
+              inactiveProps={navInactive}
+            >
+              <FamilyIcon />
+              <span className="min-w-0 flex-1 break-words">{t("shell.familyAndFriends")}</span>
+            </Link>
+          ) : null}
+          {shared ? (
+            <Link
+              to="/shared"
+              aria-describedby={fresh ? freshId : undefined}
+              className={row}
+              activeProps={navActive}
+              inactiveProps={navInactive}
+            >
+              <AlbumIcon />
+              <span className="min-w-0 flex-1 break-words">{t("shell.shared")}</span>
+              {fresh ? (
+                <>
+                  <span aria-hidden="true" className="size-2 flex-none rounded-full bg-accent" />
+                  <span id={freshId} aria-hidden="true" className="sr-only">
+                        {t("shell.sharedNew")}
+                      </span>
+                </>
+              ) : null}
+            </Link>
+          ) : null}
+        </div>
         {libraries.length >= 2 ? (
           <section>
-            <h2 className="px-3.5 pb-1 text-sm font-semibold text-muted">{t("shell.libraries")}</h2>
+            <h2 className="px-2 pb-2 text-sm font-semibold text-muted">{t("shell.libraries")}</h2>
             <LibraryList libraries={libraries} current={current} />
           </section>
         ) : null}
         <section>
-          <h2 className="px-3.5 pb-1 text-sm font-semibold text-muted">{t("shell.settings")}</h2>
+          <h2 className="px-2 pb-2 text-sm font-semibold text-muted">{t("shell.settings")}</h2>
           <SettingsLinks level={3} />
         </section>
         {account ? (
-          <Button variant="bare" className="self-start text-danger" onClick={logOut.ask}>
+          <Button variant="bare" className="self-start px-2! text-danger" onClick={logOut.ask}>
             {t("shell.logOut")}
           </Button>
         ) : null}
