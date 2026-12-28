@@ -3,10 +3,10 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, typ
 import type { Item } from "../../api/shapes";
 import { formatDuration, formatMoment, t } from "../../i18n";
 import { selection, useIsSelected } from "../../organise/selection";
-import { CheckIcon, LivePhotoIcon } from "../../ui";
+import { CheckIcon, HeartIcon, LivePhotoIcon } from "../../ui";
 import { typeLabel } from "./groups";
 import { GUTTER, layoutDays, optionsFor } from "./layout";
-import { TileTools, TOOL, toolsFor } from "./TileTools";
+import { TileTools, TOOL, toolsDrawn, toolsFor } from "./TileTools";
 
 declare module "@tanstack/history" {
   interface HistoryState {
@@ -15,19 +15,18 @@ declare module "@tanstack/history" {
   }
 }
 
-const badge = "flex h-[18px] items-center rounded-[4px] bg-badge px-[5px] text-[11px] font-bold tracking-[0.01em] text-on-badge";
 // The margins keep a tile that the browser scrolls to (the focus moving to it) clear of the bars that stay: of the
 // toolbar, from where the grid says the photos start being seen (`seenFrom`), and of a phone's tabs.
 // The focus is a ring inside the picture, on top of it.
 const ring = "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent";
 // A reader's tile is its link alone, which is the group its picture brightens in under the pointer.
-const tile = `group relative block aspect-square scroll-mt-(--seen) scroll-mb-20 overflow-hidden bg-tile ${ring}`;
-const placed = `group absolute block scroll-mt-(--seen) scroll-mb-20 overflow-hidden bg-tile ${ring}`;
+const tile = `group relative block aspect-square scroll-mt-(--seen) scroll-mb-20 overflow-hidden rounded-[2px] bg-tile ${ring}`;
+const placed = `group absolute block scroll-mt-(--seen) scroll-mb-20 overflow-hidden rounded-[2px] bg-tile ${ring}`;
 // A selectable tile: the wrapper is placed and holds the link, which fills it, and the check beside it.
-const filling = `absolute inset-0 block scroll-mt-(--seen) scroll-mb-20 select-none [-webkit-touch-callout:none] ${ring}`;
+const filling = `absolute inset-0 block scroll-mt-(--seen) scroll-mb-20 rounded-[2px] select-none [-webkit-touch-callout:none] ${ring}`;
 
 /** Where the tools of a writer's tile are, from its top: in the corner, or below the 44 px strip of a day's heading. */
-const TOOLS_TOP = 8;
+const TOOLS_TOP = 6;
 const TOOLS_BELOW = 52;
 
 /**
@@ -151,6 +150,20 @@ export function Tile({
   const when = moment ?? item.name ?? "";
   const own = when ? t("timeline.tile", { type, when }) : type;
   const name = item.favorite ? `${own}${t("timeline.favouriteSuffix")}` : own;
+  const toolsTop = check === "top" ? TOOLS_TOP : TOOLS_BELOW;
+  const fits = box === undefined ? "both" : box.height < toolsTop + TOOL + TOOLS_TOP ? null : toolsFor(box.width);
+  const tools = selectable && (over || focused || held);
+  // A favourite's still heart stands where the tools' heart is, and is not drawn while that one is. Beside the `···`
+  // alone it has no room: hidden while the `···` shows. On touch the check takes its corner while anything is selected.
+  const stillHidden = [
+    // Held (the menu open), the `···` shows with no hover.
+    !(tools && fits === "menu")
+      ? ""
+      : held
+        ? "rail:[@media(hover:hover)]:hidden"
+        : "rail:[@media(hover:hover)]:group-hover:hidden rail:[@media(hover:hover)]:group-has-[:focus-visible]:hidden",
+    selectable && selecting ? "[@media(hover:none)]:hidden" : "",
+  ].join(" ");
   const inside = (
     <>
       {item.thumb && failed !== item.version ? (
@@ -160,7 +173,7 @@ export function Tile({
           alt=""
           src={`/t/${item.id}/256?v=${item.version}`}
           onError={() => setFailed(item.version)}
-          className="absolute inset-0 size-full object-cover transition-[filter,transform] duration-200 group-hover:scale-[1.015] group-hover:brightness-[1.06]"
+          className="absolute inset-0 size-full object-cover transition-[filter] duration-200 group-hover:brightness-[1.06]"
         />
       ) : (
         <span className="absolute inset-0 flex min-w-0 flex-col items-center justify-center gap-1 p-1 text-center text-xs text-muted">
@@ -171,30 +184,27 @@ export function Tile({
         </span>
       )}
       {item.duration_ms || item.live_video ? (
-        <span className="pointer-events-none absolute right-[7px] bottom-[7px] flex gap-1">
+        <span className="pointer-events-none absolute right-[7px] bottom-[5px] flex items-center gap-1 text-[11px] font-semibold text-on-badge [text-shadow:0_0_5px_rgb(0_0_0/0.7)]">
           {item.live_video ? (
-            <span className={badge}>
+            <span className="flex [filter:drop-shadow(0_0_3px_rgb(0_0_0/0.65))]">
               <LivePhotoIcon size={14} label={t("timeline.live")} />
             </span>
           ) : null}
-          {item.duration_ms ? (
-            <span className={badge}>
-              <span data-format>{formatDuration(item.duration_ms)}</span>
-            </span>
-          ) : null}
+          {item.duration_ms ? <span data-format>{formatDuration(item.duration_ms)}</span> : null}
         </span>
       ) : null}
-      {item.favorite ? (
+      {item.favorite && !(tools && fits === "both" && toolsDrawn()) ? (
+        // The tools' box and icon: a 14 px heart in the middle of 26. Over a day's strip, which would dim it.
         <svg
           role="img"
           aria-label={t("timeline.favourite")}
-          viewBox="0 0 18 18"
-          width={18}
-          height={18}
-          fill="white"
-          className="pointer-events-none absolute bottom-1 left-1"
+          viewBox="-6 -6 26 26"
+          width={26}
+          height={26}
+          className={`pointer-events-none absolute left-1.5 z-11 text-on-badge [filter:drop-shadow(0_0_3px_rgb(0_0_0/0.65))] ${stillHidden}`}
+          style={{ top: toolsTop }}
         >
-          <path d="M9 15.5S2.5 11.6 2.5 7.2A3.4 3.4 0 0 1 9 5.6a3.4 3.4 0 0 1 6.5 1.6c0 4.4-6.5 8.3-6.5 8.3z" />
+          <HeartIcon size={14} filled />
         </svg>
       ) : null}
     </>
@@ -297,18 +307,14 @@ export function Tile({
     </Link>
   );
   if (!selectable) return linked;
-  const wrapper = `group ${box === undefined ? "relative aspect-square" : "absolute"} overflow-hidden bg-tile`;
-  const toolsTop = check === "top" ? TOOLS_TOP : TOOLS_BELOW;
-  const fits = box === undefined ? "both" : box.height < toolsTop + TOOL + TOOLS_TOP ? null : toolsFor(box.width);
-  // An unselected tile's circle is shown under the pointer or the keyboard's focus; on touch, where nothing hovers, while
-  // anything is selected, and only then does it take a tap: before, a tap anywhere on the tile opens it.
+  const wrapper = `group ${box === undefined ? "relative aspect-square" : "absolute"} overflow-hidden rounded-[2px] bg-tile`;
+  // With a mouse a click on the photo picks it, so a hovering pointer is shown no circle: the check is there for a
+  // screen reader alone. On touch, where nothing hovers, it is shown while anything is selected, and only then does it
+  // take a tap: before, a tap anywhere on the tile opens it.
   // Under a day's heading an empty circle would read as the day's own check, which the user had removed
   // (2026-12-10): there the check is drawn only once the photo is selected.
-  const circle = selected
-    ? "border-accent bg-accent text-on-accent"
-    : check === "below"
-      ? "opacity-0"
-      : "border-on-badge/85 bg-badge/30 opacity-0 group-hover:opacity-100 group-has-[:focus-visible]:opacity-100";
+  const circle = selected ? "border-accent bg-accent text-on-accent" : "border-on-badge/85 bg-badge/30";
+  const drawn = selecting && (selected || check === "top") ? " [@media(hover:none)]:opacity-100" : "";
   return (
     <div
       className={wrapper}
@@ -341,8 +347,8 @@ export function Tile({
     >
       {linked}
       {selected ? (
-        // Selected: a ring inside the tile, over the picture; with the focus, a light line inside the ring.
-        <span className="pointer-events-none absolute inset-0 border-3 border-accent bg-badge/15 group-has-[a:focus-visible]:inset-ring-2 group-has-[a:focus-visible]:inset-ring-on-badge" />
+        // Selected: a ring inside the tile, over the picture, taking no click; with the focus, a second line inside it.
+        <span className="pointer-events-none absolute inset-0 rounded-[2px] border-4 border-accent inset-ring-2 inset-ring-bg group-has-[a:focus-visible]:shadow-[inset_0_0_0_4px_var(--accent)]" />
       ) : null}
       <button
         type="button"
@@ -357,15 +363,15 @@ export function Tile({
           opener.current?.focus({ preventScroll: true });
           onPick?.(item.id, { shift: event.shiftKey });
         }}
-        className={`absolute ${check === "below" ? "top-11" : "top-0"} left-0 flex size-11 items-start justify-start p-2${selecting ? "" : " [@media(hover:none)]:pointer-events-none"}`}
+        className={`absolute ${check === "below" ? "top-11" : "top-0"} left-0 flex size-11 items-start justify-start p-2 ${selecting ? "[@media(hover:hover)]:pointer-events-none" : "pointer-events-none"}`}
       >
         <span
-          className={`flex size-[22px] items-center justify-center rounded-full border-[1.5px] transition-opacity duration-150 ${circle}${selecting && !selected && check !== "below" ? " [@media(hover:none)]:opacity-100" : ""}`}
+          className={`flex size-[22px] items-center justify-center rounded-full border-[1.5px] opacity-0 transition-opacity duration-150 ${circle}${drawn}`}
         >
           {selected ? <CheckIcon size={13} /> : null}
         </span>
       </button>
-      {over || focused || held ? (
+      {tools ? (
         <TileTools item={item} name={own} slug={slug} opener={opener} top={toolsTop} fits={fits} onHold={setHeld} />
       ) : null}
     </div>
@@ -398,7 +404,7 @@ export function Skeleton() {
           band.cells.map((cell) => (
             <div
               key={cell.id}
-              className="absolute bg-tile animate-pulse motion-reduce:animate-none"
+              className="absolute rounded-[2px] bg-tile animate-pulse motion-reduce:animate-none"
               style={{ left: cell.x, top: band.top + cell.y, width: cell.width, height: cell.height }}
             />
           )),

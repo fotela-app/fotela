@@ -1,5 +1,5 @@
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from "@tanstack/react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../../api/queries";
@@ -136,7 +136,11 @@ describe("selecting in the dated timeline", () => {
     expect(selection.anchor()).toBe("m202412n0");
   });
 
-  it("gives every tile its check at the top left, shown under the pointer, the first photo of a day too", async () => {
+  /** The check of a tile and its circle. */
+  const circleOf = (id: string) => checkOf(id).firstElementChild!;
+  const TOUCH_SHOWN = "[@media(hover:none)]:opacity-100";
+
+  it("gives every tile its check at the top left, the first photo of a day too, and shows a hovering pointer no circle", async () => {
     months = [{ month: "2024-12", count: 3 }];
     items = {
       "2024-12": [
@@ -149,14 +153,81 @@ describe("selecting in the dated timeline", () => {
     start();
     await waitFor(() => expect(tiles()).toEqual(["a0", "a1", "b0"]));
     for (const id of ["a0", "a1", "b0"]) {
-      const check = tile(id).parentElement!.querySelector<HTMLElement>("button[aria-pressed]")!;
-      expect(check.className).toContain("top-0");
-      expect(check.firstElementChild!.className).toContain("group-hover:opacity-100");
+      expect(checkOf(id).getAttribute("aria-label")).toMatch(/^Select /);
+      expect(checkOf(id).className).toContain("top-0");
+      expect(circleOf(id).className).toContain("opacity-0");
+      expect(circleOf(id).className).not.toContain("hover:opacity-100");
     }
-    const check = tile("b0").parentElement!.querySelector<HTMLElement>("button[aria-pressed]")!;
-    fireEvent.click(check);
+    fireEvent.click(checkOf("b0"));
     expect(selection.ids()).toEqual(["b0"]);
-    await waitFor(() => expect(check.firstElementChild!.className).toContain("bg-accent"));
+    await waitFor(() => expect(circleOf("b0").className).toContain("bg-accent"));
+    for (const id of ["a0", "a1", "b0"]) expect(checkOf(id).className).toContain("[@media(hover:hover)]:pointer-events-none");
+  });
+
+  it("shows the circles on touch while anything is selected, and takes no tap on them before", async () => {
+    asWriter();
+    start();
+    await waitFor(() => expect(tiles()).toHaveLength(12));
+    const [first, second] = ["m202412n0", "m202412n1"];
+    expect(circleOf(second!).className).not.toContain(TOUCH_SHOWN);
+    expect(checkOf(second!).className.split(" ")).toContain("pointer-events-none");
+    act(() => selection.toggle(first!, items["2024-12"]![0]!));
+    expect(circleOf(second!).className).toContain(TOUCH_SHOWN);
+    expect(checkOf(second!).className.split(" ")).not.toContain("pointer-events-none");
+  });
+
+  it("draws one heart for a favourite, at rest and under the pointer, in the same place", async () => {
+    months = [{ month: "2024-12", count: 1 }];
+    items = { "2024-12": [{ ...entry({ id: "a0", captured: "2024-12-02T10:00:00" }), favorite: true } as ReturnType<typeof entry>] };
+    asWriter();
+    start();
+    await waitFor(() => expect(tiles()).toEqual(["a0"]));
+    const wrapper = tile("a0").parentElement!;
+    const still = () => within(wrapper).queryByRole("img", { name: t("timeline.favourite") });
+    const button = () => within(wrapper).queryByRole("button", { name: /^Favourite / });
+    expect(button()).toBeNull();
+    const rest = still()!;
+    fireEvent.pointerMove(wrapper, { pointerType: "mouse" });
+    expect(still()).toBeNull();
+    expect(button()!.getAttribute("aria-pressed")).toBe("true");
+    expect(button()!.className).not.toContain("opacity-0");
+    expect(button()!.className).toContain("left-1.5");
+    expect(rest.className).toContain("left-1.5");
+    expect(button()!.style.top).toBe(rest.style.top);
+    fireEvent.pointerLeave(wrapper, { pointerType: "mouse" });
+    expect(button()).toBeNull();
+    expect(still()).toBeTruthy();
+    // On touch the check takes the heart's corner while anything is selected.
+    expect(still()!.className).not.toContain("[@media(hover:none)]:hidden");
+    act(() => selection.toggle("a0", items["2024-12"]![0]!));
+    expect(still()!.className).toContain("[@media(hover:none)]:hidden");
+  });
+
+  it("keeps the still heart of a favourite where the tools are not drawn, though they are in the document", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }));
+    months = [{ month: "2024-12", count: 1 }];
+    items = { "2024-12": [{ ...entry({ id: "a0", captured: "2024-12-02T10:00:00" }), favorite: true } as ReturnType<typeof entry>] };
+    asWriter();
+    start();
+    await waitFor(() => expect(tiles()).toEqual(["a0"]));
+    act(() => tile("a0").focus());
+    expect(within(tile("a0").parentElement!).getByRole("img", { name: t("timeline.favourite") })).toBeTruthy();
+  });
+
+  it("fills the heart clicked, and draws no second mark", async () => {
+    const ok = vi.mocked(fetch).getMockImplementation()!;
+    // The operation stays on its way.
+    vi.mocked(fetch).mockImplementation((path, init) => (init?.method === "POST" ? new Promise<Response>(() => {}) : ok(path)));
+    asWriter();
+    start();
+    await waitFor(() => expect(tiles()).toHaveLength(12));
+    const wrapper = tile("m202412n0").parentElement!;
+    fireEvent.pointerMove(wrapper, { pointerType: "mouse" });
+    const heart = within(wrapper).getByRole("button", { name: /^Favourite / });
+    fireEvent.click(heart);
+    await waitFor(() => expect(heart.getAttribute("aria-pressed")).toBe("true"));
+    expect(heart.querySelector("path")!.getAttribute("fill")).toBe("currentColor");
+    expect(within(wrapper).queryByRole("img", { name: t("timeline.favourite") })).toBeNull();
   });
 
   it("gives a reader no check on a tile", async () => {

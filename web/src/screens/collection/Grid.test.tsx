@@ -152,6 +152,17 @@ describe("the collection grid", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe("/favorites/family/a"));
   });
 
+  it("draws both hearts of a favourite below the strip of a day's heading, at the same place", async () => {
+    pages = { "": { items: [{ ...entry("a", "2024-05-02T10:00:00"), favorite: true }], more: false } };
+    start(true);
+    await waitFor(() => expect(tiles()).toEqual(["a"]));
+    const wrapper = document.querySelector<HTMLElement>("[data-asset='a']")!.parentElement!;
+    const top = within(wrapper).getByRole("img", { name: t("timeline.favourite") }).style.top;
+    expect(top).toBe("52px");
+    fireEvent.pointerMove(wrapper, { pointerType: "mouse" });
+    expect(within(wrapper).getByRole("button", { name: /^Favourite / }).style.top).toBe(top);
+  });
+
   it("picks a photo with a click of the mouse and opens the collection's viewer with a double-click, the selection as it was", async () => {
     pages = { "": { items: [entry("a", "2024-05-02T10:00:00"), entry("b", "2024-05-01T10:00:00")], more: false } };
     const router = start(true);

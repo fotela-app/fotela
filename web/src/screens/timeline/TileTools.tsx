@@ -9,25 +9,35 @@ import { Button, DownloadIcon, EllipsisIcon, HeartIcon, NextIcon, TrashIcon } fr
 import { hasCopy } from "../viewer/Download";
 import { OriginalLink } from "../viewer/Stage";
 
-/** A tool's circle, its distance from the tile's edges, and the gap between the two. */
+/** A tool's circle, the room kept between it and the tile's edges, and the gap between the two. */
 export const TOOL = 26;
 const INSET = 8;
 const GAP = 6;
-/** The room the tools need beside a tile's check (whose box is 44 px from the left edge): both, or the menu alone. */
-const BOTH = 44 + TOOL + GAP + TOOL + INSET;
-const ONE = 44 + TOOL + INSET;
+/** Where the `···` stands from the tile's right edge (`right-1.5`), and its menu with it. */
+const EDGE = 6;
+/** The room the tools need: both, or the menu alone. */
+const BOTH = INSET + TOOL + GAP + TOOL + INSET;
+const ONE = INSET + TOOL + INSET;
 
-/** Which tools fit a tile this wide: none on a sliver of a photo, where the check takes the room. */
+/** Where the tools are drawn (`shown`): where a pointer can hover and from the rail's width. */
+export const toolsDrawn = () => typeof window.matchMedia !== "function" || window.matchMedia("(min-width: 600px) and (hover: hover)").matches;
+
+/** Which tools fit a tile this wide: none on a sliver of a photo. */
 export const toolsFor = (width: number): "both" | "menu" | null => (width >= BOTH ? "both" : width >= ONE ? "menu" : null);
 
+// Drawn where a pointer can hover and from the rail's width: a phone has the long press and its selection bar.
 const tool =
-  "flex size-[26px] items-center justify-center rounded-full bg-badge/50 text-on-badge backdrop-blur-[4px] transition-colors hover:bg-badge/70";
+  "absolute hidden size-[26px] items-center justify-center rounded-full text-on-badge transition-[opacity,background-color] hover:bg-badge/70 rail:[@media(hover:hover)]:flex";
+const unshown = "opacity-0 group-hover:opacity-100 group-has-[:focus-visible]:opacity-100";
+// A favourite's heart stays when the pointer leaves, without its disc: as the tile draws it at rest.
+const loves =
+  "[filter:drop-shadow(0_0_3px_rgb(0_0_0/0.65))] group-hover:bg-badge/50 group-hover:[filter:none] group-has-[:focus-visible]:bg-badge/50 group-has-[:focus-visible]:[filter:none]";
 const entry =
   "flex min-h-8 w-full items-center gap-[9px] rounded-[6px] px-[9px] py-[7px] text-left text-sm text-ink no-underline hover:bg-hover focus:bg-hover focus:outline-none";
 
 /**
- * The heart and the `···` of a writer's tile, over its top right corner, `top` px down, and the menu `···` opens: Open,
- * Favourite, Download, Move to trash. Each action is one operation for this one photo. The tile draws these only while
+ * The heart and the `···` of a writer's tile, over its top left and top right corners, `top` px down, and the menu `···`
+ * opens: Open, Favourite, Download, Move to trash. Each action is one operation for this one photo. The tile draws these only while
  * they can be used (`Tile`); `onHold` asks it to keep them while the menu is open, an action is under way, or its error
  * is shown. They are not Tab stops (the grid has one, the tile): Shift+F10 or the menu key on the tile opens the menu.
  */
@@ -105,39 +115,38 @@ export function TileTools({
     trash.mutate(item.id);
   };
 
-  // Drawn where a pointer can hover and from the rail's width: a phone has the long press and its selection bar.
-  const shown = `absolute right-2 hidden gap-1.5 rail:[@media(hover:hover)]:flex ${holding ? "" : "opacity-0 group-hover:opacity-100 group-has-[:focus-visible]:opacity-100"}`;
+  const shown = holding ? "" : unshown;
   return (
     <>
+      {fits === "both" ? (
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-pressed={loved}
+          aria-label={t("timeline.favouriteOf", { name })}
+          title={t("timeline.favourite")}
+          onClick={toggleFavourite}
+          className={`${tool} left-1.5 z-11 ${loved ? loves : `bg-badge/50 ${shown}`}`}
+          style={{ top }}
+        >
+          <HeartIcon size={14} filled={loved} />
+        </button>
+      ) : null}
       {fits === null ? null : (
-        <div className={shown} style={{ top }}>
-          {fits === "both" ? (
-            <button
-              type="button"
-              tabIndex={-1}
-              aria-pressed={loved}
-              aria-label={t("timeline.favouriteOf", { name })}
-              title={t("timeline.favourite")}
-              onClick={toggleFavourite}
-              className={tool}
-            >
-              <HeartIcon size={14} filled={loved} />
-            </button>
-          ) : null}
-          <button
-            ref={more}
-            type="button"
-            tabIndex={-1}
-            aria-haspopup="menu"
-            aria-expanded={open}
-            aria-label={t("timeline.moreOf", { name })}
-            title={t("timeline.more")}
-            onClick={() => setOpen((was) => !was)}
-            className={tool}
-          >
-            <EllipsisIcon size={14} />
-          </button>
-        </div>
+        <button
+          ref={more}
+          type="button"
+          tabIndex={-1}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          aria-label={t("timeline.moreOf", { name })}
+          title={t("timeline.more")}
+          onClick={() => setOpen((was) => !was)}
+          className={`${tool} right-1.5 bg-badge/50 ${shown}`}
+          style={{ top }}
+        >
+          <EllipsisIcon size={14} />
+        </button>
       )}
       {open ? (
         <TileMenu
@@ -211,7 +220,7 @@ function TileMenu({
     // Under the `···` (whose place on the tile is known even where it is not drawn), or above it.
     const below = tile.top + top + TOOL + GAP;
     const above = tile.top + top - GAP - menu.offsetHeight;
-    menu.style.right = `${document.documentElement.clientWidth - tile.right + INSET}px`;
+    menu.style.right = `${document.documentElement.clientWidth - tile.right + EDGE}px`;
     menu.style.top = `${below + menu.offsetHeight > window.innerHeight - INSET && above >= INSET ? above : below}px`;
     menu.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true });
   }, [opener, top]);
