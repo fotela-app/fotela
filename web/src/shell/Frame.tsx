@@ -4,7 +4,7 @@ import { useRef, type ReactNode } from "react";
 import { useReachable } from "../api/client";
 import { useSession } from "../api/queries";
 import { t } from "../i18n";
-import { Button, useSidebar } from "../ui";
+import { Button, ShowSidebar, useNoToolbar, useSidebar } from "../ui";
 import { BatchResult, useEscapeClears } from "../organise/SelectionBar";
 import { PhoneTabs } from "./PhoneTabs";
 import { useAdministrator } from "./SettingsFrame";
@@ -24,7 +24,8 @@ export function Frame({ nav, foot, children }: { nav: ReactNode; foot?: ReactNod
   const lookOnly = session?.look_only === true;
   const administrator = useAdministrator();
   const client = useQueryClient();
-  const { shown } = useSidebar();
+  const { shown, room } = useSidebar();
+  const bare = useNoToolbar();
   useEscapeClears();
   const content = useRef<HTMLDivElement>(null);
   return (
@@ -62,6 +63,12 @@ export function Frame({ nav, foot, children }: { nav: ReactNode; foot?: ReactNod
           <Button onClick={() => void client.refetchQueries({ type: "active" })}>{t("common.tryAgain")}</Button>
         </output>
       )}
+      {/* A page without a toolbar must not lose the way to the other pages. */}
+      {bare && !shown ? (
+        <div className="pointer-events-none sticky top-0 z-20 flex h-13 items-center px-2.5 *:pointer-events-auto max-rail:hidden rail:pl-4">
+          <ShowSidebar room={room} />
+        </div>
+      ) : null}
       <div id="content" ref={content} tabIndex={-1} className="min-w-0 pb-[calc(3.5rem+env(safe-area-inset-bottom))] outline-none rail:pb-0">
         {children}
       </div>

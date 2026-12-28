@@ -8,8 +8,10 @@ import type { ReactNode } from "react";
 export function CollectionFacts({ facts, wrap = false }: { facts: ReadonlyArray<ReactNode>; wrap?: boolean }) {
   const said = facts.filter((one) => one !== null && one !== undefined && one !== false && one !== "");
   if (said.length === 0) return null;
+  // A line that is cut says the whole of it in its tooltip, where every fact is text.
+  const whole = !wrap && said.every((one) => typeof one === "string") ? said.join(" · ") : undefined;
   return (
-    <p data-format data-facts className={`m-0 ${wrap ? "text-sm break-words text-muted" : "truncate"}`}>
+    <p data-format data-facts title={whole} className={`m-0 ${wrap ? "text-sm break-words text-muted" : "truncate"}`}>
       {said.map((fact, index) => (
         // The facts are in an order the screen fixes, and are not moved.
         // oxlint-disable-next-line react/no-array-index-key

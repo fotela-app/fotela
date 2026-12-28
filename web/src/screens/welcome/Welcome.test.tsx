@@ -245,7 +245,7 @@ describe("the first-run wizard", () => {
     expect(screen.queryByRole("heading", { name: "Bring your photos in" })).toBeNull();
   });
 
-  it("leads from Set up in the top bar to the wizard under --no-login, which asks for no photos then", async () => {
+  it("leads from Set up in the sidebar to the wizard under --no-login, which asks for no photos then", async () => {
     const server = fake({ noLogin: true, libraries: [{ slug: "family", name: "Family" }] });
     open("/photos/family", server);
     await screen.findByText("timeline family");

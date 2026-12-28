@@ -48,7 +48,7 @@ export function Scrubber({
   rows: readonly Row[];
   total: number;
   listTop: number;
-  /** Where the photos start being seen, from the top of the window: under the top bar and the toolbar. */
+  /** Where the photos start being seen, from the top of the window: under the toolbar. */
   top: number;
   onGo: (month: string) => void;
 }) {

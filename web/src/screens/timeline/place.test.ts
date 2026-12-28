@@ -91,7 +91,7 @@ describe("the anchor", () => {
     ]);
   });
 
-  it("is the first row whose bottom is below the top bar", () => {
+  it("is the first row whose bottom is below the toolbar", () => {
     // Scrolled by 100 with a bar of 64: the line is at 164, inside the second band (140–240).
     expect(anchorOf(rows, 100, 64)).toEqual({ key: "2024-03/d1/1", month: "2024-03", top: 40, bottom: 140, placeholder: false, id: "c" });
     // A bottom exactly on the line is not below it.

@@ -523,6 +523,31 @@ describe("hiding the sidebar", () => {
     expect(window.localStorage.getItem("fotela.sidebar")).not.toBe("hidden");
   });
 
+  it("can be shown on a page that has no toolbar", async () => {
+    windowOf(820);
+    open("/nothing-here", world());
+    fireEvent.click(await screen.findByRole("button", { name: "Show sidebar" }));
+    expect(hidden()).toBe(false);
+  });
+
+  it("stays open over the page while the address's search changes, closes on a link to the page shown, and leaves Escape to an open dialog", async () => {
+    windowOf(820);
+    const { router } = open("/more", world());
+    fireEvent.click(await screen.findByRole("button", { name: "Show sidebar" }));
+    await act(() => router.navigate({ to: "/more", search: { library: "family" }, replace: true }));
+    expect(hidden()).toBe(false);
+    const dialog = document.body.appendChild(document.createElement("dialog"));
+    dialog.setAttribute("open", "");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(hidden()).toBe(false);
+    dialog.remove();
+    fireEvent.click(within(sidebar()).getByRole("link", { name: "Library" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/photos/family"));
+    fireEvent.click(screen.getByRole("button", { name: "Show sidebar" }));
+    fireEvent.click(within(sidebar()).getByRole("link", { name: "Library" }));
+    expect(hidden()).toBe(true);
+  });
+
   it("is of the settings' own sidebar too, with the way back to the photos in it", async () => {
     windowOf(1440);
     open("/settings/account", world());

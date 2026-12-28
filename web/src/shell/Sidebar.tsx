@@ -1,5 +1,5 @@
 import { Link, useRouterState } from "@tanstack/react-router";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { useSession } from "../api/queries";
 import { t } from "../i18n";
 import { Mark, showSidebar, SidebarIcon, toggleSidebar, useSidebar } from "../ui";
@@ -13,14 +13,27 @@ import { useCurrentLibrary } from "./useCurrentLibrary";
  */
 export function Sidebar({ children, foot }: { children: ReactNode; foot?: ReactNode }) {
   const { shown, room } = useSidebar();
-  const address = useRouterState({ select: (state) => state.location.href });
+  // The path alone: the timeline writes its place into the rest of the address by itself.
+  const path = useRouterState({ select: (state) => state.location.pathname });
   const over = shown && !room;
-  // Each address arrived at, and the room for it beside the page, closes what was open over the page.
-  useEffect(() => showSidebar(false, false), [address, room]);
+  const box = useRef<HTMLElement>(null);
+  // A link followed closes it, the one to the page shown too, which changes no path.
+  useEffect(() => {
+    const aside = box.current;
+    if (aside === null) return;
+    const followed = (event: MouseEvent) => {
+      if (event.target instanceof Element && event.target.closest("a") !== null) showSidebar(false, false);
+    };
+    aside.addEventListener("click", followed);
+    return () => aside.removeEventListener("click", followed);
+  }, []);
+  // Each page arrived at, and the room for it beside the page, closes what was open over the page.
+  useEffect(() => showSidebar(false, false), [path, room]);
   useEffect(() => {
     if (!over) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      // An open dialog is over the sidebar, and takes Escape for itself.
+      if (event.key !== "Escape" || event.defaultPrevented || document.querySelector("dialog[open]") !== null) return;
       // Taken here: the selection, which Escape also clears, stays.
       event.preventDefault();
       toggleSidebar(false, false);
@@ -30,10 +43,12 @@ export function Sidebar({ children, foot }: { children: ReactNode; foot?: ReactN
   }, [over]);
   return (
     <>
-      {over ? <div aria-hidden="true" onPointerDown={() => showSidebar(false, false)} className="fixed inset-0 z-40 bg-scrim/40" /> : null}
+      {over ? <div aria-hidden="true" onPointerDown={() => showSidebar(false, false)} className="fixed inset-0 z-40 bg-scrim/40 max-rail:hidden" /> : null}
       <aside
         data-sidebar
-        className={`fixed inset-y-0 left-0 z-40 hidden w-59 flex-col border-r-[0.5px] border-line bg-sidebar transition-[translate,visibility] duration-280 ease-[cubic-bezier(0.2,0.8,0.2,1)] rail:flex ${shown ? "" : "invisible -translate-x-full"} ${over ? "shadow-panel" : ""}`}
+        ref={box}
+        // `visibility` is in the transition only on the way out: shown, it takes the focus at once.
+        className={`fixed inset-y-0 left-0 z-40 hidden w-59 flex-col border-r-[0.5px] border-line bg-sidebar duration-280 ease-[cubic-bezier(0.2,0.8,0.2,1)] rail:flex ${shown ? "transition-[translate]" : "invisible -translate-x-full transition-[translate,visibility]"} ${over ? "shadow-panel" : ""}`}
       >
         <div className="flex h-13 flex-none items-center gap-2 pr-2.5 pl-4.5">
           <Link to="/" className="mr-auto flex min-w-0 items-center gap-2 no-underline">

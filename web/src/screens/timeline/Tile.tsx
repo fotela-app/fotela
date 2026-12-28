@@ -207,8 +207,8 @@ export function Tile({
     const pressed = pointer.current;
     pointer.current = null;
     if (!selectable || event.detail === 0 || event.ctrlKey || event.metaKey) return;
-    // A pointer's click whose press began elsewhere, the page having moved under a finger (the phone's selection bar
-    // taking the top bar's place as a long press selects): it is not this tile's.
+    // A pointer's click whose press began elsewhere, the page having moved under a finger as a long press selected:
+    // it is not this tile's.
     if (pressed === null) {
       event.preventDefault();
       return;

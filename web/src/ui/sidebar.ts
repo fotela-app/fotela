@@ -1,6 +1,6 @@
 // Whether the sidebar is shown. Beside the page (900 px and wider) that is kept in the browser; below, it opens over the
 // page for a moment, and is hidden at first whatever was kept.
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from "react";
 
 const KEY = "fotela.sidebar";
 const ROOM = "(min-width: 900px)";
@@ -57,7 +57,30 @@ export function showSidebar(shown: boolean, room: boolean): void {
       // Not kept: it holds for this page.
     }
   } else over = shown;
+  tell();
+}
+
+function tell(): void {
   for (const listener of listeners) listener();
+}
+
+let toolbars = 0;
+
+/** A page's toolbar is here: it holds the button that shows the sidebar. */
+export function useToolbarHere(): void {
+  useLayoutEffect(() => {
+    toolbars += 1;
+    tell();
+    return () => {
+      toolbars -= 1;
+      tell();
+    };
+  }, []);
+}
+
+/** Whether the page has no toolbar (some screens, a loading page, an error): the frame then has that button itself. */
+export function useNoToolbar(): boolean {
+  return useSyncExternalStore(subscribe, () => toolbars === 0);
 }
 
 /** The buttons that show and hide it take each other's place: the focus goes from the one pressed to the other. */
