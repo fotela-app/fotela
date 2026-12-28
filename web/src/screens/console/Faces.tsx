@@ -61,7 +61,7 @@ export function FacesSetting({ slug, name }: { slug: string; name: string }) {
               aria-label={t("faces.finding", { done: state.progress.done, total: state.progress.total })}
             />
             {state.waiting !== undefined ? (
-              <p data-format className="text-sm text-muted">
+              <p data-format className="text-xs text-muted">
                 <PhotosWait why={state.waiting} />
               </p>
             ) : null}

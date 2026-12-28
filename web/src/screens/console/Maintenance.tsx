@@ -15,7 +15,7 @@ const nameOf = (slug: string, libraries: Library[]) => libraries.find((one) => o
 function VerifyFound({ found, libraries }: { found: VerifyFinding; libraries: Library[] }) {
   return (
     <>
-      <span className="text-sm text-muted">
+      <span className="text-xs text-muted">
         <span className={found.level === "error" ? "text-danger" : undefined}>{found.level === "error" ? t("jobs.levelError") : t("jobs.levelWarning")}</span>
         {" · "}
         <span translate="no">{nameOf(found.library, libraries)}</span>
@@ -31,7 +31,7 @@ function VerifyFound({ found, libraries }: { found: VerifyFinding; libraries: Li
 function TrashFound({ found, libraries }: { found: TrashFinding; libraries: Library[] }) {
   return (
     <>
-      <span translate="no" className="text-sm text-muted">
+      <span translate="no" className="text-xs text-muted">
         {nameOf(found.library, libraries)}
       </span>
       <Said className="break-all">{found.locator}</Said>
@@ -180,7 +180,7 @@ function EmptyTrash({ jobs, libraries }: { jobs: Jobs; libraries: Library[] }) {
               <p className="text-muted">{t("maintenance.nothing")}</p>
             </Row>
           ) : (
-            <ul className="divide-y divide-line">
+            <Rows list>
               {shown.map((one) => (
                 <li key={one.slug}>
                   <Row
@@ -195,7 +195,7 @@ function EmptyTrash({ jobs, libraries }: { jobs: Jobs; libraries: Library[] }) {
                   />
                 </li>
               ))}
-            </ul>
+            </Rows>
           )}
           {answer.refused !== undefined ? (
             <Row tone="attention" icon={<AlertIcon />}>
@@ -217,7 +217,7 @@ function EmptyTrash({ jobs, libraries }: { jobs: Jobs; libraries: Library[] }) {
             </Row>
           ) : (
             <Row>
-              <Button variant="bad" className="min-h-11 px-3 text-sm rail:min-h-9" disabled={answer.refused !== undefined} onClick={() => setAsking(true)}>
+              <Button variant="bad" disabled={answer.refused !== undefined} onClick={() => setAsking(true)}>
                 {t("maintenance.emptyNow")}
               </Button>
             </Row>

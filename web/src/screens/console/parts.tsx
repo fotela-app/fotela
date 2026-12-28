@@ -93,7 +93,7 @@ export function useEncrypted(): boolean {
 
 /** Said instead of a change to what is fixed. */
 export function FixedNote() {
-  return <p className="text-sm text-muted">{t("jobs.fixed")}</p>;
+  return <p className="text-xs text-muted">{t("jobs.fixed")}</p>;
 }
 
 /** A refusal of the password itself: the field is emptied and focused, and what else was typed stays. */
@@ -238,7 +238,7 @@ export function JobRunning({ running, label }: { running: Running; label: string
     <div className="flex w-full min-w-0 flex-col gap-2">
       <progress aria-label={label} className={`${progressBar} w-full`} {...(known ? { value: Math.min(done, total), max: total } : {})} />
       {known ? (
-        <p className="text-sm text-muted">
+        <p className="text-xs text-muted">
           <span data-format>{t("jobs.progressOf", { done: formatNumber(done), total: formatNumber(total) })}</span>
         </p>
       ) : null}
@@ -265,7 +265,7 @@ export function JobEnded<F>({
         <h3 className="font-semibold">{title}</h3>
         <Pill tone={ended.ok ? "ok" : "attention"}>{ended.ok ? t("jobs.completed") : t("jobs.notCompleted")}</Pill>
       </div>
-      <p className="text-sm text-muted">
+      <p className="text-xs text-muted">
         {t("jobs.finished")} <Moment iso={ended.finished} />
       </p>
       <p className="break-words text-sm">
@@ -273,7 +273,7 @@ export function JobEnded<F>({
       </p>
       {found.length > 0 ? (
         <Disclosure summary={t("jobs.findingsCount", { count: found.length })}>
-          {found.length >= MAX_FINDINGS ? <p className="text-sm text-muted">{t("jobs.findingsShown", { shown: found.length })}</p> : null}
+          {found.length >= MAX_FINDINGS ? <p className="text-xs text-muted">{t("jobs.findingsShown", { shown: found.length })}</p> : null}
           <ul className="flex flex-col">
             {found.map((one, index) => (
               <li key={index} className="flex min-w-0 flex-col gap-0.5 border-b border-line py-2 text-sm last:border-b-0">
@@ -316,7 +316,7 @@ const busy = (running: Running): string =>
 export function Busy({ jobs, shown }: { jobs: Jobs | undefined; shown: JobKind[] }) {
   const running = jobs?.running;
   if (running === undefined || shown.includes(running.kind as JobKind)) return null;
-  return <p className="rounded-xl bg-warn px-4 py-3 text-warn-ink">{busy(running)}</p>;
+  return <p className="rounded-[11px] bg-warn px-3.5 py-2.5 text-warn-ink">{busy(running)}</p>;
 }
 
 /** A library's name, and its short name beside it when the two differ. */

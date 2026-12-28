@@ -38,7 +38,7 @@ function useRested(value: string): string {
 function Choice({ checked, onChoose, title, hint, disabled = false }: { checked: boolean; onChoose: () => void; title: string; hint: string; disabled?: boolean }) {
   const id = useId();
   return (
-    <label className="flex min-w-0 cursor-pointer gap-3 rounded-xl border border-line p-3 has-checked:border-accent has-checked:bg-tint has-disabled:cursor-default has-disabled:opacity-60">
+    <label className="flex min-w-0 cursor-pointer gap-3 rounded-[11px] border border-line p-3 has-checked:border-accent has-checked:bg-tint has-disabled:cursor-default has-disabled:opacity-60">
       <input
         type="radio"
         name="restore-way"
@@ -231,9 +231,7 @@ function CopyForm({
       ) : null}
       {intoStorage ? (
         <div className="flex min-w-0 flex-col items-start gap-1.5">
-          <span className="font-semibold">
-            {t("restore.keepPhotos")}
-          </span>
+          <span className="font-medium">{t("restore.keepPhotos")}</span>
           <Segmented
             label={t("restore.keepPhotos")}
             describedBy={keep}

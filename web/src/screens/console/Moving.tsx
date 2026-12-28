@@ -20,6 +20,7 @@ import {
   DownloadIcon,
   Field,
   FileIcon,
+  goLink,
   Group,
   HeartIcon,
   inputClass,
@@ -49,9 +50,6 @@ const EDITED = "an edited copy; the original comes along";
 
 type Running = NonNullable<MigrateState["running"]>;
 type Last = NonNullable<MigrateState["last"]>;
-
-const goLink =
-  "inline-flex min-h-11 items-center justify-center rounded border border-accent bg-accent px-4 font-semibold text-on-accent hover:brightness-110";
 
 function ChooseDialog({
   source,
@@ -197,7 +195,7 @@ function Start({ sources, loginOff, onChoose }: { sources: MigrateState["sources
 /** Which move this is: the service, the folder and the library it goes into. */
 function Job({ service, folder, library }: { service: string; folder: string; library: string }) {
   return (
-    <p className="break-all px-1 text-sm text-muted" translate="no">
+    <p className="break-all px-1 text-xs text-muted" translate="no">
       {t("moving.job", { service, folder, library })}
     </p>
   );
@@ -247,7 +245,7 @@ function Underway({
             className={`${progressBar} w-full`}
             {...(counted ? { value: Math.min(progress.done, progress.total), max: progress.total } : {})}
           />
-          <p className="flex flex-wrap justify-between gap-x-3 text-sm text-muted">
+          <p className="flex flex-wrap justify-between gap-x-3 text-xs text-muted">
             {running.apply ? (
               <>
                 <span data-format>{progress.step === "files" ? t("moving.read", { size: formatBytes(running.bytes_read) }) : ""}</span>
@@ -263,7 +261,7 @@ function Underway({
         </div>
         {refusal}
       </StatusCard>
-      {running.apply ? <p className="px-1 text-sm text-muted">{t("moving.meanwhile")}</p> : <p className="px-1 text-sm text-muted">{t("moving.leave")}</p>}
+      {running.apply ? <p className="px-1 text-xs text-muted">{t("moving.meanwhile")}</p> : <p className="px-1 text-xs text-muted">{t("moving.leave")}</p>}
     </>
   );
 }
@@ -273,7 +271,7 @@ function Count({ icon, label, hint, count, strong = false }: { icon: ReactNode; 
   if (count === 0) return null;
   return (
     <Row icon={icon} label={label} hint={hint}>
-      <span className={strong ? "font-semibold" : ""} data-format>
+      <span className={strong ? "font-semibold" : "text-muted"} data-format>
         {formatNumber(count)}
       </span>
     </Row>
@@ -308,7 +306,7 @@ function ComesAlong({ report }: { report: MigrateReport }) {
 }
 
 function More({ count }: { count: number }) {
-  return count > 0 ? <p className="text-sm text-muted">{t("moving.more", { count })}</p> : null;
+  return count > 0 ? <p className="text-xs text-muted">{t("moving.more", { count })}</p> : null;
 }
 
 function WhichAlbums({ titles }: { titles: MigrateReport["albums"]["new"] }) {
@@ -332,7 +330,7 @@ function StaysOut({ report, source }: { report: MigrateReport; source: string })
   const hint = (text: string) => (applied ? undefined : text);
   const counts = [files.already_there, files.another_copy, files.in_trash, files.purged, ...files.left_out.map((one) => one.files)];
   const foot = applied ? t("moving.doneFoot") : t("moving.checkFoot");
-  if (counts.every((count) => count === 0)) return <p className="max-w-[62ch] px-1 text-sm text-muted">{foot}</p>;
+  if (counts.every((count) => count === 0)) return <p className="max-w-[68ch] px-1 text-xs text-muted">{foot}</p>;
   return (
     <Group title={applied ? t("moving.stayedOut") : t("moving.staysOut")} foot={foot}>
       <Rows>
@@ -387,14 +385,14 @@ function WorthALook({ report, library }: { report: MigrateReport; library: strin
               to="/settings/$section"
               params={{ section: "time-zones" }}
               search={{ library }}
-              className="flex min-h-12 min-w-0 items-center gap-3.5 bg-warn px-4 py-2.5 text-warn-ink hover:brightness-95"
+              className="flex min-h-12 min-w-0 items-center gap-3 bg-warn px-3.5 py-1.75 text-warn-ink hover:brightness-95 focus-visible:-outline-offset-2 rail:pointer-fine:min-h-10.5"
             >
               <span className="flex">
                 <ClockIcon />
               </span>
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <span data-format>{t("moving.noZone", { count: tagged })}</span>
-                <span className="text-sm">{t(zones)}</span>
+                <span className="text-xs">{t(zones)}</span>
               </span>
               <span className="flex">
                 <NextIcon size={16} />
@@ -465,7 +463,7 @@ function Ended({
         <StatusCard tone="attention" icon={<AlertIcon size={24} />} title={t("moving.refused")} detail={<Said>{last.refused}</Said>} action={choose}>
           {refusal}
         </StatusCard>
-        <p className="px-1 text-sm text-muted">
+        <p className="px-1 text-xs text-muted">
           <Elsewhere />
         </p>
       </>

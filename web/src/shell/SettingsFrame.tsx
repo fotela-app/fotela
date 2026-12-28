@@ -22,10 +22,10 @@ import { formatNumber, t } from "../i18n";
 import { backupState } from "./BackupLine";
 import { useCurrentLibrary } from "./useCurrentLibrary";
 
+// A row as the photos' sidebar draws it (`SideNav`, which imports this file): 28 px, 44 for a finger.
 const link =
-  "group flex min-h-11 min-w-0 items-center gap-3 rounded-lg px-2.5 hover:bg-hover aria-[current=page]:bg-surface aria-[current=page]:font-semibold aria-[current=page]:shadow-raised";
-const tile =
-  "flex size-7 flex-none items-center justify-center rounded-lg bg-field text-ink group-aria-[current=page]:bg-accent group-aria-[current=page]:text-on-accent";
+  "group flex min-h-11 min-w-0 items-center gap-2 rounded-[7px] px-2 no-underline hover:bg-hover focus-visible:-outline-offset-2 aria-[current=page]:bg-pressed aria-[current=page]:font-semibold rail:pointer-fine:min-h-7";
+const tile = "flex w-5 flex-none justify-center text-accent";
 // The section is what is current, whichever library the address names.
 const here = { includeSearch: false };
 
@@ -119,23 +119,24 @@ export function SettingsLinks({ level = 2 }: { level?: 2 | 3 }) {
   const administrator = useAdministrator();
   const states = useStates(administrator);
   const Heading = level === 2 ? "h2" : "h3";
-  const heading = "px-2.5 pt-4 pb-1 text-xs font-semibold text-muted first:pt-0";
+  const heading = "px-2 pt-4 pb-1 text-xs font-semibold text-muted first:pt-0";
   const yours = account !== undefined || (readable && flaggedTotal > 0);
   return (
     <div className="flex flex-col">
       {yours ? (
         <>
           <Heading className={heading}>{t("shell.you")}</Heading>
-          <ul className="flex flex-col gap-0.5">
+          <ul className="flex flex-col">
             {account ? (
               <>
-                <SectionLink section="account" name={t("shell.yourAccount")} icon={<PersonIcon size={16} />} />
-                <SectionLink section="devices" name={t("shell.devices")} icon={<PhoneIcon size={16} />} />
+                <SectionLink section="account" name={t("shell.yourAccount")} icon={<PersonIcon size={18} />} />
+                <SectionLink section="devices" name={t("shell.devices")} icon={<PhoneIcon size={18} />} />
               </>
             ) : null}
             {readable && flaggedTotal > 0 ? (
-              <SectionLink section="time-zones" name={t("shell.timeZones")} icon={<ClockIcon size={16} />}>
-                <span data-format className="text-sm text-muted">
+              <SectionLink section="time-zones" name={t("shell.timeZones")} icon={<ClockIcon size={18} />}>
+                {/* On the current row's ground muted text is too faint: the row's own ink. */}
+                <span data-format className="text-xs font-normal text-muted group-aria-[current=page]:text-ink">
                   {formatNumber(flaggedTotal)}
                 </span>
               </SectionLink>
@@ -146,9 +147,9 @@ export function SettingsLinks({ level = 2 }: { level?: 2 | 3 }) {
       {administrator ? (
         <>
           <Heading className={heading}>{t("shell.thisServer")}</Heading>
-          <ul className="flex flex-col gap-0.5">
+          <ul className="flex flex-col">
             {ADMINISTRATORS.map(([section, name, Icon]) => (
-              <SectionLink key={section} section={section} name={t(name)} icon={<Icon size={16} />} state={states[section]} />
+              <SectionLink key={section} section={section} name={t(name)} icon={<Icon size={18} />} state={states[section]} />
             ))}
           </ul>
         </>
@@ -160,7 +161,7 @@ export function SettingsLinks({ level = 2 }: { level?: 2 | 3 }) {
 /** The link to the licences of what the page is made of. */
 export function NoticesLink() {
   return (
-    <a href={notices} target="_blank" rel="noopener" className="flex min-h-11 items-center rounded px-2.5 text-xs text-muted underline-offset-3 hover:text-ink hover:underline">
+    <a href={notices} target="_blank" rel="noopener" className="flex min-h-11 items-center rounded-[7px] px-2 text-xs rail:pointer-fine:min-h-7 text-muted underline-offset-3 hover:text-ink hover:underline">
       {t("shell.notices")}
     </a>
   );
@@ -179,7 +180,7 @@ export function SettingsNav() {
     </>
   );
   return (
-    <nav aria-label={t("shell.settings")} className="flex flex-col gap-3">
+    <nav aria-label={t("shell.settings")} className="flex flex-col gap-4">
       {library ? (
         <Link to="/photos/$slug" params={{ slug: library.slug }} className={row}>
           {back}

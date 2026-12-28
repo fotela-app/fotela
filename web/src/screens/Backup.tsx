@@ -237,14 +237,14 @@ function Settings({ answer, fixed, putting, onChange }: { answer: BackupAnswer; 
     <Rows>
       <Row icon={<FolderIcon />} label={t("backup.folder")} hint={fixed ? <FixedNote /> : undefined}>
         {set ? (
-          <span translate="no" className="min-w-0 break-all">
+          <span translate="no" className="min-w-0 break-all text-muted">
             {answer.dir}
           </span>
         ) : (
           <span className="text-muted">{t("backup.folderKinds")}</span>
         )}
         {set && !fixed && answer.settable && answer.running === undefined ? (
-          <Button variant="bare" aria-label={t("backup.changeFolder")} className="-my-2 -mr-3 min-h-11 flex-none px-3 rail:min-h-9" disabled={putting} onClick={onChange}>
+          <Button variant="bare" aria-label={t("backup.changeFolder")} className="-my-2 -mr-3 flex-none" disabled={putting} onClick={onChange}>
             {t("backup.change")}
           </Button>
         ) : null}
@@ -285,12 +285,12 @@ function Problems({ last, libraries }: { last: NonNullable<BackupAnswer["last"]>
   if (problems.length === 0) return null;
   return (
     <Disclosure summary={t("backup.showFiles")}>
-      {count > problems.length ? <p className="text-sm text-muted">{t("backup.problemsShown", { shown: problems.length, count })}</p> : null}
+      {count > problems.length ? <p className="text-xs text-muted">{t("backup.problemsShown", { shown: problems.length, count })}</p> : null}
       <ul className="flex flex-col">
         {problems.map((problem, index) => (
           <li key={index} className="flex min-w-0 flex-col gap-0.5 border-b border-line py-2 text-sm last:border-b-0">
             {problem.library !== undefined ? (
-              <span className="text-sm text-muted">
+              <span className="text-xs text-muted">
                 <LibraryName slug={problem.library} libraries={libraries} />
               </span>
             ) : null}
@@ -307,7 +307,7 @@ function Problems({ last, libraries }: { last: NonNullable<BackupAnswer["last"]>
 
 function LeftOut({ slugs, libraries }: { slugs: string[]; libraries: Library[] }) {
   return (
-    <p className="break-words rounded-xl bg-warn px-4 py-3 text-warn-ink">
+    <p className="break-words rounded-[11px] bg-warn px-3.5 py-2.5 text-warn-ink">
       {t("backup.notCovered")}{" "}
       {slugs.map((slug, index) => (
         <span key={slug}>

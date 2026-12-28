@@ -125,7 +125,6 @@ function Scan({ library, jobs, scan }: { library: LibraryCounts; jobs: Jobs | un
           <Row icon={<RefreshIcon />} label={t("libraries.scan")} hint={t("libraries.scanLead")}>
             <Button
               disabled={scan.isPending}
-              className="min-h-11 px-3 text-sm rail:min-h-9"
               aria-label={t("libraries.scanName", { name: library.name })}
               onClick={() => scan.mutate({ slug: library.slug, full, accept_empty: acceptEmpty })}
             >
@@ -164,7 +163,7 @@ function Counts({ library }: { library: LibraryCounts }) {
     [t("server.journal"), library.journal_seq],
   ];
   return (
-    <dl className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
+    <dl className="flex flex-wrap gap-x-5 gap-y-1 text-xs">
       {counts.map(([term, value]) => (
         <div key={term} className="flex gap-1.5">
           <dt className="text-muted">{term}</dt>
@@ -220,7 +219,7 @@ export function Libraries() {
               <output className="text-muted empty:sr-only">{notice}</output>
             </StatusCard>
             <Busy jobs={jobs} shown={["scan"]} />
-            <ul className="flex flex-col gap-4">
+            <ul className="flex flex-col gap-5.5">
               {state.libraries.map((library) => {
                 const outside = external.has(library.slug);
                 return (
@@ -247,7 +246,7 @@ export function Libraries() {
                         }
                       >
                         {known.some((one) => one.slug === library.slug) ? (
-                          <Button className="min-h-11 px-3 text-sm rail:min-h-9" aria-label={t("access.title", { library: library.name })} onClick={() => setSharing(library.slug)}>
+                          <Button aria-label={t("access.title", { library: library.name })} onClick={() => setSharing(library.slug)}>
                             <SharedIcon size={16} />
                             {t("access.shareButton")}
                           </Button>
@@ -258,7 +257,7 @@ export function Libraries() {
                       </Row>
                       {outside ? (
                         <>
-                          <Row icon={<FolderIcon />} label={<span className="text-sm text-muted">{encrypted ? t("libraries.externalNotEncrypted") : t("libraries.external")}</span>} />
+                          <Row icon={<FolderIcon />} label={<span className="text-xs text-muted">{encrypted ? t("libraries.externalNotEncrypted") : t("libraries.external")}</span>} />
                           <Scan library={library} jobs={jobs} scan={scan} />
                         </>
                       ) : null}
@@ -268,7 +267,7 @@ export function Libraries() {
                 );
               })}
             </ul>
-            <p className="-mt-3 max-w-[62ch] px-1 text-sm text-muted">{t("libraries.lead")}</p>
+            <p className="-mt-3.5 max-w-[68ch] px-1 text-xs text-muted">{t("libraries.lead")}</p>
             {shared !== undefined ? <LibraryShareDialog library={shared} onClose={() => setSharing(null)} /> : null}
             {creating ? <CreateDialog onClose={() => setCreating(false)} onCreated={setNotice} /> : null}
           </>

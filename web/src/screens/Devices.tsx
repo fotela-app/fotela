@@ -66,7 +66,7 @@ export function Devices() {
           foot={intro}
           action={
             adding.kind === "code" || phone !== undefined ? undefined : (
-              <Button ref={addButton} className="min-h-11 px-3 rail:min-h-9" onClick={add}>
+              <Button ref={addButton} className="ml-auto" onClick={add}>
                 <AddIcon />
                 {t("devices.add")}
               </Button>
@@ -97,8 +97,6 @@ export function Devices() {
                     hint={<span data-format>{message}</span>}
                   >
                     <Button
-                      variant="plain"
-                      className="min-h-11 px-3 text-sm rail:min-h-9"
                       disabled={busy}
                       aria-label={t("devices.revokeNamed", { name: device.name })}
                       onClick={() => revoke.mutate(device.device_id)}
