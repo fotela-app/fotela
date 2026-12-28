@@ -55,7 +55,7 @@ function Entry({ icon, term, setting, hint, children }: { icon: ReactNode; term:
 }
 
 /** The flags the server was started with that set where it listens, in the order of the form. */
-export function flagsOf(state: ServerState): string[] {
+function flagsOf(state: ServerState): string[] {
   const flags = [state.listen, state.origins, state.trust_proxy, state.share_listen, state.share_origins].flatMap((setting) => (setting.from === "flag" && setting.flag !== undefined ? [setting.flag] : []));
   return [...new Set(flags)];
 }
