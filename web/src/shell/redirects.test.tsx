@@ -74,7 +74,7 @@ describe("an administrator's address", () => {
     ["/settings/account", "More", "/more"],
     ["/settings/time-zones?library=trips", "Account settings", "/settings/account?library=trips"],
     ["/admin/backup", "Administration", "/admin"],
-    ["/admin/libraries/family", "Administration", "/admin"],
+    ["/admin/libraries/family", "Libraries", "/admin/libraries"],
     ["/admin/imports/last?library=trips", "Administration", "/admin?library=trips"],
   ])("%s leads back to %s on a phone", async (path, name, href) => {
     openAt(path, { "GET /api/admin/server": { body: serverState() } });

@@ -1,18 +1,17 @@
-// Settings → Libraries: every library with its counts, creating one, and scanning an external one.
+// /admin/libraries: the libraries in two groups, each row leading to its page, and creating one.
 import { Link } from "@tanstack/react-router";
-import { type FormEvent, useRef, useState } from "react";
-import { useBackup, useCreateLibrary, useLibraries, useJobs, useScan, useServerState } from "../../api/queries";
-import type { Jobs, LibraryCounts, ScanFinding } from "../../api/shapes";
-import { formatBytes, formatNumber, t } from "../../i18n";
+import { type FormEvent, useId, useRef, useState } from "react";
+import { useBackup, useCreateLibrary, useServerState } from "../../api/queries";
+import type { LibraryCounts } from "../../api/shapes";
+import { formatBytes, t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
 import { FolderInput } from "../../shell/FolderInput";
+import { RowLink } from "../../shell/RowLink";
 import { useAdministrator } from "../../shell/SettingsFrame";
-import { AddIcon, Button, Dialog, DriveIcon, Field, FolderIcon, inputClass, PhotosIcon, Pill, RefreshIcon, Row, Rows, SharedIcon, StatusCard, Switch } from "../../ui";
-import { LibraryShareDialog } from "../../sharing/LibraryShareDialog";
-import { FacesSetting } from "./Faces";
-import { Busy, ConsolePage, FixedNote, JobEnded, JobRunning, LibraryName, NeedsLogin, OwnPassword, PathAndReason, useEncrypted, useFixed, useLack, useLoginOff, wrongPassword } from "./parts";
+import { AddIcon, Button, Dialog, DriveIcon, Field, Group, inputClass, PhotosIcon, RadioRow, Row, Rows } from "../../ui";
+import { ConsolePage, FixedNote, NeedsLogin, OwnPassword, useEncrypted, useFixed, useLack, useLoginOff, wrongPassword } from "./parts";
 
-type Problem = { field: "slug" | "own"; text: string };
+type Problem = { field: "slug" | "folder" | "own"; text: string };
 
 function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: (text: string) => void }) {
   const create = useCreateLibrary();
@@ -22,16 +21,25 @@ function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: 
   const encrypted = useEncrypted();
   const [slug, setSlug] = useState("");
   const [name, setName] = useState("");
+  // Whether the photos stay in a folder of the person's own.
+  const [inFolder, setInFolder] = useState(false);
   const [folder, setFolder] = useState("");
   const [own, setOwn] = useState("");
   const [problem, setProblem] = useState<Problem | null>(null);
   const ownField = useRef<HTMLInputElement>(null);
-  const external = folder.trim() !== "";
+  const kind = useId();
+  const external = inFolder && !foldersFixed && !loginOff;
   const submit = (event: FormEvent) => {
     event.preventDefault();
     const lacking = external ? lack(own) : null;
     const found: Problem | null =
-      slug.trim() === "" ? { field: "slug", text: t("libraries.slugEmpty") } : lacking !== null ? { field: "own", text: lacking } : null;
+      slug.trim() === ""
+        ? { field: "slug", text: t("libraries.slugEmpty") }
+        : external && folder.trim() === ""
+          ? { field: "folder", text: t("libraries.folderEmpty") }
+          : lacking !== null
+            ? { field: "own", text: lacking }
+            : null;
     setProblem(found);
     if (found !== null) return;
     const body = {
@@ -57,6 +65,9 @@ function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: 
   return (
     <Dialog title={t("libraries.dialogTitle")} onClose={onClose}>
       <form onSubmit={submit} noValidate className="mt-4 flex flex-col gap-4">
+        <Field label={t("libraries.name")} hint={t("libraries.nameHint")}>
+          {(props) => <input {...props} translate="no" className={inputClass} value={name} onChange={(event) => setName(event.target.value)} autoComplete="off" />}
+        </Field>
         <Field label={t("libraries.slug")} hint={t("libraries.slugHint")} error={errorOf("slug")}>
           {(props) => (
             <input
@@ -71,18 +82,26 @@ function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: 
             />
           )}
         </Field>
-        <Field label={t("libraries.name")} hint={t("libraries.nameHint")}>
-          {(props) => <input {...props} translate="no" className={inputClass} value={name} onChange={(event) => setName(event.target.value)} autoComplete="off" />}
-        </Field>
+        <div role="radiogroup" aria-label={t("libraries.where")}>
+          <Rows>
+            <RadioRow name={kind} value="kept" checked={!external} onChange={() => setInFolder(false)} label={t("libraries.keptChoice")} hint={t("libraries.keptHint")} />
+            {foldersFixed || loginOff ? null : (
+              <RadioRow name={kind} value="folder" checked={external} onChange={() => setInFolder(true)} label={t("libraries.folderChoice")} hint={t("libraries.folderChoiceHint")} />
+            )}
+          </Rows>
+        </div>
         {foldersFixed ? null : loginOff ? (
           <NeedsLogin />
         ) : (
           <>
-            <Field label={t("libraries.folder")} hint={encrypted ? `${t("libraries.folderHint")} ${t("libraries.externalNotEncrypted")}` : t("libraries.folderHint")}>
-              {(props) => (
-                <FolderInput {...props} value={folder} onChange={setFolder} prompt={t("libraries.folderPrompt")} />
-              )}
-            </Field>
+            {external ? (
+              <>
+                <Field label={t("libraries.folder")} hint={encrypted ? `${t("libraries.folderHint")} ${t("libraries.externalNotEncrypted")}` : t("libraries.folderHint")} error={errorOf("folder")}>
+                  {(props) => <FolderInput {...props} value={folder} onChange={setFolder} prompt={t("libraries.folderPrompt")} />}
+                </Field>
+                <OwnPassword value={own} onChange={setOwn} inputRef={ownField} error={errorOf("own")} hint={t("libraries.passwordHint")} />
+              </>
+            ) : null}
             <p className="text-sm text-muted">
               {t("libraries.otherService")}{" "}
               <Link to="/admin/$section" params={{ section: "imports" }} search={(search) => search} className="underline">
@@ -90,7 +109,6 @@ function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: 
               </Link>
               {t("libraries.otherServiceEnd")}
             </p>
-            {external ? <OwnPassword value={own} onChange={setOwn} inputRef={ownField} error={errorOf("own")} hint={t("libraries.passwordHint")} /> : null}
           </>
         )}
         <ErrorText error={create.error} />
@@ -105,170 +123,82 @@ function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: 
   );
 }
 
-/** Scanning one external library: how, the job while it runs, and how the last scan of it ended. */
-function Scan({ library, jobs, scan }: { library: LibraryCounts; jobs: Jobs | undefined; scan: ReturnType<typeof useScan> }) {
-  const [full, setFull] = useState(false);
-  const [acceptEmpty, setAcceptEmpty] = useState(false);
-  const running = jobs?.running?.kind === "scan" && jobs.running.library === library.slug ? jobs.running : undefined;
-  const last = jobs?.last.scan?.library === library.slug ? jobs.last.scan : undefined;
-  const mine = scan.variables?.slug === library.slug;
+/** One group of libraries, each a row that leads to its page. */
+function List({ libraries, external }: { libraries: LibraryCounts[]; external: boolean }) {
   return (
-    <>
-      {running !== undefined ? (
-        <Row icon={<RefreshIcon />}>
-          <div className="min-w-0 flex-1">
-            <JobRunning running={running} label={t("libraries.scanning")} />
-          </div>
-        </Row>
-      ) : (
-        <>
-          <Row icon={<RefreshIcon />} label={t("libraries.scan")} hint={t("libraries.scanLead")}>
-            <Button
-              disabled={scan.isPending}
-              aria-label={t("libraries.scanName", { name: library.name })}
-              onClick={() => scan.mutate({ slug: library.slug, full, accept_empty: acceptEmpty })}
-            >
-              {t("libraries.scan")}
-            </Button>
-          </Row>
-          <Row label={t("libraries.full")}>
-            <Switch label={t("libraries.full")} checked={full} onChange={setFull} />
-          </Row>
-          <Row label={t("libraries.acceptEmpty")} hint={t("libraries.acceptEmptyHint")}>
-            <Switch label={t("libraries.acceptEmpty")} checked={acceptEmpty} onChange={setAcceptEmpty} />
-          </Row>
-          {mine && scan.error ? (
-            <Row>
-              <ErrorText error={scan.error} />
-            </Row>
-          ) : null}
-        </>
-      )}
-      {last !== undefined ? (
-        <Row>
-          <div className="min-w-0 flex-1">
-            <JobEnded<ScanFinding> title={t("libraries.lastScan")} ended={last} findings={last.findings} finding={(found) => <PathAndReason path={found.path} reason={found.reason} />} />
-          </div>
-        </Row>
-      ) : null}
-    </>
-  );
-}
-
-/** The counts of a library that are not its photos: albums, files and journal records. */
-function Counts({ library }: { library: LibraryCounts }) {
-  const counts: [string, number][] = [
-    [t("server.albums"), library.albums],
-    [t("server.originals"), library.blobs],
-    [t("server.journal"), library.journal_seq],
-  ];
-  return (
-    <dl className="flex flex-wrap gap-x-5 gap-y-1 text-xs">
-      {counts.map(([term, value]) => (
-        <div key={term} className="flex gap-1.5">
-          <dt className="text-muted">{term}</dt>
-          <dd data-format>{formatNumber(value)}</dd>
-        </div>
+    <Rows list>
+      {libraries.map((library) => (
+        <li key={library.slug} className="min-w-0">
+          <RowLink
+            link={{ to: "/admin/libraries/$library", params: { library: library.slug }, search: (search) => search }}
+            icon={external ? <DriveIcon size={20} /> : <PhotosIcon size={20} />}
+            label={
+              <span translate="no" className="font-semibold">
+                {library.name}
+              </span>
+            }
+            hint={
+              <>
+                {t("common.photos", { count: library.assets })} · <span data-format>{formatBytes(library.bytes)}</span>
+                {library.trashed > 0 ? <> · {t("libraries.inTrash", { count: library.trashed })}</> : null}
+              </>
+            }
+          />
+        </li>
       ))}
-    </dl>
+    </Rows>
   );
 }
 
 export function Libraries() {
   const administrator = useAdministrator();
   const server = useServerState({ enabled: administrator });
-  const jobs = useJobs({ enabled: administrator }).data;
   // Only the backup's answer says which libraries are external.
-  const external = new Set(useBackup({ enabled: administrator }).data?.external_libraries ?? []);
-  const scan = useScan();
-  const encrypted = useEncrypted();
+  const external = useBackup({ enabled: administrator }).data?.external_libraries;
   const [creating, setCreating] = useState(false);
   const [notice, setNotice] = useState("");
-  const known = useLibraries({ enabled: administrator }).data ?? [];
-  const [sharing, setSharing] = useState<string | null>(null);
-  const shared = known.find((one) => one.slug === sharing);
   return (
-    <ConsolePage title={t("libraries.title")} query={server}>
+    <ConsolePage
+      title={t("libraries.title")}
+      query={server}
+      actions={(state) =>
+        state.fixed.includes("libraries") ? undefined : (
+          <Button variant="go" onClick={() => setCreating(true)}>
+            <AddIcon />
+            {t("libraries.create")}
+          </Button>
+        )
+      }
+    >
       {(state) => {
-        const fixed = state.fixed.includes("libraries");
-        const photos = state.libraries.reduce((sum, library) => sum + library.assets, 0);
-        const bytes = state.libraries.reduce((sum, library) => sum + library.bytes, 0);
+        const kept = state.libraries.filter((library) => !external?.includes(library.slug));
+        const outside = state.libraries.filter((library) => external?.includes(library.slug));
         return (
           <>
-            <StatusCard
-              tone="ok"
-              icon={<PhotosIcon size={24} />}
-              title={t("libraries.count", { count: state.libraries.length })}
-              detail={
-                <>
-                  <span data-format>{t("common.photos", { count: photos })}</span>
-                  {" · "}
-                  <span data-format>{formatBytes(bytes)}</span>
-                </>
-              }
-              action={
-                fixed ? undefined : (
-                  <Button variant="go" onClick={() => setCreating(true)}>
-                    <AddIcon />
-                    {t("libraries.create")}
-                  </Button>
-                )
-              }
-            >
-              {fixed ? <FixedNote /> : null}
-              <output className="text-muted empty:sr-only">{notice}</output>
-            </StatusCard>
-            <Busy jobs={jobs} shown={["scan"]} />
-            <ul className="flex flex-col gap-5.5">
-              {state.libraries.map((library) => {
-                const outside = external.has(library.slug);
-                return (
-                  <li key={library.slug} className="min-w-0">
+            {state.fixed.includes("libraries") ? <FixedNote /> : null}
+            <output className="empty:sr-only text-muted">{notice}</output>
+            {external === undefined ? (
+              <Group label={t("libraries.title")}>
+                <List libraries={state.libraries} external={false} />
+              </Group>
+            ) : (
+              <>
+                {kept.length > 0 ? (
+                  <Group title={t("libraries.kept")} foot={t("libraries.lead")}>
+                    <List libraries={kept} external={false} />
+                  </Group>
+                ) : null}
+                <Group title={t("libraries.outside")} foot={t("libraries.outsideLead")}>
+                  {outside.length > 0 ? (
+                    <List libraries={outside} external />
+                  ) : (
                     <Rows>
-                      <Row
-                        head
-                        icon={
-                          <span className={`flex size-10 items-center justify-center rounded-lg ${outside ? "bg-field text-muted" : "bg-tint text-tint-ink"}`}>
-                            {outside ? <DriveIcon size={22} /> : <PhotosIcon size={22} />}
-                          </span>
-                        }
-                        label={
-                          <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                            <LibraryName library={library} />
-                            {outside ? <Pill>{t("libraries.externalShort")}</Pill> : null}
-                          </span>
-                        }
-                        hint={
-                          <>
-                            {t("common.photos", { count: library.assets })} · <span data-format>{formatBytes(library.bytes)}</span>
-                            {library.trashed > 0 ? <> · {t("libraries.inTrash", { count: library.trashed })}</> : null}
-                          </>
-                        }
-                      >
-                        {known.some((one) => one.slug === library.slug) ? (
-                          <Button aria-label={t("access.title", { library: library.name })} onClick={() => setSharing(library.slug)}>
-                            <SharedIcon size={16} />
-                            {t("access.shareButton")}
-                          </Button>
-                        ) : null}
-                      </Row>
-                      <Row>
-                        <Counts library={library} />
-                      </Row>
-                      {outside ? (
-                        <>
-                          <Row icon={<FolderIcon />} label={<span className="text-xs text-muted">{encrypted ? t("libraries.externalNotEncrypted") : t("libraries.external")}</span>} />
-                          <Scan library={library} jobs={jobs} scan={scan} />
-                        </>
-                      ) : null}
-                      <FacesSetting slug={library.slug} name={library.name} />
+                      <Row icon={<DriveIcon size={20} />} label={t("libraries.noExternal")} />
                     </Rows>
-                  </li>
-                );
-              })}
-            </ul>
-            <p className="-mt-3.5 max-w-[68ch] px-1 text-xs text-muted">{t("libraries.lead")}</p>
-            {shared !== undefined ? <LibraryShareDialog library={shared} onClose={() => setSharing(null)} /> : null}
+                  )}
+                </Group>
+              </>
+            )}
             {creating ? <CreateDialog onClose={() => setCreating(false)} onCreated={setNotice} /> : null}
           </>
         );

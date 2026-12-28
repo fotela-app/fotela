@@ -27,12 +27,15 @@ const INK: Record<Tone, string> = {
 /** A Settings section: its title, then its parts, all at the same measure. */
 export function SettingsPage({
   title,
+  translate,
   children,
   headingRef,
   actions,
   back,
 }: {
   title: string;
+  /** False for a name a person gave, which the browser is not to translate. */
+  translate?: boolean;
   children?: ReactNode;
   headingRef?: React.Ref<HTMLHeadingElement>;
   /** The page's own button in its toolbar. */
@@ -42,6 +45,7 @@ export function SettingsPage({
 }) {
   const heading = {
     title,
+    ...(translate === undefined ? {} : { translate }),
     ...(headingRef === undefined ? {} : { headingRef }),
     ...(actions === undefined ? {} : { actions }),
     ...(back === undefined ? {} : { back }),
