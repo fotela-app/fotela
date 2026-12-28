@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { Jobs } from "../../src/api/shapes.ts";
 import { admin as adminWords } from "../../src/i18n/en/admin.ts";
 import { backup as backupWords } from "../../src/i18n/en/backup.ts";
+import { common } from "../../src/i18n/en/common.ts";
 import { jobs as jobsWords } from "../../src/i18n/en/jobs.ts";
 import { libraries as librariesWords } from "../../src/i18n/en/libraries.ts";
 import { login as loginWords } from "../../src/i18n/en/login.ts";
@@ -19,9 +20,11 @@ import type { RecordingPage } from "../browser.ts";
 import type { Report } from "../report.ts";
 import { freePort, madeUpTakeout } from "../server.ts";
 import {
+  addMember,
   browse,
   byDesign,
   type Client,
+  client,
   type Ctx,
   fotela,
   freshData,
@@ -111,6 +114,53 @@ export async function adminConsole(report: Report, ctx: Ctx): Promise<void> {
             if (!listed.libraries.some((one) => one.slug === "pets" && one.name === "Pets")) throw new Error("the library created on the page is not listed by the server");
             report.exercised("a library was created through the page and the server lists it");
             page.expectClean(designed);
+          } finally {
+            await server.stop();
+          }
+        },
+      ],
+      [
+        "An old address leads to the page's new place, and a member finds nothing in administration",
+        async () => {
+          const server = await serve(ctx, freshData(ctx));
+          try {
+            const anna = await setUpAdministrator(server.url, "anna", WHO);
+            const page = await pageOf(browser, server.url, "the administrator, old addresses");
+            await withSessionOf(page, server.url, anna);
+            const moved: [string, string, string][] = [
+              ["/settings/server", "/admin/address", adminWords.address],
+              ["/settings/libraries", "/admin/libraries", shellWords.libraries],
+              ["/settings/watched-folders", "/admin/imports", adminWords.imports],
+              ["/settings/from-another-service", "/admin/imports", adminWords.imports],
+              ["/settings/search", "/admin/search", shellWords.search],
+              ["/settings/backup", "/admin/backup", shellWords.backup],
+              ["/settings/maintenance", "/admin/maintenance", adminWords.checks],
+              ["/settings/devices", "/settings/account", shellWords.yourAccount],
+              ["/settings/accounts", "/family", shellWords.familyAndFriends],
+            ];
+            for (const [old, now, title] of moved) {
+              await page.goto(`${server.url}${old}`);
+              await page.getByRole("heading", { name: title, level: 1, exact: true }).waitFor();
+              if (new URL(page.url()).pathname !== now) throw new Error(`${old} leads to ${page.url()}, not to ${now}`);
+              await quiet(page);
+            }
+            page.expectClean(designed);
+            await addMember(anna, "ben", "Ben", ["family"]);
+            const ben = client(server.url);
+            succeeded(await ben.post("/api/v1/session", { login: "ben", password: PASSWORD }), "ben's login");
+            const member = await pageOf(browser, server.url, "a member at administration");
+            await withSessionOf(member, server.url, ben);
+            await member.goto(`${server.url}/`);
+            await waitForAccount(member, "Ben");
+            if ((await member.getByRole("link", { name: new RegExp(`^${adminWords.title}`) }).count()) > 0) throw new Error("a member is offered administration");
+            for (const path of ["/admin", "/admin/backup", "/admin/libraries/family", "/admin/imports/last"]) {
+              await quiet(member);
+              await member.goto(`${server.url}${path}`);
+              await member.getByText(common.notFound, { exact: true }).waitFor();
+            }
+            await quiet(member);
+            member.expectClean(designed);
+            report.exercised(`${moved.length} old addresses led to where the page is now, and a member found nothing at four of administration's`);
           } finally {
             await server.stop();
           }

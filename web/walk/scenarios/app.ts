@@ -166,7 +166,7 @@ export async function app(report: Report, ctx: Ctx): Promise<void> {
             let notices: string | null = null;
             await everyScreen(page, server.url, async (screen) => {
               seen.push(screen);
-              if (screen === "more") notices = await page.getByRole("link", { name: shellWords.notices }).getAttribute("href");
+              if (screen === "your account") notices = await page.getByRole("link", { name: shellWords.notices }).getAttribute("href");
             });
             // The licences are a file of the page's own server.
             if (notices === null) throw new Error("the page links no licences");

@@ -97,7 +97,7 @@ export async function backup(report: Report, ctx: Ctx): Promise<void> {
             await page.getByRole("button", { name: words.backUpNow, exact: true }).click();
             await until(
               "the last backup to be shown as complete",
-              async () => ((await page.getByText(words.complete, { exact: true }).count()) > 0 ? true : undefined),
+              async () => ((await page.getByRole("main").getByRole("heading", { name: new RegExp(`^${words.complete.replace("{ago}", "")}`) }).count()) > 0 ? true : undefined),
               60000,
             );
             if (readdirSync(folder).length === 0) throw new Error("the backup folder is still empty after a complete backup");
