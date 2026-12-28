@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, test, vi } from "vitest";
 import { mismatch, searchModel } from "../../api/shapes";
-import { fill, openAt, refusal } from "./world.test-helper";
+import { fill, openAt, refusal, serverState, type Route } from "./world.test-helper";
 
 vi.mock("../Login", () => ({ Login: () => <main>login form</main> }));
 vi.mock("../Timeline", () => ({ Timeline: ({ slug }: { slug: string }) => <main>timeline {slug}</main> }));
@@ -11,7 +11,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const PATH = "/settings/search?library=family";
+const PATH = "/admin/search?library=family";
 const GB = 1024 ** 3;
 
 const eg2 = {
@@ -414,5 +414,29 @@ describe("the search section", () => {
     const { reads } = openAt(PATH, routes(), { account: { account_id: "A2", login: "rita", name: "Rita", role: "member" } });
     await waitFor(() => expect(screen.queryByText("Search is ready")).toBeNull());
     expect(reads["/api/admin/search/model"]).toBeUndefined();
+  });
+});
+
+// What whoever runs the server has fixed: the screen shows it and says so, and offers no way to change it.
+describe("with every setting fixed", () => {
+  const NOTE = "Set by whoever runs this server.";
+  const NAMES = ["listen", "backup", "search", "folders", "libraries"];
+  const world = (more: Record<string, Route> = {}, fixed = NAMES): Record<string, Route> => ({ "GET /api/admin/server": { body: serverState({ fixed }) }, ...more });
+  const pack = (id: string, more: Record<string, unknown>) => ({ id, name: `Model ${id}`, family: "siglip2", dim: 768, licence: "Apache-2.0", size: 400_000_000, installed: false, removable: false, ...more });
+  const search: Route = {
+    body: {
+      ready: true, model: "one", speed: "low", speeds: ["paused", "low"], helper: { where: "this" },
+      packs: [pack("one", { installed: true }), pack("two", { installed: true, removable: true }), pack("three", {})],
+    },
+  };
+  /** The buttons whose names say they change something fixed. */
+  const buttons = (names: RegExp) => screen.queryAllByRole("button", { name: names });
+
+  test("the search models and where search runs are shown, and how fast photos are looked at can still be chosen", async () => {
+    openAt("/admin/search", world({ "GET /api/admin/search/model": search }));
+    expect(await screen.findByText("Model three")).toBeTruthy();
+    expect((await screen.findAllByText(NOTE)).length).toBeGreaterThan(0);
+    expect(buttons(/download|delete|use/i)).toEqual([]);
+    expect(screen.getAllByRole("radio").length).toBe(2);
   });
 });

@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { counts, fill, member, openAt, refusal, serverState } from "./world.test-helper";
+import { afterEach, describe, expect, it, test, vi } from "vitest";
+import { counts, fill, member, openAt, refusal, serverState, type Route } from "./world.test-helper";
 
 vi.mock("../Login", () => ({ Login: () => <main>login form</main> }));
 vi.mock("../Timeline", () => ({ Timeline: ({ slug }: { slug: string }) => <main>timeline {slug}</main> }));
@@ -11,7 +11,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const PATH = "/settings/libraries?library=family";
+const PATH = "/admin/libraries?library=family";
 const state = { "GET /api/admin/server": { body: serverState({ libraries: [counts("family", { trashed: 2 }), counts("trips")] }) } };
 
 const card = (name: string) => within(screen.getByRole("main")).getByText(name).closest("li")!;
@@ -165,7 +165,7 @@ describe("creating a library", () => {
     const { sent } = openAt(PATH, { ...state, "POST /api/admin/libraries": { status: 201, body: { ...made, external_root: "/mnt/photos" } } });
     fireEvent.click(await screen.findByRole("button", { name: "Create a library" }));
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByRole("link", { name: "From another service" }).getAttribute("href")).toContain("/settings/from-another-service");
+    expect(within(dialog).getByRole("link", { name: "From another service" }).getAttribute("href")).toContain("/admin/imports");
     fill(dialog, "Short name", "pets");
     fill(dialog, "Folder of an external library (optional)", "/mnt/photos");
     fireEvent.click(within(dialog).getByRole("button", { name: "Create" }));
@@ -223,4 +223,27 @@ describe("creating a library", () => {
     expect(within(dialog).queryByLabelText("Folder of an external library (optional)")).toBeNull();
     expect(within(dialog).getByText(/login is off \(--no-login\)/)).toBeTruthy();
   });
+});
+
+// What whoever runs the server has fixed: the screen shows it and says so, and offers no way to change it.
+const NOTE = "Set by whoever runs this server.";
+const NAMES = ["listen", "backup", "search", "folders", "libraries"];
+const world = (more: Record<string, Route> = {}, fixed = NAMES): Record<string, Route> => ({ "GET /api/admin/server": { body: serverState({ fixed }) }, ...more });
+describe("with every setting fixed", () => {
+  /** The buttons whose names say they change something fixed. */
+  const buttons = (names: RegExp) => screen.queryAllByRole("button", { name: names });
+
+  test("the libraries are shown, and none is made", async () => {
+    openAt("/admin/libraries", world());
+    expect(await screen.findByText(NOTE)).toBeTruthy();
+    expect(screen.getByText("Name family")).toBeTruthy();
+    expect(buttons(/create|new library/i)).toEqual([]);
+  });
+});
+
+test("with only folders fixed a library is made without a folder elsewhere being offered", async () => {
+  openAt("/admin/libraries", world({}, ["folders"]));
+  fireEvent.click(await screen.findByRole("button", { name: /create|new library/i }));
+  const dialog = await screen.findByRole("dialog");
+  expect(within(dialog).getAllByRole("textbox").length).toBe(2);
 });

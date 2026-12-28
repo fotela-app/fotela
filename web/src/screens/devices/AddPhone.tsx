@@ -69,7 +69,7 @@ function SetAddress() {
   const library = useCurrentLibrary();
   if (!administrator) return null;
   return (
-    <Link to="/settings/$section" params={{ section: "server" }} search={{ library: library?.slug }} className={linkLook}>
+    <Link to="/admin/$section" params={{ section: "address" }} search={{ library: library?.slug }} className={linkLook}>
       {t("devices.setAddress")}
     </Link>
   );

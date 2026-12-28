@@ -413,6 +413,7 @@ fn walk(cli: &Cli, server: &Server, people: &People) -> Vec<Seen> {
         );
         let path = pattern
             .replace("{slug}", "family")
+            .replace("{library}", "family")
             .replace("{month}", "2020-01")
             .replace("{asset_id}", &asset)
             .replace("{album_id}", WALK_ALBUM)
@@ -1894,6 +1895,10 @@ fn what_each_route_needs_is_exactly_this() {
         "GET /trash/{slug} nothing from page body empty",
         "GET /trash/{slug}/{asset_id} nothing from page body empty",
         "GET /settings/{section} nothing from page body empty",
+        "GET /admin nothing from page body empty",
+        "GET /admin/{section} nothing from page body empty",
+        "GET /admin/libraries/{library} nothing from page body empty",
+        "GET /admin/imports/last nothing from page body empty",
         "GET /shared nothing from page body empty",
         "GET /shared/{album_id} nothing from page body empty",
         "GET /shared/{album_id}/{asset_id} nothing from page body empty",
@@ -2159,6 +2164,7 @@ fn route_paths(cli: &Cli, asset: &str, account_id: &str) -> Vec<(String, String,
             let pattern = route["path"].as_str().unwrap().to_owned();
             let path = pattern
                 .replace("{slug}", "family")
+                .replace("{library}", "family")
                 .replace("{month}", "2020-01")
                 .replace("{asset_id}", asset)
                 .replace("{album_id}", WALK_ALBUM)

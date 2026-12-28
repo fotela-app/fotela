@@ -47,7 +47,7 @@ export function BackupLine() {
   return (
     <div className="pb-1">
       <Link
-        to="/settings/$section"
+        to="/admin/$section"
         params={{ section: "backup" }}
         search={{ library: library?.slug }}
         className="flex min-h-11 items-start gap-2 rounded-[7px] px-2 py-1 text-xs no-underline hover:bg-hover rail:pointer-fine:min-h-7"

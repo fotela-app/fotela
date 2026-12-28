@@ -71,6 +71,7 @@ fn addresses(asset: &str) -> Vec<String> {
         for pattern in patterns() {
             let path = pattern
                 .replace("{slug}", slug)
+                .replace("{library}", slug)
                 .replace("{asset_id}", id)
                 .replace("{section}", section)
                 .replace("{album_id}", album)

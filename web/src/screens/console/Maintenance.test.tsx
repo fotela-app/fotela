@@ -11,7 +11,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const PATH = "/settings/maintenance?library=family";
+const PATH = "/admin/maintenance?library=family";
 const MONTH_S = 2_592_000;
 
 const plan = (more: Record<string, unknown> = {}) => ({

@@ -96,13 +96,13 @@ describe("when a session ends on the page", () => {
   });
 
   it("and when the server says that nobody is logged in any more", async () => {
-    openAt("/settings/maintenance", { "GET /api/v1/session": { body: session() }, "GET /api/admin/trash": loggedOut });
+    openAt("/admin/maintenance", { "GET /api/v1/session": { body: session() }, "GET /api/admin/trash": loggedOut });
     await offered();
   });
 });
 
 describe("the password asked again, of a person who has none", () => {
-  const PATH = "/settings/maintenance";
+  const PATH = "/admin/maintenance";
   const openTrash = async (routes: Record<string, Route>) => {
     // The memory router holds the address; the screen's name is read from the browser's.
     loadedAt(PATH);

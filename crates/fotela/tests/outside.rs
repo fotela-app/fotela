@@ -833,7 +833,7 @@ fn a_question_asked_before_a_restart_is_forgotten_and_a_session_and_its_account_
     let mut signed_in = Browser::signs_in(&server, &signer, ID);
     assert_eq!(
         landed(&signed_in.confirms(&server, &signer, ID, "maintenance")),
-        "/settings/maintenance"
+        "/admin/maintenance"
     );
     assert!(signed_in.session(&server)["confirmed_s"].as_u64().unwrap() > 290);
     let mut waiting = Browser::default();
@@ -1155,13 +1155,13 @@ fn where_the_password_is_asked_again_a_tied_person_signs_in_again_and_for_five_m
     // Ben's confirmation is Ben's; and Ben's answer to Anna's question confirms nobody, opens no session
     // and leaves Anna signed in.
     assert_eq!(
-        landed(&ben.confirms(&server, &signer, "user-0002", "server")),
-        "/settings/server"
+        landed(&ben.confirms(&server, &signer, "user-0002", "address")),
+        "/admin/address"
     );
     assert!(ben.session(&server)["confirmed_s"].is_u64());
     all_refused(&anna, "somebody else's");
     let reply = anna.confirms(&server, &signer, "user-0002", "maintenance");
-    assert_eq!(landed(&reply), "/settings/maintenance#sign-in=refused");
+    assert_eq!(landed(&reply), "/admin/maintenance#sign-in=refused");
     assert!(!opens_a_session(&reply));
     let session = anna.session(&server);
     assert_eq!(
@@ -1182,12 +1182,12 @@ fn where_the_password_is_asked_again_a_tied_person_signs_in_again_and_for_five_m
         let question = anna.asks(&server, "/sign-in/start?again=1&to=maintenance");
         let claims = with(&question.claims(ID), "auth_time", proved.clone());
         let reply = anna.sends(&server, &question, &signer.answers(&claims));
-        assert_eq!(landed(&reply), "/settings/maintenance#sign-in=refused", "{proved}");
+        assert_eq!(landed(&reply), "/admin/maintenance#sign-in=refused", "{proved}");
     }
     all_refused(&anna, "an answer that does not say so");
 
     let reply = anna.confirms(&server, &signer, ID, "maintenance");
-    assert_eq!(landed(&reply), "/settings/maintenance");
+    assert_eq!(landed(&reply), "/admin/maintenance");
     assert!(!opens_a_session(&reply), "it is the session there was");
     all_refused(&elsewhere, "confirmed in another session");
     // Nor is a phone she adds from the session that is confirmed.
@@ -1315,14 +1315,14 @@ fn a_person_comes_back_to_a_screen_of_the_page_and_nowhere_else() {
     let server = start(&cli);
     let mut anna = Browser::signs_in(&server, &signer, ID);
     for (to, path) in [
-        ("backup", "/settings/backup"),
+        ("backup", "/admin/backup"),
         ("welcome", "/welcome?step=photos"),
-        ("from-another-service", "/settings/from-another-service"),
+        ("imports", "/admin/imports"),
         ("family", "/family"),
         ("//evil.example", "/"),
         ("https://evil.example/", "/"),
         ("%2F%2Fevil.example", "/"),
-        ("/settings/backup", "/"),
+        ("/admin/backup", "/"),
         ("", "/"),
     ] {
         assert_eq!(landed(&anna.confirms(&server, &signer, ID, to)), path, "{to}");
@@ -1332,7 +1332,7 @@ fn a_person_comes_back_to_a_screen_of_the_page_and_nowhere_else() {
     let question = browser.asks(&server, "/sign-in/start?again=1&to=backup");
     assert_eq!(question.asked.get("prompt"), None);
     let reply = browser.sends(&server, &question, &signer.answers(&question.claims(ID)));
-    assert_eq!(landed(&reply), "/settings/backup");
+    assert_eq!(landed(&reply), "/admin/backup");
     assert!(browser.is_signed_in(&server) && browser.session(&server).get("confirmed_s").is_none());
 }
 
@@ -1376,7 +1376,7 @@ fn signing_in_and_signing_in_again_go_on_while_the_server_is_look_only() {
     let server = start(&cli);
     let mut anna = Browser::signs_in(&server, &signer, ID);
     assert_eq!(anna.session(&server)["look_only"], true);
-    assert_eq!(landed(&anna.confirms(&server, &signer, ID, "backup")), "/settings/backup");
+    assert_eq!(landed(&anna.confirms(&server, &signer, ID, "backup")), "/admin/backup");
     assert!(anna.session(&server)["confirmed_s"].is_u64());
 }
 

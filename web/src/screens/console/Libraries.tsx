@@ -85,7 +85,7 @@ function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: 
             </Field>
             <p className="text-sm text-muted">
               {t("libraries.otherService")}{" "}
-              <Link to="/settings/$section" params={{ section: "from-another-service" }} search={(search) => search} className="underline">
+              <Link to="/admin/$section" params={{ section: "imports" }} search={(search) => search} className="underline">
                 {t("libraries.otherServiceLink")}
               </Link>
               {t("libraries.otherServiceEnd")}

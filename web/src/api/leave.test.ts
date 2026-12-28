@@ -10,8 +10,8 @@ describe("leaving for another origin", () => {
     const fetchStub = vi.fn(async () => new Response("{}"));
     vi.stubGlobal("fetch", fetchStub);
     const assign = vi.spyOn(window.location, "assign").mockImplementation(() => {});
-    leaveFor("http://127.0.0.1:8471/settings/server");
-    expect(assign).toHaveBeenCalledWith("http://127.0.0.1:8471/settings/server");
+    leaveFor("http://127.0.0.1:8471/admin/address");
+    expect(assign).toHaveBeenCalledWith("http://127.0.0.1:8471/admin/address");
     let settled = false;
     void getJson("/api/admin/jobs", object({})).finally(() => (settled = true));
     void sendJson("POST", "/api/admin/verify", { full: false }, null).finally(() => (settled = true));

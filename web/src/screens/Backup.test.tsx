@@ -1,10 +1,10 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, test, vi } from "vitest";
 import { createQueryClient } from "../api/queries";
 import { createAppRouter } from "../router";
-import { resources, serverState } from "./console/world.test-helper";
+import { resources, serverState, openAt, type Route } from "./console/world.test-helper";
 
 vi.mock("../screens/Login", () => ({ Login: () => <main>login form</main> }));
 vi.mock("../screens/Timeline", () => ({ Timeline: ({ slug }: { slug: string }) => <main>timeline {slug}</main> }));
@@ -55,7 +55,7 @@ function open(opts: { state?: State; account?: unknown; folderStatus?: number; f
       return json({ error: "unknown" }, 404);
     }),
   );
-  const router = createAppRouter(createMemoryHistory({ initialEntries: ["/settings/backup?library=family"] }));
+  const router = createAppRouter(createMemoryHistory({ initialEntries: ["/admin/backup?library=family"] }));
   const client = createQueryClient();
   render(
     <QueryClientProvider client={client}>
@@ -994,5 +994,32 @@ describe("what is fetched from the storage of the originals", () => {
     const dialog = await screen.findByRole("dialog");
     fireEvent.click(within(dialog).getByLabelText("Read every file"));
     expect(within(dialog).queryByText(/storage of the originals/)).toBeNull();
+  });
+});
+
+// What whoever runs the server has fixed: the screen shows it and says so, and offers no way to change it.
+describe("with every setting fixed", () => {
+  const NOTE = "Set by whoever runs this server.";
+  const NAMES = ["listen", "backup", "search", "folders", "libraries"];
+  const world = (more: Record<string, Route> = {}, fixed = NAMES): Record<string, Route> => ({ "GET /api/admin/server": { body: serverState({ fixed }) }, ...more });
+  /** The buttons whose names say they change something fixed. */
+  const buttons = (names: RegExp) => screen.queryAllByRole("button", { name: names });
+
+  test("the backup folder is shown and not changed, a backup can be made, and none is copied into a folder", async () => {
+    const backups = { looking: false, backups: [{ backup_id: "B1", time: "2026-12-01T10:00:00Z", complete: true }] };
+    openAt(
+      "/admin/backup",
+      world({
+        "GET /api/backup": { body: { supported: true, settable: true, external_libraries: [], dir: "/mnt/backup", password: false, external: false, last: { backup_id: "B1", time: "2026-12-01T10:00:00Z", complete: true } } },
+        "GET /api/backup/backups": { body: backups },
+      }),
+    );
+    expect(await screen.findByText(NOTE)).toBeTruthy();
+    expect(screen.getByText("/mnt/backup")).toBeTruthy();
+    expect(buttons(/change/i)).toEqual([]);
+    expect(buttons(/back up now/i).length).toBe(1);
+    fireEvent.click(await screen.findByRole("button", { name: /restore/i }));
+    const [back, copy] = within(await screen.findByRole("dialog")).getAllByRole("radio") as HTMLInputElement[];
+    expect([back?.disabled, copy?.disabled]).toEqual([false, true]);
   });
 });

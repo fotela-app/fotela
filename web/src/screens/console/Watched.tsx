@@ -361,7 +361,7 @@ export function Watched() {
             {fixed ? null : (
               <p className="px-1 text-xs text-muted">
                 {t("watched.otherService")}{" "}
-                <Link to="/settings/$section" params={{ section: "from-another-service" }} search={(search) => search} className="underline">
+                <Link to="/admin/$section" params={{ section: "imports" }} search={(search) => search} className="underline">
                   {t("watched.otherServiceLink")}
                 </Link>
                 {t("watched.otherServiceEnd")}

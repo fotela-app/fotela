@@ -331,7 +331,7 @@ function DoneStep({ library, added }: { library: Library; added: string | null }
           ) : (
             <>
               {backup === undefined ? null : <>{t("welcome.backupNone")} </>}
-              <Link to="/settings/$section" params={{ section: "backup" }} search={{ library: library.slug }} className="font-semibold text-accent">
+              <Link to="/admin/$section" params={{ section: "backup" }} search={{ library: library.slug }} className="font-semibold text-accent">
                 {t("welcome.backupSetUp")}
               </Link>
             </>

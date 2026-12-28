@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { fill, member, openAt, refusal, serverState } from "./world.test-helper";
+import { afterEach, describe, expect, it, test, vi } from "vitest";
+import { fill, member, openAt, refusal, serverState, type Route } from "./world.test-helper";
 
 vi.mock("../Login", () => ({ Login: () => <main>login form</main> }));
 vi.mock("../Timeline", () => ({ Timeline: ({ slug }: { slug: string }) => <main>timeline {slug}</main> }));
@@ -11,7 +11,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const PATH = "/settings/watched-folders?library=family";
+const PATH = "/admin/imports?library=family";
 
 const folder = (dir: string, more: Record<string, unknown> = {}) => ({
   dir,
@@ -63,7 +63,7 @@ describe("the watched folders section", () => {
     openAt(PATH, { "GET /api/watch": { body: { folders: [] } } });
     expect(await screen.findByText("No folder is watched")).toBeTruthy();
     const moving = within(screen.getByRole("main")).getByRole("link", { name: "From another service" });
-    expect(moving.getAttribute("href")).toBe("/settings/from-another-service?library=family");
+    expect(moving.getAttribute("href")).toBe("/admin/imports?library=family");
   });
 
   it("shows a folder that cannot be listed, its problem, the files skipped and failed, and the watcher's own problem, in the server's words", async () => {
@@ -359,4 +359,28 @@ describe("choosing the folder among the server's folders", () => {
       expect(within(browser).queryByRole("button", { name: "Use the Mac's dialog…" })).toBeNull();
     });
   }
+});
+
+// What whoever runs the server has fixed: the screen shows it and says so, and offers no way to change it.
+describe("with every setting fixed", () => {
+  const NOTE = "Set by whoever runs this server.";
+  const NAMES = ["listen", "backup", "search", "folders", "libraries"];
+  const world = (more: Record<string, Route> = {}, fixed = NAMES): Record<string, Route> => ({ "GET /api/admin/server": { body: serverState({ fixed }) }, ...more });
+  const watch: Route = {
+    body: {
+      folders: [
+        { dir: "/srv/in", library: "family", delete_after_import: false, reachable: true, notifications: true, last_scan: null, waiting: 0, imported: 0, duplicates: 0, skipped: [], failed: [], problem: null },
+      ],
+    },
+  };
+  /** The buttons whose names say they change something fixed. */
+  const buttons = (names: RegExp) => screen.queryAllByRole("button", { name: names });
+
+  test("a watched folder is shown, and none is added, changed or removed", async () => {
+    openAt("/admin/imports", world({ "GET /api/watch": watch }));
+    expect(await screen.findByText(NOTE)).toBeTruthy();
+    expect(screen.getByText("/srv/in")).toBeTruthy();
+    expect(buttons(/add|remove/i)).toEqual([]);
+    for (const choice of screen.getAllByRole("radio")) expect((choice as HTMLInputElement).matches(":disabled")).toBe(true);
+  });
 });

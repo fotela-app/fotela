@@ -1,4 +1,4 @@
-import { Link } from "@tanstack/react-router";
+import { Link, type LinkProps } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import notices from "../generated/notices.txt?url";
 import { useBackup, useFlagged, useSearchModel, useServerState, useSession } from "../api/queries";
@@ -29,15 +29,16 @@ const tile = "flex w-5 flex-none justify-center text-accent";
 // The section is what is current, whichever library the address names.
 const here = { includeSearch: false };
 
-type Section = "account" | "devices" | "time-zones" | "server" | "libraries" | "search" | "watched-folders" | "from-another-service" | "backup" | "maintenance";
+type Own = "account" | "devices" | "time-zones";
+type Section = Own | "address" | "libraries" | "search" | "imports" | "last-import" | "backup" | "maintenance";
 
 /** The sections of the administrators, in the order they are offered, each with its icon. */
 const ADMINISTRATORS = [
-  ["server", "shell.server", ServerIcon],
+  ["address", "shell.server", ServerIcon],
   ["libraries", "shell.libraries", PhotosIcon],
   ["search", "shell.search", SearchIcon],
-  ["watched-folders", "shell.watchedFolders", EyeIcon],
-  ["from-another-service", "shell.fromService", DownloadIcon],
+  ["imports", "shell.watchedFolders", EyeIcon],
+  ["last-import", "shell.fromService", DownloadIcon],
   ["backup", "shell.backup", DriveIcon],
   ["maintenance", "shell.maintenance", WrenchIcon],
 ] as const;
@@ -58,7 +59,7 @@ function useStates(administrator: boolean): Partial<Record<Section, State>> {
   const originals = useServerState({ enabled: administrator }).data?.originals;
   const states: Partial<Record<Section, State>> = {};
   if (originals !== undefined && (originals.late || originals.trouble !== undefined || originals.damaged > 0)) {
-    states.server = { tone: originals.away || originals.damaged > 0 ? "bad" : "attention", said: t("shell.storageFails") };
+    states.address = { tone: originals.away || originals.damaged > 0 ? "bad" : "attention", said: t("shell.storageFails") };
   }
   if (backup !== undefined) {
     const state = backupState(backup);
@@ -73,6 +74,16 @@ function useStates(administrator: boolean): Partial<Record<Section, State>> {
     states.search = search.ready ? { tone: "ok", said: t("shell.searchReady") } : { tone: "attention", said: t("shell.searchOff") };
   }
   return states;
+}
+
+const isOwn = (section: Section): section is Own => section === "account" || section === "devices" || section === "time-zones";
+
+/** Where a section's row leads: a person's own are under `/settings`, the administrators' under `/admin`. */
+function sectionLink(section: Section): LinkProps {
+  if (isOwn(section)) return { to: "/settings/$section", params: { section }, activeOptions: here };
+  if (section === "last-import") return { to: "/admin/imports/last", activeOptions: here };
+  // The last import is a page under `imports` with a row of its own: only one of the two is current.
+  return { to: "/admin/$section", params: { section }, activeOptions: section === "imports" ? { ...here, exact: true } : here };
 }
 
 function SectionLink({
@@ -92,10 +103,8 @@ function SectionLink({
   return (
     <li>
       <Link
-        to="/settings/$section"
-        params={{ section }}
+        {...sectionLink(section)}
         search={{ library: library?.slug }}
-        activeOptions={here}
         className={link}
         {...(state ? { "aria-description": state.said } : {})}
       >
@@ -196,12 +205,20 @@ export function SettingsNav() {
   );
 }
 
-/** Around a settings screen: on a phone, which has no sidebar, its toolbar leads back to More. */
-export function SettingsFrame({ children }: { children: ReactNode }) {
+/** Where the way back leads on a phone, named by the place: More, the administrators' overview or the person's account. */
+const BACK = {
+  more: { link: { to: "/more" }, name: "shell.more" },
+  overview: { link: { to: "/admin", search: (search) => search }, name: "shell.thisServer" },
+  account: { link: { to: "/settings/$section", params: { section: "account" }, search: (search) => search }, name: "shell.yourAccount" },
+} as const satisfies Record<string, { link: LinkProps; name: string }>;
+
+/** Around a settings screen: on a phone, which has no sidebar, its toolbar leads back a level. */
+export function SettingsFrame({ back, children }: { back: keyof typeof BACK; children: ReactNode }) {
+  const { link, name } = BACK[back];
   return (
     <PageBack
       value={
-        <Link to="/more" aria-label={t("shell.more")} title={t("shell.more")} className={`${circle} rail:hidden`}>
+        <Link {...link} aria-label={t(name)} title={t(name)} className={`${circle} rail:hidden`}>
           <BackIcon size={18} />
         </Link>
       }

@@ -132,7 +132,7 @@ describe("the first-run wizard", () => {
     expect(summary("Library")).toBe("Família Fotos de Casa");
     expect(summary("Photos come from")).toBe("/Users/anna/Pictures/Phone");
     await waitFor(() => expect(summary("Backup")).toBe("Not set up. Set up a backup"));
-    expect(screen.getByRole("link", { name: "Set up a backup" }).getAttribute("href")).toBe("/settings/backup?library=family");
+    expect(screen.getByRole("link", { name: "Set up a backup" }).getAttribute("href")).toBe("/admin/backup?library=family");
     fireEvent.click(screen.getByRole("link", { name: "Open your library" }));
 
     await screen.findByText("timeline family");

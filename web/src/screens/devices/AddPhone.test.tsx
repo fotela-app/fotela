@@ -95,7 +95,7 @@ async function open({ client = createQueryClient(), strict = false }: { client?:
   // The way to the address setting is a link, so the screen is drawn inside a router of its own.
   const router = createRouter({
     routeTree: createRootRoute({ component: Devices }),
-    history: createMemoryHistory({ initialEntries: ["/settings/devices"] }),
+    history: createMemoryHistory({ initialEntries: ["/settings/account"] }),
   });
   const page = (
     <QueryClientProvider client={client}>
@@ -398,7 +398,7 @@ describe("a code that cannot be used", () => {
     await open();
     await press("Add a phone");
     expect(screen.getByRole("alert").textContent).toBe("Phones cannot reach this server yet: it has no address other than this computer's own.");
-    expect(screen.getByRole("link", { name: "Set an address in Settings, Server" }).getAttribute("href")).toBe("/settings/server");
+    expect(screen.getByRole("link", { name: "Set an address in Settings, Server" }).getAttribute("href")).toBe("/admin/address");
     expect(screen.queryByRole("img")).toBeNull();
   });
 

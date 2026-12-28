@@ -12,7 +12,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const PATH = "/settings/libraries?library=family";
+const PATH = "/admin/libraries?library=family";
 const server = { "GET /api/admin/server": { body: serverState({ libraries: [counts("family"), counts("trips")] }) } };
 const both = [
   { name: "sface", available: true },

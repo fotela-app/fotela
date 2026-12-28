@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, test, vi } from "vitest";
 import { mismatch, migrateState } from "../../api/shapes";
-import { fill, member, openAt, refusal } from "./world.test-helper";
+import { fill, member, openAt, refusal, serverState, type Route } from "./world.test-helper";
 
 vi.mock("../Login", () => ({ Login: () => <main>login form</main> }));
 vi.mock("../Timeline", () => ({ Timeline: ({ slug }: { slug: string }) => <main>timeline {slug}</main> }));
@@ -11,7 +11,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const PATH = "/settings/from-another-service?library=family";
+const PATH = "/admin/imports/last?library=family";
 const FOLDER = "/srv/exports/takeout";
 const sources = [{ id: "takeout", service: "Google Photos" }];
 
@@ -332,5 +332,20 @@ describe("the section that moves a library from another service", () => {
     const { reads } = open({}, {}, { account: member });
     expect(await screen.findByText("There is nothing at this address.")).toBeTruthy();
     expect(reads["/api/admin/migrate"]).toBeUndefined();
+  });
+});
+
+// What whoever runs the server has fixed: the screen shows it and says so, and offers no way to change it.
+describe("with every setting fixed", () => {
+  const NOTE = "Set by whoever runs this server.";
+  const NAMES = ["listen", "backup", "search", "folders", "libraries"];
+  const world = (more: Record<string, Route> = {}, fixed = NAMES): Record<string, Route> => ({ "GET /api/admin/server": { body: serverState({ fixed }) }, ...more });
+  /** The buttons whose names say they change something fixed. */
+  const buttons = (names: RegExp) => screen.queryAllByRole("button", { name: names });
+
+  test("moving in says who decides and starts nothing", async () => {
+    openAt("/admin/imports/last", world({ "GET /api/admin/migrate": { body: { sources: [{ id: "takeout", service: "Google Photos" }] } } }));
+    expect(await screen.findByText(NOTE)).toBeTruthy();
+    expect(buttons(/choose/i)).toEqual([]);
   });
 });

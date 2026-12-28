@@ -47,7 +47,7 @@ export function Frame({ nav, foot, children }: { nav: ReactNode; foot?: ReactNod
         <output className="block bg-warn px-4 py-2 break-words text-warn-ink">
           {t("shell.storageAway")}{" "}
           {administrator ? (
-            <Link to="/settings/$section" params={{ section: "server" }} className="text-warn-ink underline">
+            <Link to="/admin/$section" params={{ section: "address" }} className="text-warn-ink underline">
               {t("shell.storageAwayWhy")}
             </Link>
           ) : null}

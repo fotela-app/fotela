@@ -121,7 +121,7 @@ function ChangeDialog({ state, onClose }: { state: ServerState; onClose: () => v
         password: own,
       },
       {
-        onSuccess: (answer) => leaveFor(new URL("/settings/server", answer?.origin ?? window.location.origin).href),
+        onSuccess: (answer) => leaveFor(new URL("/admin/address", answer?.origin ?? window.location.origin).href),
         onError: (error) => {
           if (!wrongPassword(error)) return;
           setOwn("");

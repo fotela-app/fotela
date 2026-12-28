@@ -1,7 +1,7 @@
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, test, vi } from "vitest";
 import { uptimeText } from "./Server";
-import { member, openAt, refusal, resources, serverState } from "./world.test-helper";
+import { member, openAt, refusal, resources, serverState, type Route } from "./world.test-helper";
 
 vi.mock("../Login", () => ({ Login: () => <main>login form</main> }));
 vi.mock("../Timeline", () => ({ Timeline: ({ slug }: { slug: string }) => <main>timeline {slug}</main> }));
@@ -12,7 +12,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-const PATH = "/settings/server?library=family";
+const PATH = "/admin/address?library=family";
 
 describe("the server section", () => {
   it("says it is loading until the server has answered", async () => {
@@ -63,7 +63,7 @@ describe("the server section", () => {
     expect(await screen.findByText("Not available")).toBeTruthy();
     expect(screen.getByText(/It refuses the key\..*cannot be opened or downloaded\./)).toBeTruthy();
     expect(screen.queryByText("Every original is there.")).toBeNull();
-    expect(document.querySelector('[aria-description="The storage of the originals has a problem"]')?.getAttribute("href")).toContain("/settings/server");
+    expect(document.querySelector('[aria-description="The storage of the originals has a problem"]')?.getAttribute("href")).toContain("/admin/address");
     await show({ ...none, trouble: "a word of a later server" });
     expect(await screen.findByText(/^Something is wrong with it\./)).toBeTruthy();
     await show({ ...none, damaged: 2 });
@@ -199,4 +199,28 @@ describe("the server section", () => {
     expect(client.getQueryState(["admin", "server"])?.status).toBe("error");
     expect(screen.getByText("fotela 0.0.1")).toBeTruthy();
   });
+});
+
+// What whoever runs the server has fixed: the screen shows it and says so, and offers no way to change it.
+describe("with every setting fixed", () => {
+  const NOTE = "Set by whoever runs this server.";
+  const NAMES = ["listen", "backup", "search", "folders", "libraries"];
+  const world = (more: Record<string, Route> = {}, fixed = NAMES): Record<string, Route> => ({ "GET /api/admin/server": { body: serverState({ fixed }) }, ...more });
+  /** The buttons whose names say they change something fixed. */
+  const buttons = (names: RegExp) => screen.queryAllByRole("button", { name: names });
+
+  test("where the server listens is shown and cannot be changed", async () => {
+    openAt("/admin/address", world());
+    expect(await screen.findByText("127.0.0.1:8470")).toBeTruthy();
+    expect(screen.getByText(NOTE)).toBeTruthy();
+    expect(buttons(/change/i)).toEqual([]);
+  });
+});
+
+test("with the computer hidden the page shows what fotela keeps, and neither a path nor a figure of the computer", async () => {
+  const none = { cpu_cores: 0, load_average: null, process_cpu_percent: null, memory_total: 0, memory_available: 0, process_memory: null, disk_total: 0, disk_available: 0 };
+  openAt("/admin/address", { "GET /api/admin/server": { body: serverState({ fixed: ["computer"], data_dir: null, resources: resources(none) }) } });
+  expect(await screen.findByText("What fotela keeps")).toBeTruthy();
+  expect(screen.getByText("on disk").parentElement?.textContent).toMatch(/53\.6|53\.59/);
+  for (const gone of ["This computer", "Processor", "Memory", "Data directory"]) expect(screen.queryByText(gone)).toBeNull();
 });

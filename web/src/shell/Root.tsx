@@ -62,7 +62,7 @@ export function Root() {
   return (
     <Frame
       // The settings have a sidebar of their own, with the way back to the photos.
-      nav={pathname.startsWith("/settings/") ? <SettingsNav /> : <SideNav />}
+      nav={pathname.startsWith("/settings/") || pathname === "/admin" || pathname.startsWith("/admin/") ? <SettingsNav /> : <SideNav />}
       foot={
         <>
           <BackupLine />

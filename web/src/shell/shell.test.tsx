@@ -151,7 +151,7 @@ describe("who is asked for what", () => {
     open("/more", world({ session: { setup: false, no_login: false, account: admin } }));
     const accounts = await screen.findByRole("link", { name: "Watched folders" });
     const backup = screen.getByRole("link", { name: "Backup" });
-    expect(backup.getAttribute("href")).toContain("/settings/backup");
+    expect(backup.getAttribute("href")).toContain("/admin/backup");
     expect(accounts.compareDocumentPosition(backup) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
@@ -166,7 +166,7 @@ describe("who is asked for what", () => {
     const links = names.map((name) => screen.getByRole("link", { name }));
     expect(heading.compareDocumentPosition(links[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     for (let i = 1; i < links.length; i++) expect(links[i - 1]!.compareDocumentPosition(links[i]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(links[0]!.getAttribute("href")).toContain("/settings/server");
+    expect(links[0]!.getAttribute("href")).toContain("/admin/address");
   });
 
   it("does not offer Time zones to a reader, nor when no photo is flagged", async () => {
@@ -328,7 +328,7 @@ describe("the states", () => {
       return within(await screen.findByText(line)).queryByRole("link", { name: "See what is wrong" });
     };
     expect(await asks(member)).toBeNull();
-    expect((await asks({ ...member, role: "administrator" }))?.getAttribute("href")).toContain("/settings/server");
+    expect((await asks({ ...member, role: "administrator" }))?.getAttribute("href")).toContain("/admin/address");
   });
 
   it("shows the unreachable bar when the server cannot be reached, and reads again from its button", async () => {
@@ -397,11 +397,12 @@ describe("the frame", () => {
   });
 
   it("keeps the library when moving between settings sections", async () => {
-    const { router } = open("/settings/account?library=trips", world({ libraries: [lib("family"), lib("trips")] }));
+    const flagged = { months: [{ month: "2020-01", count: 1 }], other: 0 };
+    const { router } = open("/settings/account?library=trips", world({ libraries: [lib("family"), lib("trips")], flagged }));
     await screen.findByText("account screen");
-    await waitFor(() => expect(screen.getAllByRole("link", { name: "Devices" })[0]!.getAttribute("href")).toContain("library=trips"));
-    fireEvent.click(screen.getAllByRole("link", { name: "Devices" })[0]!);
-    await waitFor(() => expect(router.state.location.pathname).toBe("/settings/devices"));
+    await waitFor(() => expect(screen.getAllByRole("link", { name: /Time zones/ })[0]!.getAttribute("href")).toContain("library=trips"));
+    fireEvent.click(screen.getAllByRole("link", { name: /Time zones/ })[0]!);
+    await waitFor(() => expect(router.state.location.pathname).toBe("/settings/time-zones"));
     expect(router.state.location.search).toEqual({ library: "trips" });
   });
 
@@ -598,7 +599,7 @@ describe("the backup line", () => {
     expect(calls).toContain("/api/backup");
     expect(link.textContent).toBe("This serverBacked up 2 hours ago");
     expect(link.querySelector("time")?.getAttribute("datetime")).toBe(time);
-    expect(link.getAttribute("href")).toContain("/settings/backup");
+    expect(link.getAttribute("href")).toContain("/admin/backup");
   });
 
   it("tells an administrator when the last backup is not complete, or an attempt failed after a complete one", async () => {
@@ -613,7 +614,7 @@ describe("the backup line", () => {
     open("/photos/family", administrator({ backup: backup() }));
     const none = await screen.findByRole("link", { name: /^This server/ });
     expect(none.textContent).toBe("This serverNo backup set up");
-    expect(none.getAttribute("href")).toContain("/settings/backup");
+    expect(none.getAttribute("href")).toContain("/admin/backup");
     cleanup();
     open("/photos/family", administrator({ backup: backup({ dir: "/backups" }) }));
     expect((await screen.findByRole("link", { name: /^This server/ })).textContent).toBe("This serverNot backed up yet");

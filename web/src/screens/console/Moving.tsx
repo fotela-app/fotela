@@ -132,11 +132,11 @@ function Elsewhere() {
   return (
     <>
       {t("moving.elsewhere")}{" "}
-      <Link to="/settings/$section" params={{ section: "watched-folders" }} search={(search) => search} className="underline">
+      <Link to="/admin/$section" params={{ section: "imports" }} search={(search) => search} className="underline">
         {t("moving.elsewhereWatched")}
       </Link>{" "}
       {t("moving.elsewhereMiddle")}{" "}
-      <Link to="/settings/$section" params={{ section: "libraries" }} search={(search) => search} className="underline">
+      <Link to="/admin/$section" params={{ section: "libraries" }} search={(search) => search} className="underline">
         {t("moving.elsewhereExternal")}
       </Link>{" "}
       {t("moving.elsewhereEnd")}
