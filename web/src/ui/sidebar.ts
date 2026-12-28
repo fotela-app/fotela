@@ -83,8 +83,14 @@ export function useNoToolbar(): boolean {
   return useSyncExternalStore(subscribe, () => toolbars === 0);
 }
 
-/** The buttons that show and hide it take each other's place: the focus goes from the one pressed to the other. */
+/**
+ * The buttons that show and hide it take each other's place: the focus goes from the one pressed to the other. The page
+ * behind an open photo has its own button too, which is out of reach.
+ */
 export function toggleSidebar(shown: boolean, room: boolean): void {
   showSidebar(shown, room);
-  requestAnimationFrame(() => document.querySelector<HTMLElement>(shown ? "[data-hide-sidebar]" : "[data-show-sidebar]")?.focus({ preventScroll: true }));
+  requestAnimationFrame(() => {
+    const buttons = document.querySelectorAll<HTMLElement>(shown ? "[data-hide-sidebar]" : "[data-show-sidebar]");
+    [...buttons].find((one) => one.closest("[inert]") === null)?.focus({ preventScroll: true });
+  });
 }

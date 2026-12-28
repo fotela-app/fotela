@@ -156,6 +156,11 @@
   meter::-webkit-meter-even-less-good-value { background: var(--danger); border-radius: 9999px; }
   meter::-moz-meter-bar { background: var(--accent); border-radius: 9999px; }
   meter:-moz-meter-sub-sub-optimum::-moz-meter-bar { background: var(--danger); }
+  /* A photo growing out of its tile (`screens/viewer/grow.ts`); the page behind it changes sooner, and takes clicks. */
+  ::view-transition { pointer-events: none; }
+  ::view-transition-group(photo) { animation-duration: 0.3s; animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1); }
+  ::view-transition-old(photo), ::view-transition-new(photo) { height: 100%; object-fit: cover; }
+  ::view-transition-old(root), ::view-transition-new(root) { animation-duration: 0.18s; }
   /* A rule that gives an element a display of its own must not undo this. */
   [hidden] { display: none !important; }
   @media (prefers-reduced-motion: reduce) {

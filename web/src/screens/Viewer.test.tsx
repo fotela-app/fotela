@@ -933,6 +933,62 @@ describe("what is not there, and what fails", () => {
 });
 
 describe("closing", () => {
+  describe("beside the sidebar", () => {
+    const room = { matches: true, tell: () => {} };
+    beforeEach(() => {
+      room.matches = true;
+      vi.stubGlobal("matchMedia", (query: string) => ({
+        get matches() {
+          return query === "(min-width: 600px)" || (query === "(min-width: 900px)" && room.matches);
+        },
+        media: query,
+        addEventListener(_: string, listener: () => void) {
+          if (query === "(min-width: 900px)") room.tell = listener;
+        },
+        removeEventListener() {},
+      }));
+      vi.spyOn(HTMLDialogElement.prototype, "showModal");
+      vi.spyOn(HTMLDialogElement.prototype, "show");
+    });
+
+    it("is no modal dialog, so that the sidebar can be used, and Escape closes it wherever the focus is", async () => {
+      one({ id: "a", name: "beach.jpg", captured: "2024-03-02T10:30:00" });
+      const router = start("/photos/family/a");
+      await screen.findByRole("img", { name: "beach.jpg" });
+      expect(HTMLDialogElement.prototype.show).toHaveBeenCalled();
+      expect(HTMLDialogElement.prototype.showModal).not.toHaveBeenCalled();
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("Back");
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      await gone();
+      expect(path(router)).toBe("/photos/family");
+    });
+
+    it("leaves Escape to a dialog and to a menu open over the photo", async () => {
+      one({ id: "a", name: "beach.jpg", captured: "2024-03-02T10:30:00" });
+      const router = start("/photos/family/a");
+      await fromMenu("Add to album");
+      const chooser = await screen.findByRole("dialog", { name: "Add to album", hidden: true });
+      fireEvent.keyDown(chooser, { key: "Escape" });
+      expect(path(router)).toBe("/photos/family/a");
+      fireEvent(chooser, new Event("cancel", { cancelable: true }));
+      fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+      fireEvent.keyDown(screen.getAllByRole("menuitem")[0]!, { key: "Escape" });
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(path(router)).toBe("/photos/family/a");
+    });
+
+    it("becomes modal when the window has no room for the sidebar, the focus staying where it was", async () => {
+      one({ id: "a", name: "beach.jpg", captured: "2024-03-02T10:30:00" });
+      start("/photos/family/a");
+      const trash = await screen.findByRole("button", { name: "Move to trash" });
+      trash.focus();
+      room.matches = false;
+      act(() => room.tell());
+      expect(HTMLDialogElement.prototype.showModal).toHaveBeenCalledTimes(1);
+      expect(document.activeElement).toBe(trash);
+    });
+  });
+
   it("replaces the address with the timeline when Escape is pressed and the address was not reached from it", async () => {
     one({ id: "a", name: "a.jpg" });
     const router = start("/photos/family/a");
@@ -960,7 +1016,7 @@ describe("closing", () => {
 
 describe("the information card", () => {
   it("is open at first where there is room beside the photo, and a choice made is kept for the session", async () => {
-    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(min-width: 821px)", media: query, addEventListener() {}, removeEventListener() {} }));
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(min-width: 1060px)", media: query, addEventListener() {}, removeEventListener() {} }));
     one({ id: "a", name: "a.jpg" });
     start("/photos/family/a");
     expect(await screen.findByRole("complementary", { name: "Info" })).toBeTruthy();

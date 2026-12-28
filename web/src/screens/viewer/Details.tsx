@@ -361,7 +361,7 @@ function Lines({ asset, library, slug, writer, faces, onEdit }: { asset: Asset; 
   return (
     <>
       <Caption asset={asset} writer={writer} onEdit={() => onEdit("title")} />
-      <Rating key={asset.id} asset={asset} slug={slug} writer={writer} />
+      <Rating key={`rating ${asset.id}`} asset={asset} slug={slug} writer={writer} />
       <Facts asset={asset} writer={writer} onEdit={() => onEdit("captured")} />
       {asset.gps !== undefined ? (
         <dl className={`${FIELD} m-0 flex flex-col gap-0.5 px-2.5 py-2`}>
@@ -390,7 +390,7 @@ function Lines({ asset, library, slug, writer, faces, onEdit }: { asset: Asset; 
           </dd>
         </dl>
       ) : null}
-      {asset.tags.length > 0 || writer ? <Tags key={asset.id} asset={asset} slug={slug} writer={writer} /> : null}
+      {asset.tags.length > 0 || writer ? <Tags key={`tags ${asset.id}`} asset={asset} slug={slug} writer={writer} /> : null}
       {library !== undefined || asset.favorite ? (
         <dl className="m-0 flex flex-col gap-1 text-sm">
           {library !== undefined ? (

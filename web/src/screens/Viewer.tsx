@@ -1,6 +1,6 @@
 import { useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import { useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { monthQuery, useAsset, useCollection, type CollectionFilter, useFacesOn, useLibraries, useMonth, useMonths, useMoveToTrash, useOp, useRestore, useTimeline } from "../api/queries";
 import { ApiError } from "../api/client";
 import type { AssetFace, Item, TimelinePage } from "../api/shapes";
@@ -9,22 +9,23 @@ import { formatMoment, formatShortDay, t } from "../i18n";
 import { ErrorText } from "../shell/ErrorText";
 import { useWide } from "../shell/useWide";
 import { AlbumDialog } from "../organise/AlbumDialog";
-import { AlbumIcon, BackIcon, Button, CheckIcon, DetailsIcon, DotsIcon, FaceBoxIcon, HeartIcon, IconButton, NextIcon, TagIcon, TrashIcon } from "../ui";
+import { AlbumIcon, BackIcon, Button, capsule, CheckIcon, circle, DetailsIcon, DotsIcon, FaceBoxIcon, HeartIcon, NextIcon, ShowSidebar, TagIcon, tool, TrashIcon, useSidebar, useToolbarHere } from "../ui";
 import type { Address } from "./timeline/Tile";
 import { InfoCard } from "./viewer/Details";
 import { Download, DownloadEntries } from "./viewer/Download";
 import { positionOf } from "./viewer/facts";
 import { FaceBoxes, FaceQuestion, shownFaces } from "./viewer/Faces";
 import { Filmstrip } from "./viewer/Filmstrip";
+import { shrinkInto } from "./viewer/grow";
 import { Menu, menuEntry } from "./viewer/Menu";
 import { acrossMonths, neighbours, stripAcross } from "./viewer/neighbours";
 import { isVideo, Stage } from "./viewer/Stage";
 
 // Whether the information card is open is remembered for the session (`sessionStorage`); until it is opened or closed,
-// it is open where there is room for it beside the photo (821 px and wider, as the mockup has it). The faces' boxes are
+// it is open where there is room for it beside the photo and the sidebar (1060 px and wider). The faces' boxes are
 // remembered while the page is open.
 const INFO_KEY = "fotela.viewer.info";
-const CARD_ROOM = "(min-width: 821px)";
+const CARD_ROOM = "(min-width: 1060px)";
 function infoAtFirst(): boolean {
   let kept: string | null = null;
   try {
@@ -65,12 +66,12 @@ const BETWEEN = "\u00a0· ";
 
 /**
  * Under the title: when it was taken ("21 November 2026 at 10:35"; on a phone the day alone, "21 Nov 2026"), and in the
- * dated timeline where it is among all, on one line as the mockup has it.
+ * dated timeline where it is among all, on one line where it fits (on a phone it may take two).
  */
 function When({ captured, position, wide }: { captured: string | undefined; position: { n: number; total: number } | null; wide: boolean }) {
   const when = captured === undefined ? null : wide ? formatMoment(captured) : formatShortDay(captured);
   return (
-    <p className="m-0 text-xs">
+    <p className="m-0 text-xs leading-tight text-muted rail:truncate">
       {captured === undefined || when === null ? <span>{t("viewer.noDate")}</span> : <time dateTime={captured}>{when}</time>}
       {position !== null ? (
         <>
@@ -95,13 +96,8 @@ export type Source =
   /** `back` is the grid's address; the viewer's is `back.to + "/$assetId"`, with `back`'s params and search. */
   | { kind: "collection"; filter: CollectionFilter; back: Address };
 
-/** A button of the toolbar: round, large enough to press on a phone. */
-const TOOL =
-  "inline-flex h-11 w-10 flex-none cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 text-ink no-underline hover:bg-hover aria-expanded:bg-hover aria-pressed:bg-tint aria-pressed:text-tint-ink rail:size-9";
-
 /** Previous and next: over the stage, shown while the pointer is on it or one has the focus, and always on a touch screen. */
-const NAV =
-  "pointer-events-auto inline-flex size-11 cursor-pointer items-center justify-center glass rounded-full p-0 text-ink opacity-0 transition-opacity group-hover/stage:opacity-100 hover:bg-[linear-gradient(var(--hover),var(--hover))] focus-visible:opacity-100 disabled:invisible pointer-coarse:opacity-100";
+const NAV = `${circle} pointer-events-auto opacity-0 transition-opacity group-hover/stage:opacity-100 focus-visible:opacity-100 disabled:invisible pointer-coarse:opacity-100`;
 
 export function Viewer({ slug, source, assetId }: { slug: string; source: Source; assetId: string }) {
   const undated = source.kind === "undated";
@@ -165,14 +161,25 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
       ? []
       : stripAcross(months, (name) => monthItems(name) ?? client.getQueryData<Item[]>(monthQuery(slug, name).queryKey), month);
 
-  // The window is a modal dialog for as long as this is there.
+  // Beside the sidebar, which can be used, the photo takes the page's place (the page behind it is inert); without room
+  // for that it is a modal dialog over the window. The one turns into the other as the window is resized, and what had
+  // the focus keeps it.
   const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
+  const { shown: sidebar, room } = useSidebar();
+  useToolbarHere();
+  const focused = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
     const element = dialog.current;
     if (!element) return;
-    if (!element.open) element.showModal();
-    return () => element.close();
-  }, []);
+    if (room) element.show();
+    else element.showModal();
+    (focused.current ?? element.querySelector<HTMLElement>("[data-back]"))?.focus({ preventScroll: true });
+    return () => {
+      const active = document.activeElement;
+      focused.current = active instanceof HTMLElement && element.contains(active) ? active : null;
+      element.close();
+    };
+  }, [room]);
 
   const [info, setInfo] = useState(infoAtFirst);
   const showInfo = (open: boolean) => {
@@ -187,11 +194,19 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
     return () => cancelAnimationFrame(frame);
   }, [tagging]);
 
-  const close = () => {
+  const leave = () => {
     if (fromTimeline) router.history.back();
     else if (source.kind === "collection") void navigate({ ...source.back, replace: true } as never);
     else if (undated) void navigate({ to: "/no-date/$slug", params: { slug }, replace: true });
     else void navigate({ to: "/photos/$slug", params: { slug }, replace: true });
+  };
+
+  // Once: a second Escape while the photo shrinks into its tile must not go back a page further.
+  const closing = useRef(false);
+  const close = () => {
+    if (closing.current) return;
+    closing.current = true;
+    shrinkInto(assetId, leave);
   };
 
   const open = (id: string) => {
@@ -370,8 +385,45 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
   const heading = detail?.title ?? item?.name;
   const where = listed || month === undefined ? null : positionOf(months, month, position);
   const card = info && !shared && item !== undefined;
+  const actions = item !== undefined || mayWrite;
   const more = { album: mayWrite && item !== undefined, tag: mayWrite && item !== undefined && !shared, faces: faces.length > 0 };
 
+  const keys = (event: KeyboardEvent) => {
+    if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+    const element = dialog.current;
+    const { target, key } = event;
+    if (element === null) return;
+    if (key === "Escape") {
+      // A modal dialog has the browser's `cancel` for it. Escape in a dialog over the photo closes that dialog only.
+      if (!room || [...document.querySelectorAll("dialog[open]")].some((one) => one !== element)) return;
+      event.preventDefault();
+      close();
+      return;
+    }
+    // The photo's own keys: with the focus in it, or nowhere (a click on the photo). Not while a dialog is open over it.
+    if (!(target instanceof Element) || (target !== document.body && target.closest("dialog") !== element) || keepsKeys(target)) return;
+    if ((key === "ArrowLeft" || key === "ArrowRight") && !event.shiftKey) {
+      event.preventDefault();
+      void stepTo(key === "ArrowLeft" ? -1 : 1);
+    } else if ((key === "i" || key === "I") && !shared && item !== undefined) {
+      event.preventDefault();
+      showInfo(!info);
+    } else if ((key === "f" || key === "F") && mayWrite && item !== undefined) {
+      event.preventDefault();
+      toggleFavourite();
+    }
+  };
+  const latest = useRef(keys);
+  useEffect(() => {
+    latest.current = keys;
+  });
+  useEffect(() => {
+    const listen = (event: KeyboardEvent) => latest.current(event);
+    window.addEventListener("keydown", listen);
+    return () => window.removeEventListener("keydown", listen);
+  }, []);
+
+  const title = heading ?? (item !== undefined && isVideo(item) ? t("viewer.video") : t("viewer.photo"));
   return (
     <dialog
       ref={dialog}
@@ -382,120 +434,110 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
         event.preventDefault();
         close();
       }}
-      onKeyDown={(event) => {
-        if (event.altKey || event.ctrlKey || event.metaKey) return;
-        // Nor are the keys for the viewer while the album dialog is open over it.
-        if (event.target instanceof Element && event.target.closest("dialog") !== event.currentTarget) return;
-        if (keepsKeys(event.target)) return;
-        const key = event.key;
-        if ((key === "ArrowLeft" || key === "ArrowRight") && !event.shiftKey) {
-          event.preventDefault();
-          void stepTo(key === "ArrowLeft" ? -1 : 1);
-        } else if ((key === "i" || key === "I") && !shared && item !== undefined) {
-          event.preventDefault();
-          showInfo(!info);
-        } else if ((key === "f" || key === "F") && mayWrite && item !== undefined) {
-          event.preventDefault();
-          toggleFavourite();
-        }
-      }}
-      className="fixed inset-0 m-0 h-auto max-h-none w-auto max-w-none flex-col overflow-hidden bg-stage p-0 text-ink backdrop:bg-transparent open:flex"
+      // Over the toolbar, and what else stays over the page; the uploads, later in the document, are over it.
+      className={`fixed inset-0 z-30 m-0 h-auto max-h-none w-auto max-w-none flex-col overflow-hidden border-0 bg-bg p-0 text-ink backdrop:bg-transparent open:flex ${sidebar ? "side:left-59" : ""}`}
     >
-      <header className="grid min-h-14 flex-none grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-1.5 py-1 pr-[calc(0.375rem+env(safe-area-inset-right))] pl-[calc(0.375rem+env(safe-area-inset-left))] wide:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] wide:gap-x-3 wide:px-2.5">
-        <div className="flex min-w-0 items-center">
-          <IconButton label={t("viewer.back")} onClick={close} className="text-ink hover:bg-hover rail:size-9">
-            <BackIcon size={21} />
-          </IconButton>
+      {/* Over the information card, which a menu of the toolbar reaches. */}
+      <header className="relative z-20 grid min-h-13 flex-none grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 pr-[calc(0.625rem+env(safe-area-inset-right))] pl-[calc(0.625rem+env(safe-area-inset-left))] rail:grid-cols-[minmax(max-content,1fr)_minmax(0,auto)_minmax(max-content,1fr)] rail:pr-3 rail:pl-4">
+        <div className="flex items-center gap-2">
+          {room && !sidebar ? <ShowSidebar room /> : null}
+          <button type="button" data-back aria-label={t("viewer.back")} title={t("viewer.back")} onClick={close} className={circle}>
+            <BackIcon size={18} />
+          </button>
         </div>
-        <div className="flex min-w-0 flex-col gap-0.5 wide:max-w-[44vw] wide:px-2 wide:text-center">
-          <h1 translate={heading === undefined ? undefined : "no"} className="m-0 text-base font-semibold break-words">
-            {heading ?? (item !== undefined && isVideo(item) ? t("viewer.video") : t("viewer.photo"))}
+        <div className="min-w-0 rail:text-center">
+          <h1 translate={heading === undefined ? undefined : "no"} title={title} className="m-0 truncate text-md leading-tight font-bold tracking-[-0.01em]">
+            {title}
           </h1>
           {item !== undefined ? <When captured={item.captured} position={where} wide={wide} /> : null}
         </div>
-        <div className="flex min-w-0 items-center justify-end gap-0.5">
-          {shared || item === undefined ? null : (
-            <button type="button" aria-pressed={info} title={t("viewer.info")} onClick={() => showInfo(!info)} className={TOOL}>
-              <DetailsIcon size={19} />
-              <span className="sr-only">{t("viewer.info")}</span>
-            </button>
-          )}
-          {mayWrite && item !== undefined ? (
-            <button
-              type="button"
-              aria-pressed={favourite}
-              title={favourite ? t("viewer.favouriteOff") : t("viewer.favouriteOn")}
-              aria-disabled={change.isPending}
-              onClick={toggleFavourite}
-              className={`${TOOL} aria-pressed:[&_path]:fill-current`}
-            >
-              <HeartIcon size={19} />
-              <span className="sr-only">{favourite ? t("viewer.favouriteOff") : t("viewer.favouriteOn")}</span>
-            </button>
-          ) : null}
-          {item !== undefined && wide ? <Download item={item} className={TOOL} /> : null}
-          {mayWrite ? (
-            <button type="button" title={t("viewer.moveToTrash")} aria-disabled={trash.isPending} onClick={moveToTrash} className={TOOL}>
-              <TrashIcon size={19} />
-              <span className="sr-only">{t("viewer.moveToTrash")}</span>
-            </button>
-          ) : null}
-          {/* On a phone Download is in this menu, so that the bar has four actions as the mockup's. */}
-          {more.album || more.tag || more.faces || (item !== undefined && !wide) ? (
-            <Menu label={t("viewer.more")} icon={<DotsIcon size={19} />} className={TOOL}>
-              {(done) => (
-                <>
-                  {item !== undefined && !wide ? <DownloadEntries item={item} close={done} inMore /> : null}
-                  {more.album ? (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        done();
-                        setChoosing(assetId);
-                      }}
-                      className={menuEntry}
-                    >
-                      <AlbumIcon size={18} />
-                      {t("viewer.addToAlbum")}
-                    </button>
-                  ) : null}
-                  {more.tag ? (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        done();
-                        showInfo(true);
-                        setTagging((was) => was + 1);
-                      }}
-                      className={menuEntry}
-                    >
-                      <TagIcon size={18} />
-                      {t("viewer.addTag")}
-                    </button>
-                  ) : null}
-                  {more.faces ? (
-                    <button
-                      type="button"
-                      role="menuitemcheckbox"
-                      aria-checked={boxes}
-                      onClick={() => {
-                        done();
-                        toggleBoxes();
-                      }}
-                      className={menuEntry}
-                    >
-                      <FaceBoxIcon size={18} />
-                      <span className="flex-1">{t("faces.showFaces")}</span>
-                      <span className={boxes ? "text-accent" : "invisible"}>
-                        <CheckIcon size={16} />
-                      </span>
-                    </button>
-                  ) : null}
-                </>
+        <div className="flex items-center justify-end">
+          {actions ? (
+            <div className={capsule}>
+              {shared || item === undefined ? null : (
+                <button type="button" aria-pressed={info} title={t("viewer.info")} onClick={() => showInfo(!info)} className={tool}>
+                  <DetailsIcon size={18} />
+                  <span className="sr-only">{t("viewer.info")}</span>
+                </button>
               )}
-            </Menu>
+              {mayWrite && item !== undefined ? (
+                <button
+                  type="button"
+                  aria-pressed={favourite}
+                  title={favourite ? t("viewer.favouriteOff") : t("viewer.favouriteOn")}
+                  aria-disabled={change.isPending}
+                  onClick={toggleFavourite}
+                  className={`${tool} aria-pressed:[&_path]:fill-current`}
+                >
+                  <HeartIcon size={18} />
+                  <span className="sr-only">{favourite ? t("viewer.favouriteOff") : t("viewer.favouriteOn")}</span>
+                </button>
+              ) : null}
+              {item !== undefined && wide ? <Download item={item} className={tool} /> : null}
+              {mayWrite ? (
+                <button type="button" title={t("viewer.moveToTrash")} aria-disabled={trash.isPending} onClick={moveToTrash} className={tool}>
+                  <TrashIcon size={18} />
+                  <span className="sr-only">{t("viewer.moveToTrash")}</span>
+                </button>
+              ) : null}
+              {/* On a phone Download is in this menu, so that the bar has four actions as the mockup's. */}
+              {more.album || more.tag || more.faces || (item !== undefined && !wide) ? (
+                <Menu label={t("viewer.more")} icon={<DotsIcon size={18} />} className={tool}>
+                  {(done) => (
+                    <>
+                      {item !== undefined && !wide ? <DownloadEntries item={item} close={done} inMore /> : null}
+                      {more.album ? (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            done();
+                            setChoosing(assetId);
+                          }}
+                          className={menuEntry}
+                        >
+                          <AlbumIcon size={18} />
+                          {t("viewer.addToAlbum")}
+                        </button>
+                      ) : null}
+                      {more.tag ? (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            done();
+                            showInfo(true);
+                            setTagging((was) => was + 1);
+                          }}
+                          className={menuEntry}
+                        >
+                          <TagIcon size={18} />
+                          {t("viewer.addTag")}
+                        </button>
+                      ) : null}
+                      {more.faces ? (
+                        <button
+                          type="button"
+                          role="menuitemcheckbox"
+                          aria-checked={boxes}
+                          onClick={() => {
+                            done();
+                            toggleBoxes();
+                          }}
+                          className={menuEntry}
+                        >
+                          <FaceBoxIcon size={18} />
+                          <span className="flex-1">{t("faces.showFaces")}</span>
+                          <span className={boxes ? "text-accent group-hover/item:text-on-accent group-focus-visible/item:text-on-accent" : "invisible"}>
+                            <CheckIcon size={16} />
+                          </span>
+                        </button>
+                      ) : null}
+                    </>
+                  )}
+                </Menu>
+              ) : null}
+            </div>
           ) : null}
         </div>
       </header>
@@ -538,9 +580,8 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
         ) : (
           <div
             data-stage
-            // Beside the card from 1100 px; between 600 and 1100 px the card covers its right side; on a phone, where the
-            // card takes the whole width, it is hidden under it.
-            className={`absolute inset-0 flex items-center justify-center px-2.5 py-1 transition-[padding] duration-200 rail:px-11 rail:py-1.5 ${card ? "max-rail:invisible wide:pr-[384px]" : ""}`}
+            // Beside the card from 900 px. Below, the card covers the photo's right side; on a phone, its lower part.
+            className={`absolute inset-0 flex items-center justify-center py-1 transition-[padding] duration-200 rail:px-3 ${card ? "side:pr-80" : ""}`}
           >
             <Stage
               key={item.id}
@@ -550,12 +591,12 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
           </div>
         )}
         {/* On a phone's touch screen the arrows give way to a swipe, as in the mockup. */}
-        <div className={`pointer-events-none absolute inset-y-0 left-0 flex items-center justify-between px-2.5 pointer-coarse:max-rail:hidden ${card ? "right-[360px] max-rail:hidden" : "right-0"}`}>
+        <div className={`pointer-events-none absolute inset-y-0 left-0 flex items-center justify-between px-3.5 pointer-coarse:max-rail:hidden ${card ? "right-77 max-rail:hidden" : "right-0"}`}>
           <button type="button" aria-label={t("viewer.previous")} title={t("viewer.previous")} disabled={!canPrevious} onClick={() => void stepTo(-1)} className={NAV}>
-            <BackIcon size={22} />
+            <BackIcon size={18} />
           </button>
           <button type="button" aria-label={t("viewer.next")} title={t("viewer.next")} disabled={!canNext} onClick={() => void stepTo(1)} className={NAV}>
-            <NextIcon size={22} />
+            <NextIcon size={18} />
           </button>
         </div>
         {card ? <InfoCard assetId={assetId} slug={slug} writer={mayWrite} faces={faces} onClose={() => showInfo(false)} /> : null}

@@ -66,4 +66,4 @@ export {
 export { Disclosure, Dot, Group, Pill, progressBar, Row, Rows, Segmented, SettingsPage, StatusCard, Switch, type Tone } from "./Settings";
 export { Notice } from "./Notice";
 export { type Heading, PageBack, PageBar, ShowSidebar } from "./PageBar";
-export { showSidebar, toggleSidebar, useNoToolbar, useSidebar } from "./sidebar";
+export { showSidebar, toggleSidebar, useNoToolbar, useSidebar, useToolbarHere } from "./sidebar";

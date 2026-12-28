@@ -6,6 +6,7 @@ import { selection, useIsSelected } from "../../organise/selection";
 import { CheckIcon, HeartIcon, LivePhotoIcon } from "../../ui";
 import { typeLabel } from "./groups";
 import { GUTTER, layoutDays, optionsFor } from "./layout";
+import { growFrom } from "../viewer/grow";
 import { TileTools, TOOL, toolsDrawn, toolsFor } from "./TileTools";
 
 declare module "@tanstack/history" {
@@ -249,6 +250,18 @@ export function Tile({
     first.current = event.shiftKey ? "range" : { had: selection.has(item.id), anchor: selection.anchor() };
     onPick?.(item.id, { shift: event.shiftKey });
   };
+  // What opens the photo, it growing out of its tile: the link is clicked again once the page's picture is taken.
+  const growing = useRef(false);
+  const onOpen = (event: MouseEvent<HTMLAnchorElement>) => {
+    onClick(event);
+    if (event.defaultPrevented || growing.current || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    const open = () => {
+      growing.current = true;
+      opener.current?.click();
+      growing.current = false;
+    };
+    if (growFrom(event.currentTarget.querySelector("img"), open)) event.preventDefault();
+  };
   const stopHold = () => {
     if (hold.current !== null) clearTimeout(hold.current.timer);
     hold.current = null;
@@ -286,7 +299,7 @@ export function Tile({
     "aria-keyshortcuts": selectable ? "Shift+F10" : undefined,
     className,
     style: selectable ? undefined : style,
-    onClick,
+    onClick: onOpen,
     onPointerDown,
     onPointerMove,
     onPointerUp: stopHold,

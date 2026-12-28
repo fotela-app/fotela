@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type CSSProperties, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { isStorageAway } from "../../api/client";
 import type { Item } from "../../api/shapes";
@@ -62,6 +62,17 @@ function Blank({ item, failure = null }: { item: Item; failure?: "asking" | "awa
 
 type Frame = { left: number; top: number; width: number; height: number };
 
+/** Until the 1440 thumbnail is read: the place it takes, with the small one the grid and the filmstrip show in it. */
+function waiting(item: Item): CSSProperties | undefined {
+  const { aspect } = item;
+  if (aspect === undefined || aspect <= 0) return undefined;
+  return {
+    aspectRatio: aspect,
+    width: `min(100cqw, ${100 * aspect}cqh, ${Math.round(1440 * Math.min(1, aspect))}px)`,
+    background: `url("/t/${item.id}/256?v=${item.version}") center / cover no-repeat`,
+  };
+}
+
 /**
  * The 1440 thumbnail, or the placeholder when there is none or it fails. Never the original, a GIF apart. `overlay`
  * is drawn over the picture itself (not the stage around it), in a box that follows its size.
@@ -70,6 +81,7 @@ function Picture({ item, overlay }: { item: Item; overlay?: ReactNode }) {
   const { failure, onFail } = useFailure(still(item));
   const image = useRef<HTMLImageElement>(null);
   const [frame, setFrame] = useState<Frame | null>(null);
+  const [loaded, setLoaded] = useState(false);
   const over = overlay !== undefined;
   useLayoutEffect(() => {
     const img = image.current;
@@ -97,6 +109,8 @@ function Picture({ item, overlay }: { item: Item; overlay?: ReactNode }) {
         src={still(item)}
         fetchPriority="high"
         onError={onFail}
+        onLoad={() => setLoaded(true)}
+        style={loaded ? undefined : waiting(item)}
         className="max-h-full max-w-full min-h-0 min-w-0 object-contain"
       />
       {over && frame !== null ? (
@@ -256,7 +270,7 @@ function PictureStage({ item, overlay }: { item: Item; overlay?: ReactNode }) {
 /** What the window shows of one asset, with `overlay` over a still picture. Keyed by the asset's id by its owner. */
 export function Stage({ item, overlay }: { item: Item; overlay?: ReactNode }) {
   return (
-    <div className="relative flex size-full min-h-0 min-w-0 items-center justify-center">
+    <div className="relative flex size-full min-h-0 min-w-0 items-center justify-center [container-type:size]">
       {isVideo(item) ? <VideoStage item={item} /> : <PictureStage item={item} {...(overlay === undefined ? {} : { overlay })} />}
     </div>
   );
