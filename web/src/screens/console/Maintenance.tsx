@@ -1,12 +1,12 @@
-// Settings → Maintenance: verifying the libraries, and emptying the trash of what has been in it long enough.
+// Administration → Checks and trash: checking the libraries, and emptying the trash of what has been in it long enough.
 import { type FormEvent, useRef, useState } from "react";
-import { useEmptyTrash, useJobs, useLibraries, useTrashPlan, useVerify } from "../../api/queries";
+import { useEmptyTrash, useJobs, useLibraries, useServerState, useTrashPlan, useVerify } from "../../api/queries";
 import type { Jobs, Library, TrashFinding, TrashPlan, VerifyFinding } from "../../api/shapes";
 import { formatBytes, t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
 import { useAdministrator } from "../../shell/SettingsFrame";
-import { AlertIcon, Button, Dialog, Group, RefreshIcon, Row, Rows, ShieldIcon, StatusCard, Switch, type Tone, TrashIcon } from "../../ui";
-import { Busy, ConsolePage, JobEnded, JobRunning, Moment, NeedsLogin, OwnPassword, Said, useLack, useLoginOff, wrongPassword } from "./parts";
+import { AlertIcon, Button, CheckIcon, Dialog, Group, Row, Rows, ShieldIcon, TrashIcon } from "../../ui";
+import { busy, ConsolePage, JobEnded, JobRunning, Moment, NeedsLogin, OwnPassword, Said, useLack, useLoginOff, wrongPassword } from "./parts";
 
 const DAY_S = 86_400;
 
@@ -40,70 +40,71 @@ function TrashFound({ found, libraries }: { found: TrashFinding; libraries: Libr
   );
 }
 
-/** How the libraries stand by the last verify, and Verify now; the choice of a full read, and what the last one found. */
-function Verify({ jobs, libraries }: { jobs: Jobs; libraries: Library[] }) {
+/** The two kinds of check, each with what it does and Check now. */
+function Check({ jobs }: { jobs: Jobs }) {
   const verify = useVerify();
-  const [full, setFull] = useState(false);
-  const running = jobs.running?.kind === "verify" ? jobs.running : undefined;
-  const last = jobs.last.verify;
-  // A verify is ok when it found no errors; it may still have found warnings.
-  const warned = last !== undefined && last.ok && (last.findings?.length ?? 0) > 0;
-  const tone: Tone = running !== undefined ? "busy" : last === undefined ? "neutral" : last.ok && !warned ? "ok" : "attention";
-  const title =
-    running !== undefined
-      ? t("maintenance.verifyingTitle")
-      : last === undefined
-        ? t("maintenance.notVerified")
-        : !last.ok
-          ? t("maintenance.foundProblems")
-          : warned
-            ? t("maintenance.foundWarnings")
-            : t("maintenance.allGood");
+  // A job beside the desk, such as a copy that takes days, keeps no check waiting.
+  const job = jobs.running;
+  const running = job?.kind === "verify" ? job : undefined;
+  const off = job !== undefined || verify.isPending;
   return (
-    <>
-      <StatusCard
-        tone={tone}
-        icon={<ShieldIcon size={24} />}
-        title={title}
-        detail={
-          running !== undefined ? undefined : last === undefined ? (
-            t("maintenance.verifyLead")
-          ) : (
-            <>
-              {t("maintenance.verified")} <Moment iso={last.finished} />
-            </>
-          )
-        }
-        action={
-          running !== undefined ? undefined : (
-            <Button variant={last === undefined ? "go" : "plain"} disabled={verify.isPending} onClick={() => verify.mutate(full)}>
-              <RefreshIcon />
-              {t("maintenance.start")}
-            </Button>
-          )
-        }
-      >
-        {running !== undefined ? <JobRunning running={running} label={t("maintenance.verifying")} /> : null}
-        <ErrorText error={verify.error} />
-      </StatusCard>
-      <Group title={t("maintenance.verify")} foot={last === undefined ? undefined : t("maintenance.verifyLead")}>
-        <Rows>
-          <Row label={t("maintenance.full")} hint={t("maintenance.fullHint")}>
-            <Switch label={t("maintenance.full")} checked={full} disabled={running !== undefined} onChange={setFull} />
+    <Group title={t("maintenance.verify")} foot={job === undefined ? undefined : busy(job)}>
+      <Rows>
+        <Row icon={<ShieldIcon />} label={t("maintenance.quick")} hint={t("maintenance.quickHint")}>
+          <Button aria-label={t("maintenance.quickStart")} disabled={off} onClick={() => verify.mutate(false)}>
+            {t("maintenance.start")}
+          </Button>
+        </Row>
+        <Row icon={<ShieldIcon />} label={t("maintenance.full")} hint={t("maintenance.fullHint")}>
+          <Button aria-label={t("maintenance.fullStart")} disabled={off} onClick={() => verify.mutate(true)}>
+            {t("maintenance.start")}
+          </Button>
+        </Row>
+        {running !== undefined ? (
+          <Row>
+            <div className="flex min-w-0 flex-1 flex-col gap-1">
+              <p>{t("maintenance.verifyingTitle")}</p>
+              <JobRunning running={running} label={t("maintenance.verifying")} />
+            </div>
           </Row>
-          {last !== undefined ? (
+        ) : null}
+      </Rows>
+      <ErrorText error={verify.error} />
+    </Group>
+  );
+}
+
+/** How the last check ended, in its tone, and what it found. */
+function LastCheck({ jobs, libraries }: { jobs: Jobs; libraries: Library[] }) {
+  const last = jobs.last.verify;
+  // A check is ok when it found no errors; it may still have found warnings.
+  const warned = last !== undefined && last.ok && (last.findings?.length ?? 0) > 0;
+  return (
+    <Group title={t("maintenance.lastVerify")}>
+      <Rows>
+        {last === undefined ? (
+          <Row icon={<ShieldIcon />} label={t("maintenance.notVerified")} />
+        ) : (
+          <>
+            <Row
+              head
+              tone={!last.ok ? "bad" : warned ? "attention" : "ok"}
+              icon={last.ok && !warned ? <CheckIcon /> : <AlertIcon />}
+              label={!last.ok ? t("maintenance.foundProblems") : warned ? t("maintenance.foundWarnings") : t("maintenance.allGood")}
+              hint={<Moment iso={last.finished} />}
+            />
             <Row>
               <JobEnded<VerifyFinding>
-                title={t("maintenance.lastVerify")}
+                title={t("maintenance.report")}
                 ended={last}
                 findings={last.findings}
                 finding={(found) => <VerifyFound found={found} libraries={libraries} />}
               />
             </Row>
-          ) : null}
-        </Rows>
-      </Group>
-    </>
+          </>
+        )}
+      </Rows>
+    </Group>
   );
 }
 
@@ -152,14 +153,33 @@ function EmptyDialog({ plan, onClose }: { plan: TrashPlan; onClose: () => void }
 
 function EmptyTrash({ jobs, libraries }: { jobs: Jobs; libraries: Library[] }) {
   const plan = useTrashPlan({ enabled: useAdministrator() });
+  const server = useServerState({ enabled: useAdministrator() }).data;
   const loginOff = useLoginOff();
   const [asking, setAsking] = useState(false);
   const running = jobs.running?.kind === "trash" ? jobs.running : undefined;
   const last = jobs.last.trash;
   const answer = plan.data;
   const shown = answer?.libraries.filter((one) => one.assets > 0 || one.leftovers > 0) ?? [];
+  const days = Math.round((answer?.older_than_s ?? 0) / DAY_S);
   return (
-    <Group title={t("maintenance.trash")} foot={answer === undefined ? undefined : t("maintenance.trashLead", { count: Math.round(answer.older_than_s / DAY_S) })}>
+    <Group
+      title={t("maintenance.trash")}
+      action={
+        answer === undefined || loginOff ? undefined : (
+          <Button variant="bad" disabled={answer.refused !== undefined || jobs.running !== undefined || shown.length === 0} onClick={() => setAsking(true)}>
+            {t("maintenance.emptyNow")}
+          </Button>
+        )
+      }
+      foot={
+        answer === undefined ? undefined : (
+          <>
+            {t("maintenance.trashLead")}
+            {server === undefined ? null : <> {server.empty_trash ? t("maintenance.daily") : t("maintenance.onlyHere")}</>}
+          </>
+        )
+      }
+    >
       {answer === undefined ? (
         plan.isError ? (
           <>
@@ -188,8 +208,9 @@ function EmptyTrash({ jobs, libraries }: { jobs: Jobs; libraries: Library[] }) {
                     label={<span translate="no">{nameOf(one.slug, libraries)}</span>}
                     hint={
                       <>
-                        {t("common.photos", { count: one.assets })} · <span data-format>{formatBytes(one.bytes)}</span>
-                        {one.leftovers > 0 ? <> · {t("maintenance.leftovers", { count: one.leftovers })}</> : null}
+                        {one.assets > 0 ? t("maintenance.trashHint", { count: one.assets, size: formatBytes(one.bytes), days }) : null}
+                        {one.assets > 0 && one.leftovers > 0 ? " · " : null}
+                        {one.leftovers > 0 ? t("maintenance.leftovers", { count: one.leftovers }) : null}
                       </>
                     }
                   />
@@ -211,17 +232,11 @@ function EmptyTrash({ jobs, libraries }: { jobs: Jobs; libraries: Library[] }) {
             <Row>
               <JobRunning running={running} label={t("maintenance.emptying")} />
             </Row>
-          ) : shown.length === 0 ? null : loginOff ? (
+          ) : shown.length > 0 && loginOff ? (
             <Row>
               <NeedsLogin />
             </Row>
-          ) : (
-            <Row>
-              <Button variant="bad" disabled={answer.refused !== undefined} onClick={() => setAsking(true)}>
-                {t("maintenance.emptyNow")}
-              </Button>
-            </Row>
-          )}
+          ) : null}
           {last !== undefined ? (
             <Row>
               <JobEnded<TrashFinding>
@@ -247,8 +262,8 @@ export function Maintenance() {
     <ConsolePage title={t("maintenance.title")} query={jobs}>
       {(state) => (
         <>
-          <Busy jobs={state} shown={["verify", "trash"]} />
-          <Verify jobs={state} libraries={libraries} />
+          <Check jobs={state} />
+          <LastCheck jobs={state} libraries={libraries} />
           <EmptyTrash jobs={state} libraries={libraries} />
         </>
       )}

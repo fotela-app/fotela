@@ -10,7 +10,7 @@ export const jobs = {
   levelWarning: "Warning",
   busyBackup: "A backup is running. Another job can start once it ends.",
   busyScan: "A scan of {library} is running. Another job can start once it ends.",
-  busyVerify: "A verify is running. Another job can start once it ends.",
+  busyVerify: "A check is running. Another job can start once it ends.",
   busyTrash: "The trash is being emptied. Another job can start once it ends.",
   busyDownload: "The search model is being downloaded. Another job can start once it ends.",
   busyLook: "Missing files are being looked for. Another job can start once it ends.",

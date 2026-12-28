@@ -303,7 +303,7 @@ export function PathAndReason({ path, reason }: { path: string; reason: string }
   );
 }
 
-const busy = (running: Running): string =>
+export const busy = (running: Running): string =>
   running.kind === "backup"
     ? t("jobs.busyBackup")
     : running.kind === "scan"

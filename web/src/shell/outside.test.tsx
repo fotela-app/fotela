@@ -107,7 +107,7 @@ describe("the password asked again, of a person who has none", () => {
     // The memory router holds the address; the screen's name is read from the browser's.
     loadedAt(PATH);
     const opened = openAt(PATH, { "GET /api/admin/trash": { body: plan }, "POST /api/admin/trash/empty": { status: 202, body: {} }, ...routes });
-    fireEvent.click(await screen.findByRole("button", { name: "Empty the trash now" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Empty…" }));
     return { ...opened, dialog: await screen.findByRole("dialog") };
   };
   const send = (dialog: HTMLElement) => fireEvent.submit(dialog.querySelector("form")!);
