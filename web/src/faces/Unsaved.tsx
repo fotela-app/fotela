@@ -8,7 +8,7 @@ export function Unsaved() {
   const { state, tryAgain } = useOutbox();
   if (state.stopped === null && state.refused === null) return null;
   return (
-    <output className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 rounded-lg bg-warn px-4 py-2 text-warn-ink">
+    <output className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 rounded-xl bg-warn px-3.5 py-2.5 text-warn-ink">
       {state.stopped !== null ? (
         <>
           <div className="min-w-0 flex-1 break-words">

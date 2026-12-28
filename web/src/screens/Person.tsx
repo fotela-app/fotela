@@ -199,7 +199,7 @@ export function Person({ slug, personId, writer }: { slug: string; personId: str
         <BackIcon size={18} />
       </Link>
     ),
-    lead: <FaceCrop face={person.cover} size={32} />,
+    lead: <FaceCrop face={person.cover} size={24} />,
     actions: writer ? (
       <div className={capsule}>
         {linked ? null : (
