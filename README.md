@@ -61,7 +61,7 @@ curl -fsSL https://raw.githubusercontent.com/fotela-app/fotela/main/install.sh |
 
 ### On Windows, a NAS or a server, with Docker
 
-Take [`docker/compose.yaml`](docker/compose.yaml) and run, once:
+Take [`docker/compose.yaml` of 0.1.0](https://github.com/fotela-app/fotela/blob/v0.1.0/docker/compose.yaml) and run, once:
 
 ```sh
 docker compose run --rm fotela init /data

@@ -43,7 +43,7 @@ Tests make the data directory or the cache count as one kind through `FOTELA_DEB
 |---|---|
 | A local disk | `flock` |
 | NFS, SMB/CIFS | `lease` (§29.9) |
-| FUSE | Refused (nobody can say what it does to locks, renames and flushes); set `FOTELA_LOCK=flock` to try it |
+| FUSE | Refused (nobody can say what it does to locks, renames and flushes; on Unraid a rename was measured not to be atomic, §29.5); set `FOTELA_LOCK=flock` to try it |
 | An unknown network file system | Refused; it asks you to choose one with `FOTELA_LOCK` |
 
 - `FOTELA_LOCK=flock` set explicitly off a local disk: it opens, with one warning on every open (`warning: … a flock there may not keep a second fotela process out`).
@@ -108,6 +108,20 @@ What this shows, and what it does not:
 - Rename over a file: the other machine reopened it to read 10000 times, and not once failed to read it or read half of it.
 - Every `fsync` returned success, but the export is `async` (every export on Unraid is): the server answers that a commit succeeded before the data is on disk. So when the **server** crashes or loses power, the client's `fsync` guarantees nothing, and fotela's write order does not hold on this share. A killed fotela process or client is not affected. To put a library there, the export should be `sync`; how to set that on Unraid was not checked. The script cannot measure this; it was seen in `/etc/exports`.
 - Synology has NFS too; it was not measured.
+
+**2026-12-26: measured on Unraid's own user shares, on the server itself (the user agreed).** Unraid 7.4.1, from containers
+running as 99:100, on a new share whose files all lay on the pool:
+
+| | `/mnt/user/<share>` (`shfs`, FUSE) | `/mnt/cache/<share>` (the pool, btrfs) |
+|---|---|---|
+| A file replaced by rename for 12 s while three processes open it by its path | "No such file" in 1,191 of 81,623 opens (4,189 renames) | never, in 3.5 million (6,509 renames) |
+| `create_new` raced by 8 processes, 150 rounds | one winner each | one winner each |
+| `flock` against a second container, and after `kill -9` of the first | refused, then free | refused, then free |
+| `fsync` of a folder | ok | ok |
+
+A lock on the same file, taken through `/mnt/cache` and tried through `/mnt/user`, was granted a second time (tried once). So on
+`shfs` a document fotela is replacing can be missing for a moment, and one data directory has two paths that do not know of each
+other. FUSE stays refused. Not measured: a share across several disks, the mover, a power cut.
 
 ### 29.6 Deployment
 

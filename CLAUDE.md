@@ -102,7 +102,7 @@ Layers: `fotela-protocol` (formats, no IO) ← `fotela-store`, `fotela-media`, `
 | Backup and restore | `docs/architecture/backup.md` |
 | Takeout, time zones, `reextract` | `docs/architecture/takeout-and-time-zones.md`, `docs/architecture/reextract.md` |
 | Windows, Linux, case-insensitive file systems | `docs/architecture/platforms.md` |
-| `install.sh`, the Docker image, the Mac app's disk image | `docs/guides/installing.md` |
+| `install.sh`, the Docker image and what it does when started (`docker/fotela-start`, tried by `scripts/test-container.sh <image>`), the Mac app's disk image | `docs/guides/installing.md`; on Unraid: `docs/guides/unraid.md` |
 | The Mac app (`apps/mac/`, its own Cargo workspace), `scripts/build-mac-app.sh` | `docs/architecture/mac-app.md` |
 | Version numbers: what a release may change, pre-releases, the format and interface versions | `docs/reference/versions.md` |
 | Tests: the original strategy (P0) and its harnesses | `docs/guides/testing.md`; the current conventions are under "Test style" below |
