@@ -167,7 +167,7 @@ export function TimeZones({ slug }: { slug: string }) {
                   value={month.month}
                   checked={choice === month.month}
                   onChange={() => edit(() => setPicked({ slug, choice: month.month }))}
-                  label={formatMonth(`${month.month}-01T00:00:00`) ?? month.month}
+                  label={<span data-format>{formatMonth(`${month.month}-01T00:00:00`) ?? month.month}</span>}
                   end={t("zones.count", { count: month.count })}
                 />
               ))}

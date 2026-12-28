@@ -328,7 +328,7 @@ function whereIsFocus(): Stop & { outline: boolean; changed: boolean } {
   // The window itself is where the focus comes round to, after its last control.
   const body = active === null || active === document.body || active === document.documentElement || active.tagName === "DIALOG";
   const i = active === null ? -1 : walk.list.indexOf(active);
-  // A field in a capsule shows its focus on the capsule, its label.
+  // A field in a capsule shows its focus on the capsule, its label; a switch on its track, which stands after it.
   const shows = (element: Element | null | undefined) => element != null && getComputedStyle(element).outlineStyle !== "none" && Number.parseFloat(getComputedStyle(element).outlineWidth) > 0;
   const text = active === null ? "" : (active.getAttribute("aria-label") ?? active.textContent ?? "").trim().replace(/\s+/g, " ").slice(0, 40);
   return {
@@ -338,7 +338,10 @@ function whereIsFocus(): Stop & { outline: boolean; changed: boolean } {
     video: active?.tagName === "VIDEO",
     tile: active?.hasAttribute("data-asset") === true,
     shown: true,
-    outline: shows(active) || (active instanceof HTMLInputElement && shows(active.closest("label"))),
+    outline:
+      shows(active) ||
+      (active instanceof HTMLInputElement && shows(active.closest("label"))) ||
+      (active?.getAttribute("role") === "switch" && shows(active.nextElementSibling)),
     changed: active !== null && i >= 0 && walk.look(active) !== walk.before[i],
   };
 }

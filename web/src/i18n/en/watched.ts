@@ -4,7 +4,6 @@ export const watched = {
   lead: "New photos in these folders on the server come in by themselves, once they stop changing.",
   notEncrypted: "Photos in a watched folder are not encrypted until they are imported and removed from it.",
   none: "No folder is watched",
-  keepShort: "Keep files",
   keeps: "keeps the files",
   deletes: "deletes the files once they are safely in",
   add: "Watch a folder…",

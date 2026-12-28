@@ -60,7 +60,7 @@ export const server = {
   hours: { one: "1 hour", other: "{count} hours" },
   minutes: { one: "1 minute", other: "{count} minutes" },
   twoUnits: "{first}, {second}",
-  underAMinute: "Less than a minute",
+  underAMinute: "less than a minute",
   filesTitle: "Where fotela keeps its files",
   dataDir: "Data directory",
   lock: "Lock",

@@ -7,6 +7,7 @@ export const account = {
   changed: "Password changed", logOut: "Log out",
   none: "Nobody is logged in",
   noneDetail: "Login is off on this server, so there is no account to change.",
+  noneYet: "This server has no accounts yet, so there is none to change.",
   yourName: "Your name", saveName: "Save name", nameSaved: "Saved.",
   youInPhotos: "In photos", picture: "Picture", choosePicture: "Choose your picture", chooseAnother: "Choose another",
   removePicture: "Remove picture", notLinked: "You are not linked to anyone in photos yet.", useFace: "Use this face of {name}",

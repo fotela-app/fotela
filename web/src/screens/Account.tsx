@@ -170,7 +170,7 @@ export function Account() {
   if (!account) {
     return (
       <SettingsPage title={t("account.title")}>
-        <StatusCard tone="neutral" title={t("account.none")} detail={t("account.noneDetail")} />
+        <StatusCard tone="neutral" title={t("account.none")} detail={t(session?.setup ? "account.noneYet" : "account.noneDetail")} />
         <ToPutRight />
         <NoticesLink />
       </SettingsPage>

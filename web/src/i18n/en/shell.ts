@@ -7,9 +7,9 @@ export const shell = {
   // The sidebar's albums: the page of all of them, and the menu beside the heading.
   allAlbums: "All albums", albumsMore: "Albums: more actions", newAlbum: "New album…", sortChanged: "Recently changed", sortName: "By name",
   changeLibrary: "Library: {name}. Change library", libraryMenu: "Library: {name}. Share or leave",
-  settings: "Settings", yourAccount: "Account settings", devices: "Devices", timeZones: "Time zones",
+  yourAccount: "Account settings",
   familyAndFriends: "Family & friends", backup: "Backup",
-  server: "Server", watchedFolders: "Watched folders", fromService: "From another service", maintenance: "Maintenance", search: "Search",
+  server: "Server", search: "Search",
   accountOf: "Account: {name}", setUp: "Set up accounts", loginOff: "Login is off",
   unreachableMore: "You can look at photos that are already loaded.",
   // While whoever runs the server lets nothing be changed; downloads and backups go on.

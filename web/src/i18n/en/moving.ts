@@ -1,5 +1,4 @@
 export const moving = {
-  title: "Move from another service",
   from: "From another service",
   foot: "Albums, favourites, descriptions, dates, places and names come along.",
   lastImport: "The last import, {date}",

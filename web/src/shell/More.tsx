@@ -2,13 +2,13 @@ import { Link } from "@tanstack/react-router";
 import { useId } from "react";
 import { useFacesOn, useLibraries, useSession, useShared } from "../api/queries";
 import { formatNumber, t } from "../i18n";
-import { AlbumIcon, FamilyIcon, HeartIcon, NoDateIcon, PageBar, PeopleIcon, Rows, TagIcon, TrashIcon } from "../ui";
+import { AlbumIcon, ClockIcon, FamilyIcon, HeartIcon, NoDateIcon, PageBar, PeopleIcon, Rows, TagIcon, TrashIcon } from "../ui";
 import { AdminBadge } from "./AdminNav";
 import { LibraryList } from "./LibraryPicker";
 import { RowLink } from "./RowLink";
 import { AccountPicture, AccountRow } from "./Sidebar";
 import { navActive, navInactive } from "./SideNav";
-import { useAdministrator } from "./SettingsFrame";
+import { NoticesLink, useAdministrator } from "./SettingsFrame";
 import { StandingLine, toneOf, useStanding } from "./standing";
 import { useCurrentLibrary } from "./useCurrentLibrary";
 import { useWide } from "./useWide";
@@ -123,6 +123,13 @@ export function More() {
               </span>
             </Link>
           ) : null}
+          {/* On a server without accounts nothing else leads there. */}
+          {account || administrator ? null : (
+            <Link to="/settings/$section" params={{ section: "time-zones" }} search={{ library: current?.slug }} className={row} activeProps={navActive} inactiveProps={navInactive}>
+              <ClockIcon />
+              <span className="min-w-0 flex-1 break-words">{t("zones.title")}</span>
+            </Link>
+          )}
           {account || administrator ? (
             <Link
               to="/family"
@@ -161,6 +168,7 @@ export function More() {
             <LibraryList libraries={libraries} current={current} />
           </section>
         ) : null}
+        {account || administrator ? null : <NoticesLink />}
       </div>
     </main>
   );

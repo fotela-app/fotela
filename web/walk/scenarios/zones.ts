@@ -21,6 +21,7 @@ import {
   say,
   scenarios,
   serve,
+  setUpAdministrator,
   succeeded,
 } from "../walks.ts";
 
@@ -48,8 +49,9 @@ async function assetNamed(api: Client, name: string): Promise<Asset> {
   return succeeded(await api.get(`/api/v1/assets/${found.item.id}`), `asset ${name}`) as Asset;
 }
 
-/** From a server without accounts: the page of the library in administration, then its photos with no time zone. */
+/** With login off, and an administrator made, without whom nobody is offered administration: the page of the library, then its photos with no time zone. */
 async function openZones(page: RecordingPage, origin: string, slug: string): Promise<void> {
+  await setUpAdministrator(origin);
   await page.goto(`${origin}/admin/libraries/${slug}`);
   await page.getByRole("main").getByRole("link", { name: /no time zone/ }).click();
   await page.getByRole("heading", { name: words.title }).waitFor();
@@ -129,6 +131,7 @@ export async function zones(report: Report, ctx: Ctx): Promise<void> {
           const server = await serve(ctx, freshData(ctx), LOGIN_OFF);
           try {
             const designed = await byDesign(ctx);
+            await setUpAdministrator(server.url);
             const page = await pageOf(browser, server.url, "nothing flagged");
             // The page of the library that has flagged photos offers the view; that of trips does not.
             const offer = page.getByRole("main").getByRole("link", { name: /no time zone/ });

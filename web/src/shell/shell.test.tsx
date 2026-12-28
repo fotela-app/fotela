@@ -150,6 +150,13 @@ describe("who is asked for what", () => {
     expect(page().queryByRole("link", { name: /Account settings/ })).toBeNull();
   });
 
+  it("leads to the time zones and the licences from More while no account exists, and to no settings", async () => {
+    open("/more", world({ session: { setup: true, no_login: false } }));
+    expect((await screen.findByRole("link", { name: "Time zones" })).getAttribute("href")).toContain("/settings/time-zones?library=family");
+    expect(page().getByRole("link", { name: "Licences of the software in this page" })).toBeTruthy();
+    expect(page().queryByRole("link", { name: /Account settings|^Administration/ })).toBeNull();
+  });
+
   it("offers a member their account settings in More, and nothing of administration", async () => {
     const { calls } = open("/more", world());
     const account = await screen.findByRole("link", { name: /Account settings/ });

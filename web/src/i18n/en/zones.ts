@@ -6,7 +6,6 @@ export const zones = {
   where: "Where they were taken",
   otherDates: "Other dates…",
   count: { one: "{count} photo", other: "{count} photos" },
-  month: { one: "{month}, {count} photo", other: "{month}, {count} photos" },
   other: {
     one: "{count} flagged photo has no usable time and cannot be converted here.",
     other: "{count} flagged photos have no usable time and cannot be converted here.",

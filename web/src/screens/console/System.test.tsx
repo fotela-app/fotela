@@ -107,7 +107,7 @@ describe("the system page", () => {
     expect(uptimeText(86_400 + 30)).toBe("1 day");
     expect(uptimeText(5 * 3600 + 12 * 60)).toBe("5 hours, 12 minutes");
     expect(uptimeText(61)).toBe("1 minute");
-    expect(uptimeText(59)).toBe("Less than a minute");
+    expect(uptimeText(59)).toBe("less than a minute");
   });
 
   it("says its version and how long it has run, then the data directory and the lock", async () => {

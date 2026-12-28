@@ -66,6 +66,11 @@ function fillBoth(current: string, next: string) {
 }
 
 describe("the account screen", () => {
+  it("does not say that login is off where it is on and there is no account yet", async () => {
+    open({ setup: true, no_login: false }, () => new Response(null, { status: 204 }));
+    expect(await screen.findByText("This server has no accounts yet, so there is none to change.")).toBeTruthy();
+  });
+
   it("says nobody is logged in when there is no account", async () => {
     open({ setup: false, no_login: true }, () => new Response(null, { status: 204 }));
     await screen.findByText("Nobody is logged in");
