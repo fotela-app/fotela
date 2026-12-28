@@ -72,13 +72,14 @@ const BETWEEN = "\u00a0· ";
  */
 function When({ captured, position, wide }: { captured: string | undefined; position: { n: number; total: number } | null; wide: boolean }) {
   const when = captured === undefined ? null : wide ? formatMoment(captured) : formatShortDay(captured);
+  const at = position === null ? "" : `${BETWEEN}${t("viewer.position", { n: position.n, total: position.total })}`;
   return (
-    <p className="m-0 text-xs leading-tight text-muted rail:truncate">
+    <p title={`${when ?? t("viewer.noDate")}${at}`} className="m-0 text-xs leading-tight text-muted rail:truncate">
       {captured === undefined || when === null ? <span>{t("viewer.noDate")}</span> : <time dateTime={captured}>{when}</time>}
       {position !== null ? (
         <>
           {BETWEEN}
-          <span>{t("viewer.position", { n: position.n, total: position.total })}</span>
+          <span className="whitespace-nowrap">{t("viewer.position", { n: position.n, total: position.total })}</span>
         </>
       ) : null}
     </p>
@@ -599,8 +600,9 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
         ) : (
           <div
             data-stage
-            // Beside the card from 900 px. Below, the card covers the photo's right side; on a phone, its lower part.
-            className={`absolute inset-0 flex items-center justify-center py-1 transition-[padding] duration-200 rail:px-3 ${card ? "side:pr-80" : ""}`}
+            // Beside the card from 900 px. Below, the card covers the photo's right side; on a phone the photo is
+            // seen whole above it.
+            className={`absolute inset-0 flex items-center justify-center py-1 transition-[padding] duration-200 rail:px-3 ${card ? "side:pr-80 max-rail:bottom-[62%]" : ""}`}
           >
             <Stage
               key={item.id}

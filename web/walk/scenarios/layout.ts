@@ -32,9 +32,9 @@ type Inspection = {
  */
 function inspect(arg: { width: number }): Inspection {
   const INTERACTIVE = 'a[href], button, input:not([type="hidden"]), select, textarea, summary, [role="button"], [role="link"], [tabindex]:not([tabindex="-1"])';
-  const modal = document.querySelector("dialog[open]");
+  const modal = document.querySelector("dialog:modal");
   const shown = (element: Element) => element.checkVisibility({ visibilityProperty: true });
-  // With a window open only it can be reached: the page behind is inert.
+  // With a modal window open only it can be reached. An open photo beside the sidebar is not one: the page behind it is inert.
   const scoped = (element: Element) => (modal !== null ? modal.contains(element) : element.closest("[inert]") === null);
   const describe = (element: Element) => {
     if (element.hasAttribute("data-asset")) return "a tile";
@@ -290,7 +290,7 @@ type Walking = { list: Element[]; before: string[]; tiles: number[] };
 /** In the page: the elements Tab can reach, with how each looks unfocused; and the focus put at the start. */
 function prepareTab(): { count: number; modal: boolean } {
   const INTERACTIVE = 'a[href], button, input:not([type="hidden"]), select, textarea, summary, [tabindex]:not([tabindex="-1"])';
-  const modal = document.querySelector("dialog[open]");
+  const modal = document.querySelector("dialog:modal");
   const look = (element: Element) => {
     const style = getComputedStyle(element);
     return [style.outlineStyle, style.outlineWidth, style.boxShadow, style.backgroundColor, style.borderTopColor, style.textDecorationLine, style.color, style.opacity].join("|");

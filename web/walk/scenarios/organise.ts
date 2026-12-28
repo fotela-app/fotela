@@ -266,7 +266,8 @@ async function small(report: Report, ctx: Ctx): Promise<void> {
         "The album is listed with 20 items, holds 20 photos, and shows the same after a reload",
         async () => {
           await page.goto(`${server.url}/albums/family`);
-          const link = page.getByRole("link", { name: "Walk album" });
+          // The sidebar lists it as well.
+          const link = page.getByRole("main").getByRole("link", { name: "Walk album" });
           await link.waitFor();
           await link.getByText(say(collectionWords.items, { count: 20 }), { exact: true }).waitFor();
           await link.click();
@@ -304,7 +305,7 @@ async function small(report: Report, ctx: Ctx): Promise<void> {
           const dialog = page.getByRole("dialog", { name: collectionWords.deleteAlbum });
           await dialog.getByRole("button", { name: collectionWords.delete, exact: true }).click();
           await until("the list of albums", () => (new URL(page.url()).pathname === "/albums/family" ? true : undefined));
-          await page.getByRole("heading", { name: collectionWords.albums, exact: true }).waitFor();
+          await page.getByRole("main").getByRole("heading", { name: collectionWords.albums, exact: true }).waitFor();
           // The list is read (not the loading line) before the album is looked for in it.
           await until("the albums to be read", async () => ((await page.getByText(commonWords.loading, { exact: true }).count()) === 0 ? true : undefined));
           await quiet(page);

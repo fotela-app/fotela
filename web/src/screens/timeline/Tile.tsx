@@ -165,9 +165,10 @@ export function Tile({
         : "rail:[@media(hover:hover)]:group-hover:hidden rail:[@media(hover:hover)]:group-has-[:focus-visible]:hidden",
     selectable && selecting ? "[@media(hover:none)]:hidden" : "",
   ].join(" ");
+  const pictured = item.thumb && failed !== item.version;
   const inside = (
     <>
-      {item.thumb && failed !== item.version ? (
+      {pictured ? (
         <img
           loading="lazy"
           decoding="async"
@@ -185,9 +186,15 @@ export function Tile({
         </span>
       )}
       {item.duration_ms || item.live_video ? (
-        <span className="pointer-events-none absolute right-[7px] bottom-[5px] flex items-center gap-1 text-[11px] font-semibold text-on-badge [text-shadow:0_0_5px_rgb(0_0_0/0.7)]">
+        // White over a picture, on a strip that darkens its foot, so that it is read on snow too; on the bare tile, which
+        // is light in the light theme, as the words on it.
+        <span
+          className={`pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-end gap-1 px-[7px] pt-4 pb-[5px] text-[11px] font-semibold ${
+            pictured ? "bg-[linear-gradient(transparent,rgb(0_0_0/0.5))] text-on-badge [text-shadow:0_0_4px_rgb(0_0_0/0.6)]" : "text-muted"
+          }`}
+        >
           {item.live_video ? (
-            <span className="flex [filter:drop-shadow(0_0_3px_rgb(0_0_0/0.65))]">
+            <span className="flex">
               <LivePhotoIcon size={14} label={t("timeline.live")} />
             </span>
           ) : null}
