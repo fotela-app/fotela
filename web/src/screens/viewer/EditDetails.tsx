@@ -41,7 +41,7 @@ export function EditDetails({ asset, slug, focus, onDone }: { asset: Asset; slug
   }
 
   return (
-    <form onSubmit={(event) => void save(event)} className="flex flex-col gap-4 py-1" noValidate>
+    <form onSubmit={(event) => void save(event)} className="flex flex-col gap-3" noValidate>
       <Field label={t("viewer.titleField")}>
         {(props) => <input {...props} autoFocus={focus === "title"} className={inputClass} value={title} onChange={(event) => setTitle(event.target.value)} />}
       </Field>

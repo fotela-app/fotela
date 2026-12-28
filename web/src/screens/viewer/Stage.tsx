@@ -97,7 +97,7 @@ function Picture({ item, overlay }: { item: Item; overlay?: ReactNode }) {
         src={still(item)}
         fetchPriority="high"
         onError={onFail}
-        className="max-h-full max-w-full min-h-0 min-w-0 object-contain shadow-photo"
+        className="max-h-full max-w-full min-h-0 min-w-0 object-contain"
       />
       {over && frame !== null ? (
         <div className="absolute" style={frame}>
@@ -154,7 +154,7 @@ function Clip({ id, name, fallback, src, onFail, ...props }: {
       poster={poster}
       aria-label={name ?? fallback}
       translate={name === undefined ? undefined : "no"}
-      className="max-h-full max-w-full min-h-0 min-w-0 shadow-photo"
+      className="max-h-full max-w-full min-h-0 min-w-0"
     />
   );
 }
@@ -206,7 +206,7 @@ function Gif({ item }: { item: Item }) {
       translate={item.name === undefined ? undefined : "no"}
       src={`/o/${item.id}`}
       onError={onFail}
-      className="max-h-full max-w-full min-h-0 min-w-0 object-contain shadow-photo"
+      className="max-h-full max-w-full min-h-0 min-w-0 object-contain"
     />
   );
 }
@@ -243,7 +243,7 @@ function PictureStage({ item, overlay }: { item: Item; overlay?: ReactNode }) {
           type="button"
           onClick={() => setLive("playing")}
           // At the stage's left while the information card covers its right side, so that it is not under the card.
-          className="absolute bottom-2 left-1/2 inline-flex min-h-11 -translate-x-1/2 cursor-pointer items-center gap-2 rounded-full border border-edge bg-badge px-4 text-base text-on-badge max-wide:group-data-card/stage:left-2 max-wide:group-data-card/stage:translate-x-0"
+          className="absolute bottom-2 left-1/2 inline-flex min-h-11 -translate-x-1/2 cursor-pointer items-center gap-2 rounded-full border border-edge bg-badge px-4 text-base text-on-badge max-side:group-data-card/stage:left-2 max-side:group-data-card/stage:translate-x-0"
         >
           <LivePhotoIcon size={20} />
           {t("viewer.playLive")}

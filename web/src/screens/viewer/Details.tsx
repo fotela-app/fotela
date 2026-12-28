@@ -8,24 +8,25 @@ import { ErrorText } from "../../shell/ErrorText";
 import { Button, CloseIcon, FileIcon, StarIcon } from "../../ui";
 import { EditDetails, type EditFocus } from "./EditDetails";
 import { exposureCells, formatName, lens, sizeParts } from "./facts";
-import { NamedPeople } from "./Faces";
+import { chip, chipList, chipTarget, NamedPeople } from "./Faces";
 
 const Text = ({ children }: { children: ReactNode }) => <span translate="no">{children}</span>;
 
 /** A group of the card on its own field, as the mockup draws the caption, the rating and the facts. */
-const FIELD = "rounded-lg bg-panel-field";
+const FIELD = "rounded-[9px] bg-field";
 /** A group's own label, small. */
 const LABEL = "m-0 text-xs text-muted";
 /** A row of the facts, with a line between rows. */
-const ROW = "flex min-w-0 items-start justify-between gap-2.5 px-3 py-2.5";
+const ROW = "flex min-w-0 items-start justify-between gap-2.5 px-2.5 py-2";
 /** "Edit" beside what it edits: large enough to press on a phone, small beside the text elsewhere. */
-const EDIT = "inline-flex min-h-11 flex-none cursor-pointer items-center border-0 bg-transparent p-0 text-sm font-semibold text-accent hover:underline rail:min-h-0";
+const EDIT =
+  "-my-2 inline-flex min-h-11 min-w-11 flex-none cursor-pointer items-center justify-end border-0 bg-transparent p-0 text-base font-medium text-accent hover:underline rail:pointer-fine:my-0 rail:pointer-fine:min-h-0 rail:pointer-fine:min-w-0";
 
 function Caption({ asset, writer, onEdit }: { asset: Asset; writer: boolean; onEdit(): void }) {
   if (asset.title === undefined && asset.description === undefined) {
     if (!writer) return null;
     return (
-      <button type="button" onClick={onEdit} className={`${FIELD} flex min-h-11 w-full cursor-pointer items-center border-0 px-3 text-left text-base text-accent hover:underline`}>
+      <button type="button" onClick={onEdit} className={`${FIELD} flex min-h-11 w-full cursor-pointer items-center border-0 px-2.5 text-left text-base font-medium text-accent hover:underline rail:pointer-fine:min-h-8`}>
         {t("viewer.addCaption")}
       </button>
     );
@@ -106,8 +107,8 @@ function Rating({ asset, slug, writer }: { asset: Asset; slug: string; writer: b
   const lit = (n: number) => (n <= value ? "text-accent" : "text-muted");
 
   return (
-    <div className={`${FIELD} flex flex-col px-3`}>
-      <div className="flex min-h-11 flex-wrap items-center gap-x-2.5">
+    <div className={`${FIELD} flex flex-col px-2.5`}>
+      <div className="flex min-h-11 flex-wrap items-center gap-x-2.5 rail:pointer-fine:min-h-8">
         <span id={label} className="text-base text-muted">
           {t("viewer.rating")}
         </span>
@@ -123,7 +124,7 @@ function Rating({ asset, slug, writer }: { asset: Asset; slug: string; writer: b
                 tabIndex={n === (value === 0 ? 1 : value) ? 0 : -1}
                 onClick={() => void choose(n)}
                 onKeyDown={keys}
-                className={`inline-flex h-11 w-8 cursor-pointer items-center justify-center rounded border-0 bg-transparent p-0 hover:text-ink rail:h-8 rail:w-7 ${lit(n)}`}
+                className={`inline-flex h-11 w-8 cursor-pointer items-center justify-center rounded border-0 bg-transparent p-0 hover:text-ink rail:pointer-fine:h-7 rail:pointer-fine:w-6 ${lit(n)}`}
               >
                 {star(n)}
               </button>
@@ -223,7 +224,7 @@ function Facts({ asset, writer, onEdit }: { asset: Asset; writer: boolean; onEdi
         ) : null}
         <dt className="sr-only">{t("viewer.type")}</dt>
         <dd className="m-0 ml-auto flex-none">
-          <span translate={format === null ? undefined : "no"} className="rounded border border-line bg-panel px-1.5 py-0.5 text-xs font-semibold tracking-[0.05em] text-muted">
+          <span translate={format === null ? undefined : "no"} className="text-xs font-semibold tracking-[0.05em] text-muted">
             {format ?? t("viewer.video")}
           </span>
         </dd>
@@ -257,7 +258,7 @@ function Facts({ asset, writer, onEdit }: { asset: Asset; writer: boolean; onEdi
         <dl className="m-0">
           <dt className="sr-only">{t("viewer.exposure")}</dt>
           <dd className="m-0">
-            <ul className="m-0 grid list-none auto-cols-fr grid-flow-col p-0 py-2.5 text-center text-xs text-muted">
+            <ul className="m-0 grid list-none auto-cols-fr grid-flow-col p-0 py-1.75 text-center text-sm text-muted">
               {cells.map((cell, index) => (
                 <li key={cell.key} className={`px-1 tabular-nums ${index > 0 ? "border-l border-line" : ""}`}>
                   {cell.text}
@@ -291,14 +292,14 @@ function Tags({ asset, slug, writer }: { asset: Asset; slug: string; writer: boo
     setTag("");
   }
   return (
-    <dl className="m-0 flex min-w-0 flex-col gap-1.5 px-3 py-2">
+    <dl className="m-0 flex min-w-0 flex-col gap-1.5">
       <dt className={LABEL}>{t("viewer.tags")}</dt>
       <dd className="m-0 flex min-w-0 flex-col gap-1.5">
         {asset.tags.length > 0 ? (
-          <ul className="m-0 flex list-none flex-wrap gap-1.5 p-0">
+          <ul className={chipList}>
             {asset.tags.map((one) => (
-              <li key={one} className={`inline-flex min-w-0 items-center gap-1 rounded bg-tint pl-2 text-sm text-tint-ink ${writer ? "" : "pr-2"}`}>
-                <span translate="no" className="min-w-0 break-words py-0.5">
+              <li key={one} className={`inline-flex min-h-5.5 min-w-0 items-center rounded-[11px] bg-field pl-2.25 ${writer ? "" : "pr-2.25"}`}>
+                <span translate="no" className="min-w-0 break-words">
                   {one}
                 </span>
                 {writer ? (
@@ -308,7 +309,8 @@ function Tags({ asset, slug, writer }: { asset: Asset; slug: string; writer: boo
                     title={t("viewer.removeTag", { tag: one })}
                     disabled={op.isPending}
                     onClick={() => void send("tag.remove", one).catch(() => {})}
-                    className="inline-flex size-11 cursor-pointer items-center justify-center border-0 bg-transparent text-inherit disabled:opacity-45 rail:size-7"
+                    // Larger than the chip for a finger: it reaches above and below it.
+                    className="-my-2.75 -ml-2 inline-flex size-11 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 text-muted hover:text-ink disabled:opacity-45 rail:pointer-fine:my-0 rail:pointer-fine:ml-0 rail:pointer-fine:size-5.5"
                   >
                     <CloseIcon size={14} />
                   </button>
@@ -325,7 +327,7 @@ function Tags({ asset, slug, writer }: { asset: Asset; slug: string; writer: boo
               placeholder={t("viewer.addTag")}
               aria-invalid={invalid !== null ? true : undefined}
               list={`tags-${asset.id}`}
-              className="min-h-11 min-w-0 flex-1 rounded border-0 bg-transparent px-1 text-input text-ink placeholder:text-accent rail:min-h-8 rail:text-base"
+              className="min-h-11 min-w-0 flex-1 rounded-[7px] border-0 bg-field px-2.25 text-input text-ink placeholder:text-accent rail:pointer-fine:min-h-7 rail:pointer-fine:text-base"
               value={tag}
               onChange={(event) => setTag(event.target.value)}
             />
@@ -333,7 +335,7 @@ function Tags({ asset, slug, writer }: { asset: Asset; slug: string; writer: boo
               {known.data?.map((one) => <option key={one.name} value={one.name}>{one.name}</option>)}
             </datalist>
             {tag.trim() !== "" ? (
-              <Button type="submit" variant="bare" disabled={op.isPending} className="rail:min-h-8 rail:px-2">
+              <Button type="submit" variant="bare" disabled={op.isPending} className="hover:underline rail:pointer-fine:px-2">
                 {t("viewer.add")}
               </Button>
             ) : null}
@@ -362,7 +364,7 @@ function Lines({ asset, library, slug, writer, faces, onEdit }: { asset: Asset; 
       <Rating key={asset.id} asset={asset} slug={slug} writer={writer} />
       <Facts asset={asset} writer={writer} onEdit={() => onEdit("captured")} />
       {asset.gps !== undefined ? (
-        <dl className={`${FIELD} m-0 flex flex-col gap-0.5 px-3 py-2.5`}>
+        <dl className={`${FIELD} m-0 flex flex-col gap-0.5 px-2.5 py-2`}>
           <dt className={LABEL}>{t("viewer.place")}</dt>
           <dd data-format className="m-0">
             {t("viewer.placeValue", { lat: formatCoordinate(asset.gps.lat), lon: formatCoordinate(asset.gps.lon) })}
@@ -371,14 +373,16 @@ function Lines({ asset, library, slug, writer, faces, onEdit }: { asset: Asset; 
       ) : null}
       <NamedPeople slug={slug} asset={asset.id} faces={faces} />
       {albumNames.length > 0 ? (
-        <dl className="m-0 flex min-w-0 flex-col gap-1.5 px-3 py-2">
+        <dl className="m-0 flex min-w-0 flex-col gap-1.5">
           <dt className={LABEL}>{t("viewer.albums")}</dt>
           <dd className="m-0">
-            <ul className="m-0 flex list-none flex-wrap gap-1.5 p-0">
+            <ul className={chipList}>
               {albumNames.map(({ id, title }) => (
-                <li key={id} className="min-w-0 rounded bg-tint px-2 text-sm text-tint-ink">
-                  <Link to="/albums/$slug/$albumId" params={{ slug, albumId: id }} className="inline-flex min-h-11 items-center break-words hover:underline rail:min-h-7">
-                    <Text>{title}</Text>
+                <li key={id} className="flex min-w-0">
+                  <Link to="/albums/$slug/$albumId" params={{ slug, albumId: id }} className={chipTarget}>
+                    <span className={chip}>
+                      <Text>{title}</Text>
+                    </span>
                   </Link>
                 </li>
               ))}
@@ -388,7 +392,7 @@ function Lines({ asset, library, slug, writer, faces, onEdit }: { asset: Asset; 
       ) : null}
       {asset.tags.length > 0 || writer ? <Tags key={asset.id} asset={asset} slug={slug} writer={writer} /> : null}
       {library !== undefined || asset.favorite ? (
-        <dl className="m-0 flex flex-col gap-1 px-3 py-2 text-sm">
+        <dl className="m-0 flex flex-col gap-1 text-sm">
           {library !== undefined ? (
             <div className="flex min-w-0 flex-wrap gap-x-2">
               <dt className="text-muted">{t("viewer.library")}</dt>
@@ -434,29 +438,32 @@ function Details({ assetId, slug, writer, faces }: { assetId: string; slug: stri
   return <Lines asset={query.data} library={library} slug={slug} writer={writer} faces={faces} onEdit={(focus) => setEditing({ id: assetId, focus })} />;
 }
 
-/** The information card that floats at the right of the stage. */
+/**
+ * The information card: from 900 px beside the photo at the stage's right, narrower windows have it over the photo, and a
+ * phone has it as a sheet from the bottom. It scrolls inside itself.
+ */
 export function InfoCard({ assetId, slug, writer, faces, onClose }: { assetId: string; slug: string; writer: boolean; faces: readonly AssetFace[]; onClose(): void }) {
   const heading = useId();
   return (
     <aside
       aria-labelledby={heading}
-      className="absolute top-3 right-3 bottom-3 z-10 flex w-84 max-w-[calc(100%-1.5rem)] flex-col overflow-hidden rounded-[14px] border border-line bg-panel text-ink shadow-panel"
+      className="absolute top-1 right-3 bottom-1 z-10 flex w-74 max-w-[calc(100%-1.5rem)] flex-col overflow-hidden rounded-[14px] bg-group text-ink rail:max-side:shadow-panel max-rail:top-auto max-rail:right-0 max-rail:bottom-0 max-rail:left-0 max-rail:max-h-[62%] max-rail:w-auto max-rail:max-w-none max-rail:rounded-t-[18px] max-rail:rounded-b-none max-rail:shadow-panel"
     >
-      <header className="relative flex min-h-12 flex-none items-center justify-center px-12">
+      <header className="relative flex min-h-12 flex-none items-center pr-14 pl-3.5 rail:pointer-fine:min-h-11">
+        <h2 id={heading} className="m-0 text-base">
+          {t("viewer.info")}
+        </h2>
         <button
           type="button"
           aria-label={t("viewer.closeInfo")}
           title={t("viewer.closeInfo")}
           onClick={onClose}
-          className="absolute top-1/2 left-1 inline-flex size-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-ink hover:bg-icon-hover rail:left-1.5 rail:size-8"
+          className="absolute top-1/2 right-1 inline-flex size-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-muted hover:bg-hover hover:text-ink rail:pointer-fine:right-2.5 rail:pointer-fine:size-7"
         >
-          <CloseIcon size={17} />
+          <CloseIcon size={16} />
         </button>
-        <h2 id={heading} className="m-0 text-base font-semibold">
-          {t("viewer.info")}
-        </h2>
       </header>
-      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-3 pb-3.5">
+      <div className="flex min-h-0 flex-auto flex-col gap-3 overflow-y-auto px-3.5 pb-3.5">
         <Details assetId={assetId} slug={slug} writer={writer} faces={faces} />
       </div>
     </aside>

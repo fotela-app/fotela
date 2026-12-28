@@ -1,8 +1,8 @@
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { menuItem, menuPanel } from "../../ui/Glass";
 
 /** The look of an item of a `Menu`. */
-export const menuEntry =
-  "flex min-h-11 w-full cursor-pointer items-center gap-3 border-0 bg-transparent px-4 text-left text-base text-ink no-underline hover:bg-hover focus:bg-hover focus:outline-none";
+export const menuEntry = menuItem;
 
 const ITEM = '[role="menuitem"], [role="menuitemcheckbox"]';
 
@@ -80,7 +80,8 @@ export function Menu({ label, icon, className, children }: { label: string; icon
           tabIndex={-1}
           aria-label={label}
           onKeyDown={keys}
-          className="absolute top-full right-0 z-20 mt-1 flex min-w-52 flex-col overflow-hidden rounded-lg border border-line bg-surface py-1 shadow-panel"
+          // Opened from a capsule, it is inside glass, where a panel of glass blurs nothing: its ground is solid there.
+          className={`${menuPanel} absolute top-full right-0 z-20 mt-1.5 in-[.glass]:bg-[var(--glass-solid)]!`}
         >
           {children(done)}
         </div>

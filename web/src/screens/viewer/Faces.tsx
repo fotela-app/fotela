@@ -13,6 +13,12 @@ import { PersonPicker } from "../../faces/PersonPicker";
 import { t } from "../../i18n";
 import { Button, Dialog } from "../../ui";
 
+// The information card's chips, 22 px high (people here; tags and albums in the card). For a finger what is pressed is
+// 44 px: it reaches above and below the chip, and the rows stand that much further apart.
+export const chipList = "m-0 flex list-none flex-wrap gap-x-1.25 gap-y-5.5 p-0 py-2.75 rail:pointer-fine:gap-y-1.25 rail:pointer-fine:py-0";
+export const chipTarget = "group -my-2.75 inline-flex min-h-11 min-w-11 max-w-full items-center text-ink no-underline rail:pointer-fine:my-0 rail:pointer-fine:min-h-5.5 rail:pointer-fine:min-w-0";
+export const chip = "inline-flex min-h-5.5 min-w-0 items-center gap-1.5 rounded-[11px] bg-field px-2.25 break-words group-hover:underline";
+
 /** The faces a person is shown: a reader sees only the named ones, who may answer sees the questions too. */
 export function shownFaces(faces: readonly AssetFace[] | undefined, writer: boolean): AssetFace[] {
   return (faces ?? []).filter((one) => one.state === "assigned" || (writer && (one.state === "suggested" || one.state === "unknown")));
@@ -108,19 +114,21 @@ export function NamedPeople({ slug, asset, faces }: { slug: string; asset: strin
   const named = faces.filter((face) => face.state === "assigned" && face.person_id !== undefined);
   if (named.length === 0) return null;
   return (
-    <section aria-label={t("faces.viewerPeople")} className="flex min-w-0 flex-col gap-1.5 px-3 py-2">
+    <section aria-label={t("faces.viewerPeople")} className="flex min-w-0 flex-col gap-1.5">
       <h3 className="m-0 text-xs font-normal text-muted">{t("faces.viewerPeople")}</h3>
-      <ul className="m-0 flex list-none flex-wrap gap-1.5 p-0">
+      <ul className={chipList}>
         {named.map((face) => (
-          <li key={face.box.join(",")} className="min-w-0">
+          <li key={face.box.join(",")} className="flex min-w-0">
             <Link
               to="/people/$slug/$personId"
               params={{ slug, personId: face.person_id ?? "" }}
-              className="flex min-h-11 min-w-0 items-center gap-2 rounded-full bg-tint py-1 pr-3 pl-1 text-tint-ink hover:underline rail:min-h-9"
+              className={chipTarget}
             >
-              <FaceCrop face={{ asset, box: face.box }} size={28} />
-              <span translate="no" className="min-w-0 break-words">
-                {face.name}
+              <span className={`${chip} pl-0.5`}>
+                <FaceCrop face={{ asset, box: face.box }} size={18} />
+                <span translate="no" className="min-w-0 break-words">
+                  {face.name}
+                </span>
               </span>
             </Link>
           </li>
@@ -140,7 +148,8 @@ export function FaceBoxes({ faces, writer, onAsk }: { faces: readonly AssetFace[
         const label = face.state === "assigned" ? (face.name ?? "") : face.state === "suggested" ? t("faces.suggestedFace", { name: face.name ?? "" }) : t("faces.unknownFace");
         const asks = writer && face.state !== "assigned";
         const edge = face.state === "assigned" ? "border-solid" : "border-dashed";
-        const box = `absolute block rounded-md border-2 ${edge} border-on-badge shadow-panel`;
+        // A white line with a dark one round it: one of the two shows on any photo.
+        const box = `absolute block rounded-md border-2 ${edge} border-on-badge ring-1 ring-badge`;
         const name = (
           <span translate={face.state === "unknown" ? undefined : "no"} className="absolute top-full left-1/2 mt-1 max-w-40 -translate-x-1/2 truncate rounded bg-badge px-1.5 text-sm text-on-badge">
             {label}
