@@ -89,7 +89,7 @@ export const faces = {
   modelChangeTitle: "Change to {model}?",
   modelChangeAsk: "fotela will look for faces again in every photo in {name}. This runs in the background, and until it finishes some faces and questions are missing.",
   modelChangeAskOff: "Finding faces is off in {name}, so no photo is looked at now. This model is used when you turn it on.",
-  modelChangeKept: "Your photos, the names you gave and your answers are kept.",
+  modelChangeKept: "Your photos, the names you gave and your answers are kept. An answer that fits no face the new model finds is listed in Review.",
   modelChange: "Change model",
   modelChangeAgain: "Change and look again",
   personMenu: "Person actions", linkTo: "Link to someone", change: "Link to someone else", unlink: "Unlink", whoIs: "Who is {name}?", someoneNew: "Someone new: {name}",

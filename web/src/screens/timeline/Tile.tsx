@@ -186,15 +186,15 @@ export function Tile({
         </span>
       )}
       {item.duration_ms || item.live_video ? (
-        // White over a picture, on a strip that darkens its foot, so that it is read on snow too; on the bare tile, which
-        // is light in the light theme, as the words on it.
+        // White over a picture; a length on a strip that darkens its foot, so that it is read on snow too. On the bare tile,
+        // which is light in the light theme, as the words on it.
         <span
           className={`pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-end gap-1 px-[7px] pt-4 pb-[5px] text-[11px] font-semibold ${
-            pictured ? "bg-[linear-gradient(transparent,rgb(0_0_0/0.5))] text-on-badge [text-shadow:0_0_4px_rgb(0_0_0/0.6)]" : "text-muted"
-          }`}
+            pictured ? "text-on-badge [text-shadow:0_0_4px_rgb(0_0_0/0.6)]" : "text-muted"
+          } ${pictured && item.duration_ms ? "bg-[linear-gradient(transparent,rgb(0_0_0/0.5))]" : ""}`}
         >
           {item.live_video ? (
-            <span className="flex">
+            <span className={`flex ${pictured ? "[filter:drop-shadow(0_0_3px_rgb(0_0_0/0.65))]" : ""}`}>
               <LivePhotoIcon size={14} label={t("timeline.live")} />
             </span>
           ) : null}

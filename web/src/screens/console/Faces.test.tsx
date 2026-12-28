@@ -82,7 +82,7 @@ describe("faces in the libraries section", () => {
     fireEvent.click(within(model).getByRole("radio", { name: "More accurate (EdgeFace)" }));
     const dialog = await screen.findByRole("dialog", { name: "Change to More accurate (EdgeFace)?", hidden: true });
     expect(within(dialog).getByText(/look for faces again in every photo in Name family\. This runs in the background/)).toBeTruthy();
-    expect(within(dialog).getByText("Your photos, the names you gave and your answers are kept.")).toBeTruthy();
+    expect(within(dialog).getByText("Your photos, the names you gave and your answers are kept. An answer that fits no face the new model finds is listed in Review.")).toBeTruthy();
     expect(within(dialog).getByText("For this, about 52 GB of photos is fetched from the storage of the originals.")).toBeTruthy();
     expect(sent).toEqual([]);
     fireEvent.click(within(dialog).getByRole("button", { name: "Change and look again", hidden: true }));
