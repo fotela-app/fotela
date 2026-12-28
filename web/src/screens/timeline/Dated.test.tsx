@@ -203,6 +203,20 @@ describe("selecting in the dated timeline", () => {
     expect(still()!.className).toContain("[@media(hover:none)]:hidden");
   });
 
+  it("shows a favourite set on a photo drawn in the row of the month after it, once its own month is read again", async () => {
+    // December's one photo and November's are one row, which is November's.
+    library(2, 1);
+    start();
+    const tile = await screen.findByText((_, element) => element?.getAttribute("data-asset") === "m202412n0");
+    await waitFor(() => expect(document.querySelectorAll("[data-asset]")).toHaveLength(2));
+    const hearts = () => screen.queryAllByRole("img", { name: t("timeline.favourite") });
+    expect(hearts()).toHaveLength(0);
+    items["2024-12"] = items["2024-12"]!.map((one) => ({ ...one, favorite: true }));
+    await act(() => client.invalidateQueries({ queryKey: ["timeline", "family"] }));
+    await waitFor(() => expect(hearts()).toHaveLength(1));
+    expect(tile.isConnected).toBe(true);
+  });
+
   it("keeps the still heart of a favourite where the tools are not drawn, though they are in the document", async () => {
     vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }));
     months = [{ month: "2024-12", count: 1 }];

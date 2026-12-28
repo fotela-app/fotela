@@ -82,6 +82,14 @@ type Laid = {
 /** The pieces given to a month, as a key: the same ids and shapes lay it out the same. */
 const givenKey = (pieces: readonly Piece[]): string => pieces.map((piece) => `${piece.id}:${piece.aspect ?? ""}`).join(",");
 
+/** Whether the photos given to `one` are still what they were when it was laid out: a favourite set on one of them, or a
+ *  new version of its picture, is drawn by the month whose row it is in. */
+const givenSame = (one: Laid, before: Laid | undefined, given: readonly Piece[]): boolean =>
+  given.every(({ id }) => {
+    const [day, was] = [before?.starts.get(id), one.starts.get(id)];
+    return one.byId.get(id) === before?.byId.get(id) && day?.key === was?.key && day?.label === was?.label;
+  });
+
 const isPaged = (data: unknown): data is InfiniteData<TimelinePage> =>
   typeof data === "object" && data !== null && Array.isArray((data as { pages?: unknown }).pages);
 
@@ -332,6 +340,7 @@ export function Dated({ slug }: { slug: string }) {
           one.rowHeight !== options.rowHeight ||
           one.withYear !== withYear ||
           one.given !== given ||
+          !givenSame(one, before, carried) ||
           one.last !== last
         ) {
           const days = groupByDay(items, withYear);
