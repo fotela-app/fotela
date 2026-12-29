@@ -201,7 +201,7 @@ cargo run -p fotela -- migrate --from <id> <folder> --library photos --data /tmp
 Compare the report with numbers you counted yourself in the export:
 
 - Every file your source gave is counted once: imported, already there, a copy, left out, or named as failed or not a photo. A file that is not there is among them.
-- The check can say more than the import brings. It does not read every file, so one that is missing or no photo counts as new until then.
+- The check is an estimate. It hardly opens a file and goes by names, sizes and the time taken, so give the size and the time where you know them. One that is missing or no photo counts as new until the import.
 - The import exits with 1 when a file could not be read, and names it.
 
 Run the last command again: it must bring nothing new.

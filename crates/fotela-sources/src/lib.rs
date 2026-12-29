@@ -139,7 +139,7 @@ pub struct Taken {
 }
 
 /// The two ways a source can tell a time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum When {
     /// What the clock showed at the place.
     Local(fotela_protocol::LocalDateTime),

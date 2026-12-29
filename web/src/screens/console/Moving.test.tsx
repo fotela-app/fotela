@@ -85,18 +85,18 @@ describe("moving a library from another service", () => {
     expect(site.closest("details")!.open).toBe(false);
     press("Choose the folder…");
     const dialog = await screen.findByRole("dialog", { name: "Move from Google Photos" });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Look through it" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Check the export" }));
     expect(await within(dialog).findByText("Type the folder.")).toBeTruthy();
     fill(dialog, "Folder on the server", ` ${FOLDER} `);
-    fireEvent.click(within(dialog).getByRole("button", { name: "Look through it" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Check the export" }));
     expect(await within(dialog).findByText("Type your own password.")).toBeTruthy();
     expect(sent).toHaveLength(0);
     fill(dialog, "Your password", "pw");
     world.routes["GET /api/admin/migrate"] = state({ running: running() });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Look through it" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Check the export" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(sent).toEqual([{ ...sentStart(false), body: { ...sentStart(false).body, password: "pw" } }]);
-    expect(await screen.findByText("Looking through the export")).toBeTruthy();
+    expect(await screen.findByText("Step 1 of 2: checking the export")).toBeTruthy();
     expect(router.state.location.pathname).toBe("/admin/imports/last");
   });
 
@@ -122,7 +122,7 @@ describe("moving a library from another service", () => {
     await within(dialog).findByRole("option");
     fill(dialog, "Folder on the server", FOLDER);
     fill(dialog, "Your password", "wrong");
-    fireEvent.click(within(dialog).getByRole("button", { name: "Look through it" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Check the export" }));
     expect((await within(dialog).findByRole("alert")).textContent).toBe("the password is wrong");
     const own = within(dialog).getByLabelText("Your password") as HTMLInputElement;
     await waitFor(() => expect(own.value).toBe(""));
@@ -136,10 +136,10 @@ describe("moving a library from another service", () => {
     const bar = () => main().getByRole("progressbar", { name: "Progress of the move" }) as HTMLProgressElement;
     expect(bar().getAttribute("value")).toBeNull();
     world.routes["GET /api/admin/migrate"] = state({ running: running({ progress: { step: "files", done: 10, total: 30 } }) });
-    expect(await screen.findByText("10 of 30 photos and videos", {}, { timeout: 2000 })).toBeTruthy();
+    expect(await screen.findByText("10 of 30 photos and videos checked", {}, { timeout: 2000 })).toBeTruthy();
     expect(bar().value).toBe(10);
     world.routes["GET /api/admin/migrate"] = state({ last: ran({ report: report() }) });
-    expect(await screen.findByText("25 photos and videos can come in", {}, { timeout: 2000 })).toBeTruthy();
+    expect(await screen.findByText("About 25 photos and videos can come in", {}, { timeout: 2000 })).toBeTruthy();
     const after = reads["/api/admin/migrate"]!;
     await new Promise((resolve) => setTimeout(resolve, 1200));
     expect(reads["/api/admin/migrate"]).toBe(after);
@@ -193,6 +193,7 @@ describe("moving a library from another service", () => {
 
   it("imports what was found without asking for the password again", async () => {
     const { sent } = open({ last: ran({ report: report() }) }, { [POST]: accepted });
+    expect(await screen.findByText("The check is through. Nothing is imported yet: press Import to bring them in.")).toBeTruthy();
     fireEvent.click(await screen.findByRole("button", { name: "Import" }));
     await waitFor(() => expect(sent).toEqual([sentStart(true)]));
   });
@@ -207,11 +208,11 @@ describe("moving a library from another service", () => {
   it("shows the next end after Not now, though it ended in the same second", async () => {
     const { world, client } = open({ last: ran({ report: report() }) });
     fireEvent.click(await screen.findByRole("button", { name: "Not now" }));
-    await screen.findByRole("link", { name: /25 photos and videos can come in/ });
+    await screen.findByRole("link", { name: /About 25 photos and videos can come in/ });
     world.routes["GET /api/admin/migrate"] = state({ last: ran({ run: 2, report: report({}, { new: 7 }) }) });
     await client.invalidateQueries({ queryKey: ["admin", "migrate"] });
-    fireEvent.click(await screen.findByRole("link", { name: /7 photos and videos can come in/ }));
-    expect(await screen.findByRole("heading", { name: "7 photos and videos can come in" })).toBeTruthy();
+    fireEvent.click(await screen.findByRole("link", { name: /About 7 photos and videos can come in/ }));
+    expect(await screen.findByRole("heading", { name: "About 7 photos and videos can come in" })).toBeTruthy();
   });
 
   it("shows a refusal of Import in the status card", async () => {
@@ -226,23 +227,26 @@ describe("moving a library from another service", () => {
     expect(main().getByRole("button", { name: "Import" })).toBeTruthy();
   });
 
-  it("says when everything is in the library already, and offers no import", async () => {
-    open({ last: ran({ report: report({}, { new: 0, new_bytes: 0, already_there: 30 }) }) });
-    expect(await screen.findByText("Everything is in the library already")).toBeTruthy();
-    expect(main().queryByRole("button", { name: "Import" })).toBeNull();
+  it("says when everything seems to be in the library already, and still offers the import, which compares the photos themselves", async () => {
+    const { sent } = open({ last: ran({ report: report({}, { new: 0, new_bytes: 0, already_there: 30 }) }) }, { [POST]: accepted });
+    expect(await screen.findByText("Everything seems to be in the library already")).toBeTruthy();
+    expect(main().getByText(/^By name and size\./)).toBeTruthy();
+    expect(main().queryByText(/press Import to bring them in/)).toBeNull();
     expect(main().getByRole("button", { name: "Choose another…" })).toBeTruthy();
+    press("Import");
+    await waitFor(() => expect(sent).toEqual([sentStart(true)]));
   });
 
   it("follows an import, and stops it", async () => {
     const importing = { apply: true, bytes_read: 12_900_000_000, progress: { step: "files", done: 3120, total: 9204 } };
     const { sent, world } = open({ running: running(importing) }, { "POST /api/admin/migrate/stop": accepted });
-    expect(await screen.findByText("Importing from Google Photos")).toBeTruthy();
+    expect(await screen.findByText("Step 2 of 2: importing from Google Photos")).toBeTruthy();
     expect(main().getByText("3,120 of 9,204 photos and videos")).toBeTruthy();
     expect(main().getByText("12.9 GB read")).toBeTruthy();
     world.routes["GET /api/admin/migrate"] = state({ running: running({ ...importing, stopping: true, progress: { step: "decisions", done: 1, total: 2 } }) });
     press("Stop");
     expect(((await screen.findByRole("button", { name: "Stopping…" })) as HTMLButtonElement).disabled).toBe(true);
-    expect(main().getByText("Albums and details: 1 of 2")).toBeTruthy();
+    expect(main().getByText("Last part, albums and details: 1 of 2")).toBeTruthy();
     expect(sent).toEqual([{ url: "/api/admin/migrate/stop", method: "POST", body: {} }]);
   });
 
@@ -263,10 +267,10 @@ describe("moving a library from another service", () => {
 
   it("looks again after a check that stopped", async () => {
     const { sent } = open({ last: ran({ report: report({ stopped: "the folder went away" }) }) }, { [POST]: accepted });
-    expect(await screen.findByText("Stopped looking")).toBeTruthy();
-    expect(main().getByText("Nothing was written")).toBeTruthy();
+    expect(await screen.findByText("The check stopped before it was through")).toBeTruthy();
+    expect(main().getByText("Nothing was imported")).toBeTruthy();
     expect(main().getByText("the folder went away")).toBeTruthy();
-    press("Look again");
+    press("Check again");
     await waitFor(() => expect(sent).toEqual([sentStart(false)]));
   });
 
@@ -296,7 +300,7 @@ describe("moving a library from another service", () => {
     const more = { albums: { new: cut(["A week by the sea"]), stay_deleted: 0 } };
     const files = { new: 0, new_bytes: 0, already_there: 30 };
     const { world } = open({ last: ran({ free: 9_000, report: report(more, files) }) }, { [POST]: accepted });
-    expect(await screen.findByText("The photos are in the library, and their details can come along")).toBeTruthy();
+    expect(await screen.findByText("The photos seem to be in the library, and their details can come along")).toBeTruthy();
     world.routes["GET /api/admin/migrate"] = state({ last: ran({ apply: true, finished: "2026-12-22T11:00:00Z", report: report({ ...more, applied: true }, files) }) });
     press("Import");
     expect(await screen.findByText("No new photos; their details came along")).toBeTruthy();
@@ -347,7 +351,7 @@ describe("moving a library from another service", () => {
     cleanup();
     // An end that offers another folder to whoever is logged in.
     open({ last: ran({ report: report({}, { new: 0, new_bytes: 0, already_there: 30 }) }) }, {}, { noLogin: true });
-    await screen.findByText("Everything is in the library already");
+    await screen.findByText("Everything seems to be in the library already");
     expect(main().queryByRole("button", { name: "Choose another…" })).toBeNull();
   });
 

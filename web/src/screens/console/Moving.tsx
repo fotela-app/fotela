@@ -148,11 +148,11 @@ export function Job({ service, folder, library }: { service: string; folder: str
 const isCounted = (progress: Running["progress"]) => progress.step !== "listing" && progress.total > 0;
 
 /** How far a move has come, in words. */
-function progressLine(progress: Running["progress"]): string {
+function progressLine({ progress, apply }: Pick<Running, "progress" | "apply">): string {
   if (progress.step === "listing") return t("moving.found", { count: progress.done });
   if (!isCounted(progress)) return "";
   const of = { done: formatNumber(progress.done), total: formatNumber(progress.total) };
-  return progress.step === "decisions" ? t("moving.progressDetails", of) : t("moving.progress", of);
+  return progress.step === "decisions" ? t("moving.progressDetails", of) : t(apply ? "moving.progress" : "moving.progressChecked", of);
 }
 
 function Bar({ progress }: { progress: Running["progress"] }) {
@@ -189,7 +189,7 @@ export function Underway({
         tone="ok"
         icon={running.apply ? <DownloadIcon size={24} /> : <SearchIcon size={24} />}
         title={running.apply ? t("moving.importing", { service }) : t("moving.checking")}
-        detail={<span data-format>{progressLine(progress)}</span>}
+        detail={<span data-format>{progressLine(running)}</span>}
         action={
           <Button disabled={running.stopping || stopping} onClick={onStop}>
             {running.stopping ? t("moving.stopping") : t("moving.stop")}
@@ -510,14 +510,15 @@ export function Ended({
           tone={short ? "attention" : "ok"}
           icon={short ? <AlertIcon size={24} /> : <DownloadIcon size={24} />}
           title={<span data-format>{found(report)}</span>}
-          detail={detail === null ? null : <span data-format>{detail}</span>}
+          detail={nothing ? t("moving.allThereHint") : detail === null ? null : <span data-format>{detail}</span>}
           action={
             <>
-              <Button onClick={onNotNow}>{t("moving.notNow")}</Button>
-              {nothing ? choose : again(t("moving.import"), true)}
+              {nothing ? choose : <Button onClick={onNotNow}>{t("moving.notNow")}</Button>}
+              {again(t("moving.import"), true)}
             </>
           }
         >
+          {nothing ? null : <p>{t("moving.notYet")}</p>}
           {refusal}
         </StatusCard>
         <ComesAlong report={report} />
@@ -574,7 +575,7 @@ function RunningRow({ running, service, stopping, onStop }: { running: Running; 
       hint={
         <span className="flex flex-col gap-1 pt-1">
           <Bar progress={running.progress} />
-          <span data-format>{progressLine(running.progress)}</span>
+          <span data-format>{progressLine(running)}</span>
         </span>
       }
     >
@@ -607,12 +608,13 @@ function LastRow({ last }: { last: Last }) {
               ? t("moving.stoppedLooking")
               : found(report);
   const date = formatEndDay(last.finished) ?? last.finished;
+  const waits = report !== undefined && !applied && report.stopped === null && !nothingNew(report);
   return (
     <RowLink
       link={{ to: "/admin/imports/last", search: (search) => search }}
       icon={attention ? <AlertIcon /> : <CheckIcon />}
       {...(attention ? { tone: "attention" as const } : {})}
-      label={<span data-format>{applied ? t("moving.lastImport", { date }) : t("moving.lookedOn", { date })}</span>}
+      label={<span data-format>{t(applied ? "moving.lastImport" : waits ? "moving.checkedNotImported" : "moving.checkedOn", { date })}</span>}
       hint={<span data-format>{hint}</span>}
     />
   );

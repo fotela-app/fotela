@@ -3,6 +3,10 @@
 //! Reading, hashing and staging happen on the importer's own thread; the hands are asked twice for
 //! a batch, briefly: for what the library has of these names and sizes, and to import what was
 //! staged.
+//!
+//! In a check, names, sizes and what the source says of the time decide, and the numbers are an
+//! estimate. It opens a file only where the library has several of its name and size, which a guess
+//! would mix up. An import compares contents.
 
 use super::report::Files;
 use super::{Hands, STOPPED, Setup};
@@ -10,7 +14,7 @@ use crate::import::PURGED;
 use crate::{Error, FileOutcome, Result, Skipped, StagedFile};
 use fotela_index::NamedFile;
 use fotela_protocol::ContentHash;
-use fotela_sources::{FileRef, Found, Source, Stop, Trouble};
+use fotela_sources::{FileRef, Found, Source, Stop, Trouble, When};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::time::Duration;
@@ -20,15 +24,16 @@ use std::time::Duration;
 pub(super) enum Place {
     /// An asset of the library that is not in the trash.
     Asset(String),
-    /// It would be new: one of these stands for each new content, or, in a check, for each file
-    /// that shares name and size with no other.
-    New(NewKey),
+    /// In a check, a photo that would be new: the source's id of the first file of it.
+    New(String),
 }
 
+/// What a check takes for one content: the same name, size and time taken.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(super) enum NewKey {
-    Content(ContentHash),
-    File(String),
+struct Likeness {
+    name: String,
+    size: u64,
+    taken: Option<When>,
 }
 
 /// Why the files ended early.
@@ -45,12 +50,10 @@ pub(super) struct Pass<'a, H: Hands> {
     pub setup: &'a Setup,
     pub apply: bool,
     pub files: Files,
-    /// Contents this run brought, or would bring.
+    /// Contents this run brought.
     fresh: HashSet<ContentHash>,
-    /// In a check, which new photo each new content belongs to.
-    coming: HashMap<ContentHash, NewKey>,
-    /// How many files of the source have this name and size.
-    alike: HashMap<(String, u64), u32>,
+    /// In a check, which new photo each new file belongs to.
+    coming: HashMap<Likeness, String>,
 }
 
 /// What reading one file gave.
@@ -96,16 +99,10 @@ fn bounded(reader: impl Read, file: &FileRef) -> impl Read {
 impl<'a, H: Hands> Pass<'a, H> {
     pub fn new(hands: &'a H, source: &'a dyn Source, setup: &'a Setup, apply: bool, photos: &[Found]) -> Self {
         let mut files = Files::default();
-        let mut alike: HashMap<(String, u64), u32> = HashMap::new();
         for photo in photos {
             files.total += photo.files.len() as u64;
-            match &photo.left_out {
-                Some(reason) => files.leave_out(reason, photo.files.len() as u64),
-                None => {
-                    for f in &photo.files {
-                        *alike.entry((f.name.clone(), f.size)).or_default() += 1;
-                    }
-                }
+            if let Some(reason) = &photo.left_out {
+                files.leave_out(reason, photo.files.len() as u64);
             }
         }
         Self {
@@ -116,7 +113,6 @@ impl<'a, H: Hands> Pass<'a, H> {
             files,
             fresh: HashSet::new(),
             coming: HashMap::new(),
-            alike,
         }
     }
 
@@ -140,79 +136,112 @@ impl<'a, H: Hands> Pass<'a, H> {
             })?
             .into_iter();
 
+        if !self.apply {
+            let mut found = photos.iter().zip(&mut places);
+            let ended = found.find_map(|(photo, places)| self.foresee(photo, &mut known, places));
+            return Ok((places, ended));
+        }
+
         // What the library has: by name and size, then by content.
         let mut ended = None;
         let mut wanted: Vec<Vec<&FileRef>> = vec![Vec::new(); photos.len()];
         'photos: for (at, photo) in photos.iter().enumerate() {
-            // In a check: the new photo these files would make, as far as one of them is new.
-            let mut mine: Option<NewKey> = None;
             for file in &photo.files {
                 let named = known.next().expect("one answer per file");
-                let twins = self.alike.get(&(file.name.clone(), file.size)).is_some_and(|n| *n > 1);
-                // In a check the source's own copies are told apart as well: the room needed is counted.
-                let hash = if !named.is_empty() || (!self.apply && twins) {
-                    match self.hash(file) {
-                        Got::Some(hash) => Some(hash),
-                        Got::Unreadable(why) => {
-                            self.unreadable(file, why);
-                            continue;
-                        }
-                        Got::Ended(why) => {
-                            // Half a photo waits for the next run.
-                            wanted[at].clear();
-                            ended = Some(why);
-                            break 'photos;
-                        }
-                    }
-                } else {
-                    None
-                };
-                if let Some(there) = hash.as_ref().and_then(|h| named.iter().find(|n| n.content_hash == *h)) {
-                    self.count_known(&there.content_hash, there.trashed);
-                    if !there.trashed {
-                        places[at].push(Place::Asset(there.asset_id.clone()));
-                    }
-                } else if self.apply {
+                if named.is_empty() {
                     wanted[at].push(file);
-                } else {
-                    // A picture and its video are one new photo. A copy is where its content
-                    // first went, and takes nothing beside it there: it is not imported.
-                    let key = match hash.as_ref().and_then(|h| self.coming.get(h)) {
-                        Some(first) => first.clone(),
-                        None => {
-                            let own = || match &hash {
-                                Some(h) => NewKey::Content(h.clone()),
-                                None => NewKey::File(file.id.clone()),
-                            };
-                            let key = mine.get_or_insert_with(own).clone();
-                            if let Some(h) = &hash {
-                                self.coming.insert(h.clone(), key.clone());
-                            }
-                            key
+                    continue;
+                }
+                let hash = match self.hash(file) {
+                    Got::Some(hash) => hash,
+                    Got::Unreadable(why) => {
+                        self.unreadable(file, why);
+                        continue;
+                    }
+                    Got::Ended(why) => {
+                        // Half a photo waits for the next run.
+                        wanted[at].clear();
+                        ended = Some(why);
+                        break 'photos;
+                    }
+                };
+                match named.iter().find(|n| n.content_hash == hash) {
+                    Some(there) => {
+                        self.count_known(&there.content_hash, there.trashed);
+                        if !there.trashed {
+                            places[at].push(Place::Asset(there.asset_id.clone()));
                         }
-                    };
-                    let place = Place::New(key);
-                    if !places[at].contains(&place) {
-                        places[at].push(place);
                     }
-                    let new = hash.is_none_or(|h| self.fresh.insert(h));
-                    if new {
-                        self.files.new += 1;
-                        self.files.new_bytes += file.size;
-                    } else {
-                        self.files.another_copy += 1;
-                    }
+                    None => wanted[at].push(file),
                 }
             }
         }
-        if self.apply {
-            match self.bring_in(&wanted, &mut places, go_on)? {
-                // Trouble with the library's disk outweighs a source that has stopped.
-                here @ Some(Ended::Here(_)) => ended = here,
-                more => ended = ended.or(more),
-            }
+        match self.bring_in(&wanted, &mut places, go_on)? {
+            // Trouble with the library's disk outweighs a source that has stopped.
+            here @ Some(Ended::Here(_)) => ended = here,
+            more => ended = ended.or(more),
         }
         Ok((places, ended))
+    }
+
+    /// Where the files of one photo would go. `known`: what the library has of each one's name and
+    /// size. An answer: the source has stopped.
+    fn foresee(
+        &mut self,
+        photo: &Found,
+        known: &mut impl Iterator<Item = Vec<NamedFile>>,
+        places: &mut Vec<Place>,
+    ) -> Option<Ended> {
+        // The new photo these files would make, as far as one of them is new.
+        let mut mine: Option<String> = None;
+        for file in &photo.files {
+            let named = known.next().expect("one answer per file");
+            let there = if named.len() > 1 {
+                // The library keeps a content once: these are different photos.
+                match self.hash(file) {
+                    Got::Some(hash) => named.iter().find(|n| n.content_hash == hash),
+                    Got::Unreadable(why) => {
+                        self.unreadable(file, why);
+                        continue;
+                    }
+                    Got::Ended(why) => return Some(why),
+                }
+            } else {
+                named.first()
+            };
+            if let Some(there) = there {
+                self.count_known(&there.content_hash, there.trashed);
+                if !there.trashed {
+                    places.push(Place::Asset(there.asset_id.clone()));
+                }
+                continue;
+            }
+            let like = Likeness {
+                name: file.name.clone(),
+                size: file.size,
+                taken: photo.given.taken.as_ref().map(|t| t.when),
+            };
+            // A picture and its video are one new photo. A copy is where its content first went,
+            // and takes nothing beside it there: it is not imported.
+            let place = match self.coming.get(&like) {
+                Some(first) => {
+                    self.files.another_copy += 1;
+                    first.clone()
+                }
+                None => {
+                    self.files.new += 1;
+                    self.files.new_bytes += file.size;
+                    let key = mine.get_or_insert_with(|| file.id.clone()).clone();
+                    self.coming.insert(like, key.clone());
+                    key
+                }
+            };
+            let place = Place::New(place);
+            if !places.contains(&place) {
+                places.push(place);
+            }
+        }
+        None
     }
 
     /// Stage these files and have them imported, one inner list as one unit.

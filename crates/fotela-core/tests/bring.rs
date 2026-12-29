@@ -10,7 +10,7 @@ use fotela_core::{Env, Tuning};
 use fotela_core::{Error, Instance, Resolved, Writer};
 use fotela_protocol::Op;
 use fotela_sources::example::Shoebox;
-use fotela_sources::{About, AlbumRef, FileRef, Found, Given, Item, Overview, Source, Stop, Trouble};
+use fotela_sources::{About, AlbumRef, FileRef, Found, Given, Item, Overview, Source, Stop, Taken, Trouble, When};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
@@ -681,6 +681,103 @@ fn two_copies_of_what_is_in_the_trash_are_both_counted_as_that() {
         report.files
     );
     assert_eq!(inst.dump().unwrap(), dump);
+}
+
+/// Two pictures with one name and size and not the same content.
+fn lookalikes() -> [Vec<u8>; 2] {
+    [0u8, 1].map(|last| {
+        let mut bytes = screenshot(1);
+        bytes.push(last);
+        bytes
+    })
+}
+
+fn taken(at: i64) -> Given {
+    Given {
+        taken: Some(Taken {
+            when: When::Moment(at),
+            doubt: None,
+        }),
+        ..Given::default()
+    }
+}
+
+#[test]
+fn a_check_opens_no_file_for_a_copy_in_the_source_or_what_the_library_has_once() {
+    let sb = Sandbox::new();
+    sb.write("x.png", &screenshot(1));
+    let inst = sb.open();
+    inst.import("family", &sb.src()).unwrap();
+    let mut source = twice(&screenshot(2));
+    source.photo("known", &[("x.png", screenshot(1))], in_album("Three"));
+    let report = bring(&inst, &mut source, "family", false, &mut always).unwrap();
+    let f = &report.files;
+    assert_eq!((f.new, f.another_copy, f.already_there), (1, 1, 1), "{f:?}");
+    assert_eq!(f.new_bytes, screenshot(2).len() as u64);
+    assert_eq!(report.albums.new, ["One", "Three", "Two"]);
+    assert!(source.opened.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_check_opens_a_file_only_where_the_library_has_several_of_its_name_and_size() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let [one, two] = lookalikes();
+    let mut both = Listed::default();
+    both.photo("a", &[("y.png", one)], in_album("One"));
+    both.photo("b", &[("y.png", two.clone())], in_album("Two"));
+    both.photo("c", &[("z.png", screenshot(2))], Given::default());
+    listed(&inst, &mut both, true);
+    let mut source = Listed::default();
+    source.photo("b", &[("y.png", two)], noted("the second"));
+    source.photo("c", &[("z.png", screenshot(2))], Given::default());
+    let foreseen = bring(&inst, &mut source, "family", false, &mut always).unwrap();
+    assert_eq!(foreseen.files.already_there, 2);
+    let opened: Vec<String> = source.opened.lock().unwrap().keys().cloned().collect();
+    assert_eq!(opened, ["b/y.png"]);
+}
+
+#[test]
+fn a_check_takes_one_name_and_size_with_two_times_for_two_photos() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let [one, two] = lookalikes();
+    let mut source = Listed::default();
+    source.photo("a", &[("y.png", one)], taken(1_500_000_000));
+    source.photo("b", &[("y.png", two)], taken(1_500_000_060));
+    let foreseen = listed(&inst, &mut source, false);
+    let report = listed(&inst, &mut source, true);
+    assert_eq!((report.files.new, report.files.another_copy), (2, 0), "{:?}", report.files);
+    assert_eq!(foreseen.files, report.files);
+}
+
+#[test]
+fn an_import_brings_a_photo_the_check_took_for_another_with_its_name_and_size() {
+    let [one, two] = lookalikes();
+    assert_eq!(one.len(), two.len());
+    // Beside it in the source.
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let mut source = Listed::default();
+    source.photo("a", &[("y.png", one.clone())], in_album("One"));
+    source.photo("b", &[("y.png", two.clone())], in_album("Two"));
+    assert_eq!(listed(&inst, &mut source, false).files.new, 1);
+    let report = listed(&inst, &mut source, true);
+    assert_eq!((report.files.new, report.files.another_copy), (2, 0), "{:?}", report.files);
+    assert_eq!(sb.asset_ids().len(), 2);
+    assert_eq!(album_sizes(&inst), [1, 1]);
+
+    // In the library.
+    let sb = Sandbox::new();
+    sb.write("y.png", &one);
+    let inst = sb.open();
+    inst.import("family", &sb.src()).unwrap();
+    let mut source = Listed::default();
+    source.photo("b", &[("y.png", two)], Given::default());
+    assert_eq!(listed(&inst, &mut source, false).files.already_there, 1);
+    let report = listed(&inst, &mut source, true);
+    assert_eq!((report.files.new, report.files.already_there), (1, 0), "{:?}", report.files);
+    assert_eq!(sb.asset_ids().len(), 2);
 }
 
 fn live(source: &mut Listed, key: &str, given: Given) {
