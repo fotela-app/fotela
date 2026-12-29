@@ -96,8 +96,10 @@ on-disk format has been frozen since P0, whatever the version says.
 - **Pre-releases** are `<version>-beta.<n>` or `<version>-rc.<n>`, made from a tag like any
   release. GitHub marks them as pre-releases, so nothing a person has installed picks one up:
   `install.sh` and the Mac app's updates read only the latest release that is not a pre-release,
-  and Docker's `:latest` skips them. A person gets one only by asking for it by number
-  (`install.sh --version`, `:<version>`).
+  and Docker's `:latest` skips them. A person gets one only by asking: by number
+  (`install.sh --version`, `:<version>`), or with Docker's `:rc`, which goes from each release
+  candidate to the next and to the finished release (the user's decision, 2026-12-28). A beta is had
+  by its number only.
 - **A release never goes backwards.** The Mac app installs only a version greater than its own.
   A bad release is followed by a new PATCH, never by moving a tag.
 

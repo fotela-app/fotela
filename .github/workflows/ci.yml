@@ -79,6 +79,7 @@ jobs:
           fetch-depth: 0
       - run: sh scripts/ci-changes.sh --self-test
       - run: scripts/release-tested.sh --self-test
+      - run: scripts/image-labels.sh --self-test
       - id: decide
         env:
           EVENT: ${{ github.event_name }}

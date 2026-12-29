@@ -31,6 +31,10 @@ Not tried: an Android phone, the mover, a second path for backups.
 | Path: container `/data` | the folder for the photos, below |
 | Variable `FOTELA_ORIGIN` | `http://192.168.1.20:8470`, with your server's IP address and the port above |
 
+`latest` is the newest finished release. With `rc` in its place Unraid offers each release candidate as an
+update, and then the finished release: for a server to try things on ([which version](installing.md#docker)).
+With a number in its place it offers none.
+
 `99:100` is `nobody:users`, who owns the files in Unraid's shares. Unraid makes a new folder for them.
 
 ### Which folder
