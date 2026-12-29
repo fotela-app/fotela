@@ -18,6 +18,7 @@ filter = """
       test(=console::while_a_scan_of_many_files_runs_page_writes_are_answered_within_a_second)
     | test(=backup_serve::while_a_backup_runs_writes_and_reads_are_answered_and_imports_go_on_and_the_copy_is_whole)
     | test(=lease::ctrl_c_then_restart_opens_in_under_two_seconds)
+    | test(=login::a_session_idle_too_long_is_gone_after_a_restart)
     | test(=lease::without_flock_a_killed_server_is_taken_over_after_one_lifetime)
     | test(=lease::without_flock_a_second_serve_is_refused_within_one_heartbeat_by_the_lease_alone)
     | test(=sign_in::a_phone_approves_and_the_waiting_browser_gets_a_session_at_once)))
