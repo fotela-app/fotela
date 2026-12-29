@@ -15,7 +15,7 @@ pub use fotela_media::search::{
 };
 pub use fotela_store::{SearchFolder, StoreError, VectorSpace};
 pub use library::{Embedded, LibraryVectors};
-pub use rank::{Cursor, LIKELY_DEVIATIONS, LIKELY_FEWEST, LIKELY_MOST, Page, Ranked, likely, rank, search};
+pub use rank::{Cursor, LIKELY_DEVIATIONS, LIKELY_FEWEST, LIKELY_MOST, Page, Ranked, rank, search};
 
 use crate::view::{TimelineItem, item_of};
 use crate::{IndexReader, Result, Viewer};
@@ -103,7 +103,7 @@ impl Viewer {
         }
         let candidates = fotela_index::search_candidates(self.index.lock().unwrap().conn(), &lib, filters)?;
         let table = self.stores().vectors(&lib, space)?;
-        let ranked = rank(&table, &candidates, query, page)?;
+        let ranked = rank(&table, &candidates, (space, query), page)?;
         let ids: Vec<String> = ranked.hits.into_iter().map(|(id, _)| id).collect();
         let rows = fotela_index::rows_of(self.index.lock().unwrap().conn(), &lib, &ids)?;
         Ok(Some(SearchPage {

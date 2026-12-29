@@ -1,7 +1,7 @@
 ---
 title: Search
 status: current
-last_reviewed: 2026-12-26
+last_reviewed: 2026-12-28
 applies_to: [crates/fotela-search/, crates/fotela-media/src/search.rs, crates/fotela-media/src/remote.rs, crates/fotela-media/assets/search/, crates/fotela-core/src/search/, crates/fotela-store/src/search_folder.rs, crates/fotela-store/src/vectors.rs, crates/fotela/src/search.rs, crates/fotela/src/search_cli.rs, crates/fotela/tests/search_serve.rs, crates/fotela/tests/search_cli.rs, crates/fotela-core/tests/search.rs, scripts/build-search-pack.sh, scripts/search-pack/]
 ---
 
@@ -315,16 +315,34 @@ product (the vectors are unit length), the highest first and then by asset id, a
 cursor of the last score's exact bits and asset id.
 
 Which of them are likely matches (`rank::likely`, the answer's `likely`): the ranked photos whose
-score is 3 deviations or more above the mean of every candidate's score, at most 60 of them; under
-50 candidates, or when every score is alike, every ranked photo. A higher score passes first, so the
-likely ones are the first of the list and `likely` is a count, the same on every page. Measured on
-2026-12-18 over Crossmodal-3600 (3,600 photos, 59 descriptions in English and Chinese with their
-correct photos): a median of 41 shown, 66 % of the correct ones among them and 37 % of those shown
-correct, against 200 shown and 15 % correct before. The deviations pass about the same share of the
-photos searched in any library (subsamples of 900 photos gave a median of 12, 3,600 gave 42), so
-the 60 keeps a large library's first view short. The user chose the rule and the cap after a
-margin from the best score (which cut rare subjects short) and a combination of the two were
-measured. The page and the phone show the likely ones, then "Show less likely matches".
+score reaches the pack's own mark (`LIKELY_SCORES`: 0.66 for both packs of EmbeddingGemma 2), or is
+3 deviations or more above the mean of every candidate's score; at most 60 of them; under 50
+candidates, or when every score is alike, every ranked photo. A higher score passes first, so the
+likely ones are the first of the list and `likely` is a count, the same on every page. The page and
+the phone show the likely ones, then "Show less likely matches".
+
+Neither half does alone. The deviations measure how rare a photo is in the library: once more than
+about a tenth of it matches, the matches raise the mean and the deviation, and hide each other. The
+mark alone cuts some searches in whole Chinese sentences short. A mark holds for one model only, so
+a new pack needs its own measurement; until then it has the deviations alone, as before.
+
+Measured on 2026-12-28 with the model's scores, for searches in English and Chinese, as correct
+photos shown / share of those shown that are correct / photos shown (median):
+
+| Photos searched | 3 deviations alone (before) | With the mark |
+| --- | --- | --- |
+| 2,600 of Crossmodal-3600 | 73 % / 37 % / 30 | 81 % / 31 % / 51 |
+| made up so that 15 % match | 3 % / 58 % / 1 | 88 % / 86 % / 30 |
+| made up so that 30 % match | 0 % / 0 % / 0 | 87 % / 94 % / 37 |
+| a family library of 195, labelled by eye | 47 % / 92 % / 2 | 97 % / 79 % / 16 |
+| the same, for 14 things not in it | 0.7 shown on average | 0.8 |
+
+The labels of Crossmodal-3600 miss correct photos, so its shares are understated. The mark was chosen
+on these photos too, and no library of tens of thousands was measured: there a search for something
+absent can still show wrong photos. Also measured and not used: at least 12 photos (12 wrong ones when
+nothing matches), a margin from the best score (cuts rare subjects short), the largest gap between
+two scores, and the deviations against a fixed set of other photos (about as good, but a set of
+vectors to ship for each model).
 
 ## Tests
 
