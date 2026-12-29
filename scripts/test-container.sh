@@ -103,6 +103,17 @@ check "it serves" "$said" '^serving at '
 lacks "no link is printed" "$said" 'fr1_'
 is "the phone is still logged in" "$(status -H "Authorization: Bearer $device" "$URL/api/v1/libraries")" 200
 is "config.toml was written once" "$(docker exec "$RUN-first" grep -c '^\[operator\]' /data/config.toml)" 1
+
+echo "== made anew, as an update of the image does: only /data is still there"
+docker stop --timeout 30 "$RUN-first" >/dev/null
+docker rm --volumes "$RUN-first" >/dev/null
+start "$PORT"
+await first '^serving at '
+is "it serves, and the phone is still logged in" "$(status -H "Authorization: Bearer $device" "$URL/api/v1/libraries")" 200 "$(log first)"
+docker rm -f --volumes "$RUN-first" >/dev/null
+docker run -d --name "$RUN-first" --network none --user 99:100 --mount "$(mount first)" "$IMAGE" serve >/dev/null
+await first '^serving at '
+check "and so does \"fotela serve\"" "$(log first)" '^serving at '
 docker rm -f --volumes "$RUN-first" >/dev/null
 
 echo "== with arguments it is fotela"

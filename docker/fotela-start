@@ -1,7 +1,7 @@
 #!/bin/sh
 # What the container image runs (docker/Dockerfile), under tini.
 #
-# With arguments: `fotela` with them, and nothing else.
+# With arguments: `fotela` with them.
 # Without: `fotela serve`, for whoever has only a form to fill in, as on a NAS. While the data
 # directory has no account, what is missing is made first: the data directory, a library "photos"
 # and an administrator who sets their password with a link printed in the log.
@@ -13,7 +13,19 @@
 # docs/guides/installing.md, "Docker".
 set -euf
 
-[ $# = 0 ] || exec fotela "$@"
+# The folder of the operator's socket, which config.toml names once this script has written it there.
+# It is in the container and not in the data directory, so every new container needs it again; without
+# it fotela does not serve. If it cannot be made, fotela says so itself.
+socket_folder() {
+  if grep -q '^socket = "/tmp/fotela/operator.sock"' "$FOTELA_DATA/config.toml" 2>/dev/null; then
+    mkdir -p /tmp/fotela || true
+  fi
+}
+
+if [ $# != 0 ]; then
+  socket_folder
+  exec fotela "$@"
+fi
 
 die() {
   echo "error: $*" >&2
@@ -85,8 +97,8 @@ LINK
   echo "fotela did not give a link for the first password; ask for one with: docker exec <container> fotela operator first-link" >&2
 }
 
+socket_folder
 if grep -q '"password": *"unset"' "$accounts" 2>/dev/null; then
-  mkdir -p /tmp/fotela
   # Twice in the background, so that tini and not fotela is left with it when it ends.
   (print_link &)
 fi
