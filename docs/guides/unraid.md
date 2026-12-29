@@ -1,7 +1,7 @@
 ---
 title: fotela on Unraid
 status: current
-last_reviewed: 2026-12-26
+last_reviewed: 2026-12-28
 applies_to: [docker/fotela-start, docker/Dockerfile]
 ---
 
@@ -13,9 +13,11 @@ fotela runs on Unraid as a Docker app: a form with a folder, an address and a po
 **Not listed yet:** the app is not in Community Apps. Until it is, fill in the form by hand (**Docker**,
 **Add Container**) with the values below.
 
-**What was tried** (2026-12-26, Unraid 7.4.1): the command Unraid makes from the template, with a build from before 0.2.0
-and an earlier draft of the start script. It set itself up, the link set the password, a photo was uploaded and was there after a restart.
-Not tried: the form itself, a phone, an update of the app, a folder on an array disk.
+**What was tried** (2026-12-28, Unraid 7.4.1, the release candidates of 0.2.0): the form, with the values below and a folder on the
+pool. The link set the password, an iPhone logged in with the code from the web page and sent a photo. The form then updated the app
+from one version to the next: the photo and the phone's login were still there, and the next photo arrived. On an array disk: the same start,
+a photo and a restart, with commands instead of the form. A path to a pool that does not exist, and `/mnt/user`, are refused.
+Not tried: an Android phone, the mover, a second path for backups.
 
 ## The form
 
