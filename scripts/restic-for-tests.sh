@@ -11,7 +11,7 @@
 # repository restic would, with a key that costs nothing to make. Everything else
 # is the real restic, and it checks such a repository before this script ends.
 # What runs with the real `init`: the browser walks, the weekly macOS and
-# Windows tests, and every release.
+# Windows tests, and the tests of every release (scripts/test-shipped.sh).
 #
 # Linux and macOS. Needs: python3 with its venv module; `cryptography` is put
 # in a virtual environment inside <output-dir>.

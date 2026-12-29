@@ -40,6 +40,23 @@ slow-timeout = { period = "60s", terminate-after = 10 }
 # A test's output is printed when it fails, and at the end again.
 failure-output = "immediate-final"
 
+# scripts/test-shipped.sh: the tests of the programs in a release, with each taken from there. First
+# all that need the decoders, the RAW helper or the face models (ci.yml has none of these but the RAW
+# helper, so they prove something here only); then the photo worker's; then restic: that it is spoken
+# to rightly, a backup, and a restore. The other tests of the backup, half an hour of them on a Mac's
+# runner, are left to ci.yml, whose restic is the same file by its checksum.
+# crates/fotela/tests/test_programs.rs fails when a file that asks for a decoder is not named.
+[profile.shipped]
+fail-fast = false
+slow-timeout = { period = "60s", terminate-after = 10 }
+failure-output = "immediate-final"
+default-filter = """
+binary_id(/^fotela-(media|worker)($|::)/)
+| (binary_id(fotela-store::integration) & test(/^(restic)::/))
+| (binary_id(fotela-core::integration) & test(/^(encrypted|face_detection|view)::/))
+| (binary_id(fotela::integration) & test(/^(backup_cli|backup_restore|copy|encrypted|faces|serve|workers)::/))
+"""
+
 # With FOTELA_TEST_ENCRYPTED=1: the tests that an encrypted data directory can
 # make a difference to, on one. First the files of which every test holds there;
 # then single tests of files whose others look at something that is the same in
