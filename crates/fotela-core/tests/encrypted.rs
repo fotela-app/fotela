@@ -60,6 +60,7 @@ fn told(sb: &Sandbox) -> Instance {
     };
     inst.account_create(new).unwrap().unwrap();
     inst.sessions_file().replace(WORD.as_bytes()).unwrap();
+    inst.moving_file().replace(WORD.as_bytes()).unwrap();
     inst.search_folder().replace_settings(WORD.as_bytes()).unwrap();
     let viewer = Viewer::beside(&inst).unwrap();
     for id in &ids {
@@ -90,6 +91,7 @@ fn nothing_a_person_told_fotela_can_be_read_from_the_files() {
         "library.json",
         "accounts.json",
         "sessions.json",
+        "moving.json",
         "settings.json",
         "index.db",
     ] {
@@ -132,6 +134,7 @@ fn it_answers_after_a_restart_and_after_the_index_is_lost() {
     let inst = sb.open();
     assert_eq!(inst.dump().unwrap(), before);
     assert_eq!(inst.sessions_file().read().unwrap().unwrap(), WORD.as_bytes());
+    assert_eq!(inst.moving_file().read().unwrap().unwrap(), WORD.as_bytes());
     drop(inst);
     fs::remove_file(sb.data().join("db/index.db")).unwrap();
     let inst = sb.open();

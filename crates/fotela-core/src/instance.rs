@@ -891,8 +891,13 @@ impl Instance {
     }
 
     /// The file where `serve` keeps its sessions, beside the index.
-    pub fn sessions_file(&self) -> fotela_store::SessionsFile {
+    pub fn sessions_file(&self) -> fotela_store::KeptFile {
         self.store.sessions_file(&self.cache_dir, self.env.tuning.durable)
+    }
+
+    /// The file where `serve` keeps the import from another service, beside the index.
+    pub fn moving_file(&self) -> fotela_store::KeptFile {
+        self.store.moving_file(&self.cache_dir, self.env.tuning.durable)
     }
 
     /// The search packs and settings, beside the index.

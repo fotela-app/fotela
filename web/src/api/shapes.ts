@@ -696,12 +696,15 @@ export const migrateState = object({
     stopping: bool,
     bytes_read: num,
     progress: object({ step: str, done: num, total: num }),
+    // It began before the server last started, and went on by itself.
+    "resumed?": bool,
   }),
   // Exactly one of `refused`, `failed` and `report`.
   "last?": object({
     ...asked,
     finished: str,
     stop_asked: bool,
+    "resumed?": bool,
     "free?": num,
     "refused?": str,
     "failed?": str,

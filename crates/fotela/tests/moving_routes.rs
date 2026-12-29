@@ -185,6 +185,208 @@ fn what_cannot_be_moved_in_is_refused_before_anything_starts() {
     assert_eq!((stop.status, error_of(&stop)), (409, "nothing is being moved in".into()));
 }
 
+/// So small batches that a run of some hundred photos can be met half way.
+const SMALL_BATCHES: &str = "durable=0,password_memory_kib=64,password_passes=1,batch_files=2";
+
+/// The server once more on the same data, and Anna logged in.
+fn again(cli: &Cli) -> (Server, String) {
+    let server = Server::start_plain(cli, &[("FOTELA_DEBUG_TUNING", OsStr::new(SMALL_BATCHES))]).0;
+    let admin = server.login("anna", PASSWORD);
+    (server, admin)
+}
+
+/// More photos for the album, `picture(n)` each.
+fn more(export: &Path, numbers: std::ops::Range<u32>) {
+    for n in numbers {
+        let name = export.join(format!("Takeout/Google Photos/Summer/n{n}.jpg"));
+        std::fs::write(name, picture(n)).unwrap();
+    }
+}
+
+/// An import of 302 photos that was killed with the server after some of them, and how many it had
+/// brought.
+fn cut_short(cli: &Cli, export: &Path) -> usize {
+    more(export, 10..310);
+    drop(start(cli));
+    let (server, admin) = again(cli);
+    assert_eq!(ask(&server, &admin, export, true, Some(PASSWORD)).status, 202);
+    let end = Instant::now() + Duration::from_secs(60);
+    loop {
+        let now = status(&server, &admin);
+        let running = now
+            .get("running")
+            .unwrap_or_else(|| panic!("it was over before the kill: {now}"));
+        assert!(running.get("resumed").is_none(), "{now}");
+        if running["progress"]["step"] == "files" && running["progress"]["done"].as_u64() >= Some(6) {
+            break;
+        }
+        assert!(Instant::now() < end, "{now}");
+    }
+    drop(server);
+    let brought = cli.assets().len();
+    assert!((1..302).contains(&brought), "killed too early or too late: {brought}");
+    brought
+}
+
+#[test]
+fn an_import_cut_short_by_a_restart_goes_on_by_itself_and_brings_each_photo_once() {
+    let cli = Cli::new();
+    let export = takeout(&cli);
+    let brought = cut_short(&cli, &export);
+    // Nobody asks for anything: the server only starts.
+    let (server, admin) = again(&cli);
+    let done = ended(&server, &admin);
+    assert_eq!((&done["apply"], &done["resumed"]), (&json!(true), &json!(true)), "{done}");
+    assert_eq!(done["report"]["stopped"], Value::Null, "{done}");
+    let files = &done["report"]["files"];
+    assert_eq!(files["new"], 302 - brought, "{done}");
+    assert_eq!(cli_assets_of(&server, &admin), 302);
+    let albums = server
+        .request("/api/v1/libraries/family/albums", &[("Cookie", &admin)])
+        .json();
+    assert_eq!(albums["albums"].as_array().unwrap().len(), 1, "{albums}");
+    assert_eq!(albums["albums"][0]["count"], 302, "{albums}");
+    drop(server);
+    assert_eq!(cli.assets().len(), 302);
+
+    // It has ended: the next start tells how, and runs nothing.
+    let (server, admin) = again(&cli);
+    let now = status(&server, &admin);
+    assert!(now.get("running").is_none(), "{now}");
+    assert_eq!(now["last"], done);
+}
+
+fn cli_assets_of(server: &Server, admin: &str) -> u64 {
+    let libraries = server.request("/api/admin/server", &[("Cookie", admin)]).json()["libraries"].clone();
+    let family = libraries.as_array().unwrap().iter().find(|one| one["slug"] == "family");
+    family.unwrap()["assets"].as_u64().unwrap()
+}
+
+#[test]
+fn an_import_a_person_stopped_waits_for_them_after_a_restart() {
+    let cli = Cli::new();
+    let export = takeout(&cli);
+    more(&export, 10..310);
+    drop(start(&cli));
+    let (server, admin) = again(&cli);
+    assert_eq!(ask(&server, &admin, &export, true, Some(PASSWORD)).status, 202);
+    let stop = server.post(&format!("{MOVE}/stop"), "{}", &[("Cookie", &admin)]);
+    assert_eq!(stop.status, 202);
+    let stopped = ended(&server, &admin);
+    assert_eq!(stopped["stop_asked"], true);
+    drop(server);
+    let there = cli.assets().len();
+    let (server, admin) = again(&cli);
+    let now = status(&server, &admin);
+    assert!(now.get("running").is_none(), "{now}");
+    assert_eq!(now["last"], stopped);
+    // Going on needs no password, as before the restart.
+    assert_eq!(ask(&server, &admin, &export, true, None).status, 202);
+    let done = ended(&server, &admin);
+    assert_eq!(done["report"]["files"]["new"], 302 - there, "{done}");
+    assert!(
+        done["run"].as_u64() > stopped["run"].as_u64(),
+        "the page tells them apart: {done}"
+    );
+}
+
+#[test]
+fn an_import_whose_folder_is_gone_after_a_restart_says_so_and_can_be_tried_again() {
+    let cli = Cli::new();
+    let export = takeout(&cli);
+    let brought = cut_short(&cli, &export);
+    let away = cli.dir.path().join("away");
+    std::fs::rename(&export, &away).unwrap();
+    // Not there at all, and there but empty: a disk that is not mounted looks like either.
+    for empty in [false, true] {
+        if empty {
+            std::fs::create_dir(&export).unwrap();
+        }
+        let (server, admin) = again(&cli);
+        if empty {
+            assert_eq!(ask(&server, &admin, &export, true, None).status, 202);
+        }
+        let last = ended(&server, &admin);
+        let said = last.get("failed").or(last.get("refused"));
+        assert!(said.is_some_and(|why| !why.as_str().unwrap().is_empty()), "{last}");
+        assert_eq!(cli_assets_of(&server, &admin), brought as u64);
+    }
+    std::fs::remove_dir(&export).unwrap();
+    std::fs::rename(&away, &export).unwrap();
+    let (server, admin) = again(&cli);
+    assert_eq!(ask(&server, &admin, &export, true, None).status, 202);
+    assert_eq!(ended(&server, &admin)["report"]["files"]["new"], 302 - brought);
+}
+
+#[test]
+fn an_import_that_goes_on_in_an_empty_folder_failed_and_was_not_refused() {
+    let cli = Cli::new();
+    let export = takeout(&cli);
+    cut_short(&cli, &export);
+    std::fs::remove_dir_all(&export).unwrap();
+    std::fs::create_dir(&export).unwrap();
+    let (server, admin) = again(&cli);
+    let last = ended(&server, &admin);
+    // The page offers to try again after a failure only.
+    assert!(last["failed"].is_string() && last.get("refused").is_none(), "{last}");
+}
+
+#[test]
+fn an_import_that_ends_the_server_each_time_waits_for_a_person_in_the_end() {
+    let cli = Cli::new();
+    let export = takeout(&cli);
+    cut_short(&cli, &export);
+    let kept = cli.data().join("db/moving.json");
+    let tries = |n: u32| {
+        let mut record: Value = serde_json::from_slice(&std::fs::read(&kept).unwrap()).unwrap();
+        assert_eq!(record["going"]["tries"], 0, "{record}");
+        record["going"]["tries"] = n.into();
+        std::fs::write(&kept, record.to_string()).unwrap();
+    };
+    tries(3);
+    let before = cli.assets().len();
+    let (server, admin) = again(&cli);
+    let last = ended(&server, &admin);
+    assert!(last["failed"].as_str().unwrap().contains("3 times"), "{last}");
+    assert_eq!(cli_assets_of(&server, &admin), before as u64);
+    assert_eq!(ask(&server, &admin, &export, true, None).status, 202);
+    assert_eq!(ended(&server, &admin)["report"]["stopped"], Value::Null);
+}
+
+#[test]
+fn a_server_started_again_without_login_starts_no_import_for_whoever_reaches_it() {
+    let cli = Cli::new();
+    let export = takeout(&cli);
+    let (server, admin) = start(&cli);
+    assert_eq!(ask(&server, &admin, &export, true, Some(PASSWORD)).status, 202);
+    ended(&server, &admin);
+    drop(server);
+    let tuned = [("FOTELA_DEBUG_TUNING", OsStr::new(TUNED))];
+    let server = Server::start_plain_args(&cli, &["--no-login"], &tuned).0;
+    for apply in [false, true] {
+        assert_eq!(ask(&server, "", &export, apply, None).status, 400);
+        assert_eq!(ask(&server, "", &export, apply, Some(PASSWORD)).status, 403);
+    }
+}
+
+#[test]
+fn a_kept_import_that_cannot_be_read_is_none_and_the_server_starts() {
+    let cli = Cli::new();
+    let export = takeout(&cli);
+    drop(start(&cli));
+    for bytes in [&b"{"[..], b"{\"version\":99,\"runs\":4}", b""] {
+        std::fs::write(cli.data().join("db/moving.json"), bytes).unwrap();
+        let (server, admin) = again(&cli);
+        let now = status(&server, &admin);
+        assert!(now.get("running").is_none() && now.get("last").is_none(), "{now}");
+        assert_eq!(
+            ask(&server, &admin, &export, false, None).status,
+            400,
+            "the password is asked"
+        );
+    }
+}
+
 /// Restic, or `None` after saying that this was not tested.
 fn restic() -> Option<PathBuf> {
     let found = std::env::var_os("FOTELA_BACKUP_TOOL_DIR")
