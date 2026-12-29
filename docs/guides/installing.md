@@ -215,9 +215,17 @@ An administrator who forgot their password stops the container and sets a new on
   new ones are found by search once a [photo worker](#photo-workers) has given them their vectors.
   [Several households on one server](#several-households-on-one-server) sets up both.
 
-A tag `v<version>` pushes `:<version>`, and `:latest` unless the version is a prerelease. This
-happens when the tag is pushed, before a person publishes the draft release. The package is public
-since 2026-12-19.
+**Which version.** The word after the colon says it:
+
+| Image | What it is |
+| --- | --- |
+| `ghcr.io/fotela-app/fotela:latest` | The newest finished release |
+| `ghcr.io/fotela-app/fotela:rc` | The newest release candidate, or the finished release once that is out. For a server to try things on, not for the only copy of your photos: no test checks that one can go back to the version before |
+| `ghcr.io/fotela-app/fotela:<version>` | That version and no other, for example `0.1.0`. It never changes, so Docker and Unraid find no update for it |
+
+A tag `v<version>` pushes `:<version>`, and then moves `:latest` and `:rc` to it where they are due;
+neither goes back to an older version (`scripts/image-labels.sh`). This happens when the tag is pushed,
+before a person publishes the draft release. The package is public since 2026-12-19.
 
 `scripts/test-container.sh <image>` starts an image in each of these ways and checks what it makes, prints and refuses.
 `release.yml` runs it on the image it has built, before one is pushed.

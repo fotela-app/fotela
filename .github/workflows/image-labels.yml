@@ -1,0 +1,53 @@
+name: image labels
+
+# Moves the labels of the Docker image, `latest` and `rc`, to a version that is already pushed.
+# Which of them it gets, and that none goes back, is decided by scripts/image-labels.sh.
+# release.yml calls this for each tag; by hand it does the same once more, for example when a
+# label could not be moved then:
+#
+#   gh workflow run image-labels.yml --ref main -f version=0.2.0
+on:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      version:
+        description: A version whose image is there already, without the v
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+# Not two at once: each looks at all the tags, and the last to write would decide.
+concurrency:
+  group: image-labels
+
+jobs:
+  move:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ inputs.version }}
+      IMAGE: ghcr.io/${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - run: |
+          git ls-remote --refs --tags origin 'v*' | sed 's,.*refs/tags/,,' > "$RUNNER_TEMP/tags"
+          labels=$(scripts/image-labels.sh "$VERSION" < "$RUNNER_TEMP/tags")
+          [ -n "$labels" ] || { echo "::notice::$VERSION gets no label: it has no tag, is a beta, or a newer version has them"; exit 0; }
+          for label in $labels; do
+            docker buildx imagetools create --tag "$IMAGE:$label" "$IMAGE:$VERSION"
+            echo "::notice::$label is $VERSION now"
+          done

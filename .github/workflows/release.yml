@@ -211,7 +211,7 @@ jobs:
   # Debian (docker/Dockerfile). Nothing is compiled, so arm64 needs only the
   # emulator for the Dockerfile's one RUN. A tag pushes it to ghcr.io; any
   # other run builds both platforms and checks the amd64 one, pushing nothing.
-  # It does not wait for macOS, of which nothing is in it; `latest` does.
+  # It does not wait for macOS, of which nothing is in it; the labels do.
   image:
     needs: [version, build-linux, deny]
     runs-on: ubuntu-24.04
@@ -278,25 +278,16 @@ jobs:
           docker buildx build --platform linux/amd64,linux/arm64 \
             --build-arg VERSION="$VERSION" -f docker/Dockerfile "$@" image
 
-  # What everybody gets who names no version: only when every platform's archive is good, and never
-  # a prerelease.
-  latest:
-    if: github.ref_type == 'tag' && !contains(needs.version.outputs.version, '-')
+  # `latest` and `rc`, for whoever names no version: only when every platform's archive is good.
+  labels:
+    if: github.ref_type == 'tag'
     needs: [version, image, build-macos]
-    runs-on: ubuntu-24.04
     permissions:
+      contents: read
       packages: write
-    env:
-      VERSION: ${{ needs.version.outputs.version }}
-      IMAGE: ghcr.io/${{ github.repository }}
-    steps:
-      - uses: docker/setup-buildx-action@v4
-      - uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
-      - run: docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE:$VERSION"
+    uses: ./.github/workflows/image-labels.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
 
   # Only for a tag: a draft release, which a person reads and publishes.
   publish:
