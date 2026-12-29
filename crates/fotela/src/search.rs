@@ -1919,18 +1919,23 @@ async fn save_for(app: &Arc<App>, change: impl FnOnce(&mut Settings) + Send + 's
 /// Where search stands: ready or why not, the pack chosen, the speed.
 fn standing(app: &App) -> serde_json::Value {
     let desk = &app.search;
+    // Being checked, or about to be: the answer changes without anyone asking for anything. Read in
+    // the order it goes: asked for, under way, and only then what came of it. The other way round,
+    // a check that ends in between would be in neither, and the page would stop reading again.
+    let checking =
+        desk.recheck.load(Ordering::SeqCst) || desk.checking.load(Ordering::SeqCst) || matches!(desk.engine(), Engine::Checking);
+    let ready = desk.ready();
     let settings = desk.settings();
     let mut body = serde_json::json!({
-        "ready": desk.ready().is_ok(),
+        "ready": ready.is_ok(),
         "model": settings.pack(),
         "speed": settings.speed.name(),
         "max_characters": desk.max_query(),
     });
-    if let Err(why) = desk.ready() {
+    if let Err(why) = ready {
         body["reason"] = why.into();
     }
-    // Being checked, or about to be: the answer changes without anyone asking for anything.
-    if matches!(desk.engine(), Engine::Checking) || desk.checking.load(Ordering::SeqCst) || desk.recheck.load(Ordering::SeqCst) {
+    if checking {
         body["checking"] = true.into();
     }
     body
@@ -2142,7 +2147,22 @@ pub(crate) async fn model(State(app): State<Arc<App>>) -> Result<Response, Failu
 
 fn admin_state(app: &App) -> serde_json::Value {
     let desk = &app.search;
+    // Before `standing`: a download asks for the check before it goes, so one that ends in between
+    // is still said to be under way here, or the check is there.
+    let (running, failed) = {
+        let download = desk.download.lock().unwrap_or_else(|p| p.into_inner());
+        let running =
+            (download.running.as_ref()).map(|r| serde_json::json!({ "model": r.model, "done": r.done, "total": r.total }));
+        let failed = (download.failed.as_ref()).map(|(model, reason)| serde_json::json!({ "model": model, "reason": reason }));
+        (running, failed)
+    };
     let mut body = standing(app);
+    if let Some(running) = running {
+        body["download"] = running;
+    }
+    if let Some(failed) = failed {
+        body["download_failed"] = failed;
+    }
     if let Ok(side) = desk.ready() {
         body["identity"] = side.identity().into();
         body["serving"] = side.pack.as_str().into();
@@ -2198,15 +2218,6 @@ fn admin_state(app: &App) -> serde_json::Value {
         body["workers"] = true.into();
     }
     body["speeds"] = Speed::ALL.iter().map(|s| s.name()).collect();
-    {
-        let download = desk.download.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(running) = &download.running {
-            body["download"] = serde_json::json!({ "model": running.model, "done": running.done, "total": running.total });
-        }
-        if let Some((model, reason)) = &download.failed {
-            body["download_failed"] = serde_json::json!({ "model": model, "reason": reason });
-        }
-    }
     // Never the token.
     body["helper"] = match (&desk.operator, desk.settings().helper) {
         (Some(operator), _) => serde_json::json!({ "where": "remote", "address": operator.address, "operator": true }),
@@ -3383,9 +3394,8 @@ while (my $line = <STDIN>) {
             std::thread::sleep(Duration::from_millis(2));
         }
         w.serving("eg2q8-1");
-        let model = w.model();
+        let model = w.until("the check to be over", |m| m.get("checking").is_none());
         assert_eq!(model["ready"], true, "{model}");
-        assert!(model.get("checking").is_none(), "{model}");
         assert!(model.get("switch").is_none(), "{model}");
         assert_eq!(w.downloads(), "eg2q8\n");
         assert_eq!(w.search("").0, 200);

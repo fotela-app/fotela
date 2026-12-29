@@ -26,7 +26,7 @@ The user agreed to these rules on 2026-12-12.
 - **`Cargo.toml`** (`[workspace.package] version`) holds it. Every crate of the workspace takes it,
   so `fotela`, `fotela-raw` and `fotela-faces` say the same number. `fotela --version` prints it.
 - **The tag** `v<version>` makes a release. `release.yml` refuses a tag that differs from
-  `Cargo.toml`.
+  `Cargo.toml`, and one whose code was not [tested in full](../guides/ci-and-releases.md).
 - **The archives** are named `fotela-<version>-<target>`. The Docker image is tagged
   `:<version>`.
 - **The Mac app** gets it from `scripts/build-mac-app.sh <version>`, which refuses a version

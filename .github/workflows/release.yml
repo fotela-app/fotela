@@ -21,6 +21,8 @@ on:
       - docker/Dockerfile
       - docker/fotela-start
       - scripts/test-container.sh
+      - scripts/test-shipped.sh
+      - scripts/release-tested.sh
   workflow_dispatch:
 
 permissions:
@@ -33,12 +35,24 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # A tag goes on only when everything was tested on this code before
+  # (scripts/release-tested.sh): the builds below test what ships, not all of
+  # fotela once more.
   version:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      # To ask what was tested.
+      actions: read
     outputs:
       version: ${{ steps.decide.outputs.version }}
+      image_only: ${{ steps.what.outputs.image_only }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          # The parent as well: a pull request's checkout is its merge, whose first parent is
+          # the base, and a candidate's tag is one commit after what was tested.
+          fetch-depth: 2
       - id: decide
         run: |
           crate=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
@@ -53,6 +67,23 @@ jobs:
             version=$crate-dev.$(git rev-parse --short=7 HEAD)
           fi
           echo "version=$version" | tee -a "$GITHUB_OUTPUT"
+      - if: github.ref_type == 'tag'
+        name: was everything tested on this code
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release-tested.sh || { echo "::error::not everything was tested on this code; the lines above say what to do"; exit 1; }
+      # Anything but a plain `true` builds and tests all there is.
+      - id: what
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          image_only=false
+          if [ "$EVENT" = pull_request ]; then
+            git -c core.quotePath=false diff --name-only --no-renames HEAD^1 HEAD >"$RUNNER_TEMP/changed"
+            cat "$RUNNER_TEMP/changed"
+            image_only=$(sh scripts/ci-changes.sh <"$RUNNER_TEMP/changed" | sed -n 's/^image_only=//p')
+          fi
+          echo "image_only=$image_only" | tee -a "$GITHUB_OUTPUT"
 
   # The page is built once and embedded by every build below.
   web:
@@ -88,8 +119,9 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
 
   # Each archive is built on the platform it is for (nothing is
-  # cross-compiled), then unpacked and checked as a person would get it.
-  build:
+  # cross-compiled), then unpacked and checked as a person would get it. macOS has a job of its
+  # own, with the same steps, so that the image waits for Linux alone: GitHub is often short of Macs.
+  build-linux:
     name: build (${{ matrix.target }})
     needs: [version, web]
     strategy:
@@ -102,16 +134,14 @@ jobs:
             runs-on: ubuntu-22.04
           - target: linux-arm64
             runs-on: ubuntu-22.04-arm
-          - target: macos-arm64
-            runs-on: macos-15
     runs-on: ${{ matrix.runs-on }}
-    env:
+    env: &archive-env
       VERSION: ${{ needs.version.outputs.version }}
       TARGET: ${{ matrix.target }}
       FOTELA_REQUIRE_WEB: 1
       # The oldest macOS the archive runs on, for Rust and the C decoders alike.
       MACOSX_DEPLOYMENT_TARGET: "13.0"
-    steps:
+    steps: &archive-steps
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/download-artifact@v8
@@ -143,39 +173,47 @@ jobs:
           FOTELA_FACE_MODELS_WORK: ${{ github.workspace }}/face-models-work
       - name: check the archive as shipped
         run: python3 -I scripts/check-release.py "dist/fotela-$VERSION-$TARGET.tar.gz" "$VERSION"
-      # The whole test suite once more, with the decoders, the RAW helper, the
-      # face helper, restic and, on Linux, the photo worker taken from the folder
-      # that ships: each must be found working.
-      - name: test with the shipped helpers
-        run: |
-          shipped=$PWD/dist/fotela-$VERSION-$TARGET
-          if [ "$RUNNER_OS" = Linux ]; then export FOTELA_WORKER_DIR="$shipped" FOTELA_TEST_WORKER=works; fi
-          FOTELA_HEIF_DIR=$shipped/fotela-heif \
-          FOTELA_VIDEO_DIR=$shipped/fotela-video \
-          FOTELA_RAW_DIR=$shipped \
-          FOTELA_BACKUP_TOOL_DIR=$shipped/fotela-backup \
-          FOTELA_FACES_DIR=$shipped \
-          FOTELA_SEARCH_DIR=$shipped \
-          FOTELA_TEST_HEIF=included=works \
-          FOTELA_TEST_VIDEO=included=works \
-          FOTELA_TEST_RAW=works \
-          FOTELA_TEST_BACKUP=works \
-          FOTELA_TEST_FACES=sface=works \
-          FOTELA_TEST_WEB=works \
-            cargo test --release --locked --workspace --no-fail-fast
       - uses: actions/upload-artifact@v7
         with:
           name: fotela-${{ matrix.target }}
           path: dist/fotela-${{ env.VERSION }}-${{ matrix.target }}.tar.gz
           if-no-files-found: error
+          # A second attempt, after a test failed, puts its own in the place of the first.
+          overwrite: true
           retention-days: 7
+      # The tests of the decoders, the RAW, face and search helpers, restic and,
+      # on Linux, the photo worker, with each taken from the folder that ships:
+      # it must be found working. All of fotela's tests ran before (`version`).
+      # The archive is put away first: the test tool is not part of what ships and does not get near
+      # it. What follows takes it only when this job passed.
+      - if: needs.version.outputs.image_only != 'true'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - name: test with the shipped helpers
+        if: needs.version.outputs.image_only != 'true'
+        run: scripts/test-shipped.sh "dist/fotela-$VERSION-$TARGET"
+
+  build-macos:
+    name: build (${{ matrix.target }})
+    needs: [version, web]
+    if: needs.version.outputs.image_only != 'true'
+    strategy:
+      matrix:
+        include:
+          - target: macos-arm64
+            runs-on: macos-15
+    runs-on: ${{ matrix.runs-on }}
+    env: *archive-env
+    steps: *archive-steps
 
   # The container image: the two Linux archives checked above, unpacked onto
   # Debian (docker/Dockerfile). Nothing is compiled, so arm64 needs only the
   # emulator for the Dockerfile's one RUN. A tag pushes it to ghcr.io; any
   # other run builds both platforms and checks the amd64 one, pushing nothing.
+  # It does not wait for macOS, of which nothing is in it; `latest` does.
   image:
-    needs: [version, build, deny]
+    needs: [version, build-linux, deny]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -236,16 +274,34 @@ jobs:
       - name: build both platforms; push on a tag
         run: |
           set -- --tag "$IMAGE:$VERSION"
-          # A prerelease never becomes latest.
-          case $VERSION in *-*) ;; *) set -- "$@" --tag "$IMAGE:latest" ;; esac
           if [ "$GITHUB_REF_TYPE" = tag ]; then set -- "$@" --push; fi
           docker buildx build --platform linux/amd64,linux/arm64 \
             --build-arg VERSION="$VERSION" -f docker/Dockerfile "$@" image
 
+  # What everybody gets who names no version: only when every platform's archive is good, and never
+  # a prerelease.
+  latest:
+    if: github.ref_type == 'tag' && !contains(needs.version.outputs.version, '-')
+    needs: [version, image, build-macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      IMAGE: ghcr.io/${{ github.repository }}
+    steps:
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - run: docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE:$VERSION"
+
   # Only for a tag: a draft release, which a person reads and publishes.
   publish:
     if: github.ref_type == 'tag'
-    needs: [version, build, deny]
+    needs: [version, build-linux, build-macos, deny]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

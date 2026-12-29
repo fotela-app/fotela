@@ -13,7 +13,7 @@ The encrypted mode differs by platform: meant for Linux; on macOS for trying out
 
 OpenSpec change `windows-and-linux-verification` (2026-11-28). The aim is that problems on a platform are found by tests, and not by the first family member who uses fotela on Windows.
 
-Since 2026-12-11 fotela has no Windows release and none is planned: on Windows it runs in Docker. CI tests Linux (x86_64 and arm64) on every change, and macOS and Windows weekly and when a run is asked for by hand ([CI and releases](../guides/ci-and-releases.md)); every release tests the macOS archive in full. The Windows tests below are kept, so that a Windows build stays possible. This section records which tests were written, what they found, and what is still not verified.
+Since 2026-12-11 fotela has no Windows release and none is planned: on Windows it runs in Docker. CI tests Linux (x86_64 and arm64) on every change, and macOS and Windows weekly and when a run is asked for by hand ([CI and releases](../guides/ci-and-releases.md)); every release needs one such run on its code. The Windows tests below are kept, so that a Windows build stays possible. This section records which tests were written, what they found, and what is still not verified.
 
 ### 25.1 The tests that were added
 

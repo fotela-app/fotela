@@ -45,7 +45,10 @@ fn every_test_and_file_the_profiles_name_is_there() {
     let profiles = std::fs::read_to_string(crates.join("../.config/nextest.toml")).unwrap();
     let source = |file: &str| {
         let of = |package: &str| std::fs::read_to_string(crates.join(package).join(format!("tests/{file}.rs")));
-        [of("fotela"), of("fotela-core")].into_iter().flatten().collect::<String>()
+        [of("fotela"), of("fotela-core"), of("fotela-store")]
+            .into_iter()
+            .flatten()
+            .collect::<String>()
     };
     let mut seen = 0;
     for named in profiles.split("test(=").skip(1) {
@@ -65,4 +68,45 @@ fn every_test_and_file_the_profiles_name_is_there() {
         }
     }
     assert!(seen > 80, "only {seen} names seen: is the filter written in another way now?");
+}
+
+/// Nothing but a release has the decoders and the face models, and it runs only the `shipped` profile:
+/// a file of tests that asks for one of them and is not named there would never be run with it.
+#[test]
+fn every_file_that_asks_for_a_decoder_is_run_with_the_programs_that_ship() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let profiles = std::fs::read_to_string(crates.join("../.config/nextest.toml")).unwrap();
+    let shipped = profiles
+        .split("[profile.shipped]")
+        .nth(1)
+        .unwrap()
+        .split("[profile.")
+        .next()
+        .unwrap();
+    let mut seen = 0;
+    for package in ["fotela", "fotela-core", "fotela-store", "fotela-raw", "fotela-sources"] {
+        let program = format!("binary_id({package}::integration) & test(/^(");
+        let named: Vec<_> = shipped
+            .split(&program)
+            .skip(1)
+            .flat_map(|rest| rest.split(')').next().unwrap().split('|'))
+            .collect();
+        for file in std::fs::read_dir(crates.join(package).join("tests")).unwrap() {
+            let file = file.unwrap().path();
+            let stem = file.file_stem().unwrap().to_str().unwrap();
+            if file.extension().is_none_or(|e| e != "rs") || stem == "test_programs" {
+                continue;
+            }
+            let source = std::fs::read_to_string(&file).unwrap();
+            let asks = ["HEIF", "VIDEO", "RAW", "FACES", "WORKER"];
+            if asks.iter().any(|what| source.contains(&format!("FOTELA_TEST_{what}"))) {
+                assert!(named.contains(&stem), "{}: not in the `shipped` profile", file.display());
+                seen += 1;
+            }
+        }
+    }
+    assert!(
+        seen > 5,
+        "only {seen} files ask for a decoder: is it asked for in another way now?"
+    );
 }

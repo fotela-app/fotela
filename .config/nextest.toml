@@ -18,6 +18,7 @@ filter = """
       test(=console::while_a_scan_of_many_files_runs_page_writes_are_answered_within_a_second)
     | test(=backup_serve::while_a_backup_runs_writes_and_reads_are_answered_and_imports_go_on_and_the_copy_is_whole)
     | test(=lease::ctrl_c_then_restart_opens_in_under_two_seconds)
+    | test(=login::a_session_idle_too_long_is_gone_after_a_restart)
     | test(=lease::without_flock_a_killed_server_is_taken_over_after_one_lifetime)
     | test(=lease::without_flock_a_second_serve_is_refused_within_one_heartbeat_by_the_lease_alone)
     | test(=sign_in::a_phone_approves_and_the_waiting_browser_gets_a_session_at_once)))
@@ -39,6 +40,23 @@ fail-fast = false
 slow-timeout = { period = "60s", terminate-after = 10 }
 # A test's output is printed when it fails, and at the end again.
 failure-output = "immediate-final"
+
+# scripts/test-shipped.sh: the tests of the programs in a release, with each taken from there. First
+# all that need the decoders, the RAW helper or the face models (ci.yml has none of these but the RAW
+# helper, so they prove something here only); then the photo worker's; then restic: that it is spoken
+# to rightly, a backup, and a restore. The other tests of the backup, half an hour of them on a Mac's
+# runner, are left to ci.yml, whose restic is the same file by its checksum.
+# crates/fotela/tests/test_programs.rs fails when a file that asks for a decoder is not named.
+[profile.shipped]
+fail-fast = false
+slow-timeout = { period = "60s", terminate-after = 10 }
+failure-output = "immediate-final"
+default-filter = """
+binary_id(/^fotela-(media|worker)($|::)/)
+| (binary_id(fotela-store::integration) & test(/^(restic)::/))
+| (binary_id(fotela-core::integration) & test(/^(encrypted|face_detection|view)::/))
+| (binary_id(fotela::integration) & test(/^(backup_cli|backup_restore|copy|encrypted|faces|serve|workers)::/))
+"""
 
 # With FOTELA_TEST_ENCRYPTED=1: the tests that an encrypted data directory can
 # make a difference to, on one. First the files of which every test holds there;
