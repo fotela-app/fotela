@@ -39,6 +39,8 @@ export const NEVER_SEEN_HERE: Record<string, string> = {
   "asset.files.name": "every sample file was imported with a name",
   "migrateState.last.failed": "only a library that cannot be written ends so; the Rust tests do",
   "migrateState.last.free": "every system the walk runs on says how much is free",
+  "migrateState.last.resumed": "only an import the server was killed during ends so; the Rust tests kill one",
+  "migrateState.running.resumed": "only an import the server was killed during runs so; the Rust tests kill one",
   "backup.dir": "no backup folder is set in the samples, and the contract sets none",
   "backup.password": "no backup folder is set in the samples",
   "backup.external": "no backup folder is set in the samples",
