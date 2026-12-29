@@ -299,8 +299,8 @@ describe("the states", () => {
     expect(screen.queryByText(/Something went wrong!/)).toBeNull();
   });
 
-  it("says that nothing can be changed for now while the server is look only, and not otherwise", async () => {
-    const line = "This library can be looked at and downloaded. Nothing can be changed for now.";
+  it("says that the library is view-only while the server is look only, and not otherwise", async () => {
+    const line = "This library is view-only. You can view and download photos and videos, but you cannot make changes.";
     const now = world();
     const { client } = open("/photos/family", now);
     await screen.findByText(/timeline family/);
