@@ -212,6 +212,7 @@ export function Underway({
             )}
           </p>
         </div>
+        {running.resumed === true ? <p>{t("moving.resumed")}</p> : null}
         {refusal}
       </StatusCard>
       {running.apply ? <p className="px-1 text-xs text-muted">{t("moving.meanwhile")}</p> : <p className="px-1 text-xs text-muted">{t("moving.leave")}</p>}
@@ -447,6 +448,7 @@ export function Ended({
         <Said>{report.stopped}</Said>
       </p>
     );
+  const resumed = last.resumed === true ? <p className="text-sm text-muted">{t("moving.resumedFoot")}</p> : null;
   if (report.stopped !== null && report.applied) {
     return (
       <>
@@ -464,6 +466,7 @@ export function Ended({
         >
           {why}
           {refusal}
+          {resumed}
         </StatusCard>
         {report.files.new + report.files.not_reached > 0 ? (
           <Group title={t("moving.soFar")} foot={t("moving.soFarFoot")}>
@@ -551,6 +554,7 @@ export function Ended({
         }
       >
         {refusal}
+        {resumed}
       </StatusCard>
       <WorthALook report={report} library={last.library} />
       <ComesAlong report={report} />

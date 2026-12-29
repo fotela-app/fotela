@@ -250,6 +250,26 @@ describe("moving a library from another service", () => {
     expect(sent).toEqual([{ url: "/api/admin/migrate/stop", method: "POST", body: {} }]);
   });
 
+  it("says that an import went on after a restart, while it runs and at its end, and of no other", async () => {
+    const RUNS = /^The server restarted, and the import goes on\./;
+    const ENDED = /^The server restarted during this import\./;
+    const importing = { apply: true, progress: { step: "files", done: 1, total: 9 } };
+    for (const resumed of [false, true]) {
+      const more = resumed ? { resumed } : {};
+      const shown = resumed ? 1 : 0;
+      open({ running: running({ ...importing, ...more }) });
+      await screen.findByText("1 of 9 photos and videos");
+      expect(main().queryAllByText(RUNS)).toHaveLength(shown);
+      cleanup();
+      for (const stopped of [null, "the disk is full"]) {
+        open({ last: ran({ apply: true, ...more, report: report({ applied: true, stopped }) }) });
+        await screen.findByText(stopped === null ? "25 photos and videos came in" : "Stopped before it was through");
+        expect(main().queryAllByText(ENDED)).toHaveLength(shown);
+        cleanup();
+      }
+    }
+  });
+
   it("goes on with an import a person stopped, saying no reason", async () => {
     const stopped = report({ applied: true, stopped: "stopped" }, { new: 3120, not_reached: 6084 });
     const { sent } = open({ last: ran({ apply: true, stop_asked: true, report: stopped }) }, { [POST]: accepted });

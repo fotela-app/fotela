@@ -118,11 +118,15 @@ The title and the date of the album file identify an album, so two folders that 
 | `POST /api/admin/migrate/stop` | `{}` | 202 `{}`; 409 when nothing runs |
 
 - **Starting.** `folder` is an absolute path; unknown keys are refused. The folder is checked as the command checks it. A folder that is refused, an unknown library and an external one are 400 with a sentence.
-- **The password** is asked again, as for a watched folder, because the server reads files outside the data directory (`login::password_again`; a person whom a [sign-in service](outside-sign-in.md) signs in has signed in there again instead). It is not asked for the source, folder and library of the last run since the server started: the import after its check, or going on after a stop. With login off, only that last run can be started again, and there is none, so nothing can be moved in.
-- **`running`** has `run` (a number counted since the server started, by which one run is told from the next), the `source`, `folder`, `library`, `apply`, `started`, `stopping`, `bytes_read` and `progress` (`step`, `done`, `total`; 0 while the total is not known).
-- **`last`** has the same up to `started`, `finished`, `stop_asked`, `free` (bytes free on the disk of the data directory when it ended, left out where the computer is hidden: [fixed settings](fixed-settings.md)), and one of `report`, `refused` (the folder is not the service's export) and `failed`. In the report the lists of names (`notes`, `albums.new`, `files.not_a_photo`, `files.unreadable`) are `{"count", "first"}`, with at most 100 names. `last` is kept in memory only.
+- **The password** is asked again, as for a watched folder, because the server reads files outside the data directory (`login::password_again`; a person whom a [sign-in service](outside-sign-in.md) signs in has signed in there again instead). It is not asked for the source, folder and library of the last run: the import after its check, or going on after a stop, also when the server was restarted in between. With login off there is no password to ask, and a run from before the server started does not count, so nobody can have anything moved in.
+- **`running`** has `run` (a number by which one run is told from the next), the `source`, `folder`, `library`, `apply`, `started`, `stopping`, `bytes_read` `progress` (`step`, `done`, `total`; 0 while the total is not known), and `resumed: true` when it went on after a restart.
+- **`last`** has the same up to `started`, `finished`, `stop_asked`, `free` (bytes free on the disk of the data directory when it ended, left out where the computer is hidden: [fixed settings](fixed-settings.md)), and one of `report`, `refused` (the folder is not the service's export) and `failed`. In the report the lists of names (`notes`, `albums.new`, `files.not_a_photo`, `files.unreadable`) are `{"count", "first"}`, with at most 100 names. `resumed: true` says that the import went on after a restart: its report counts from there, and what came in before counts as already there.
 - **Stopping** reaches into a file. The importer gets the source in a wrapper: its reader counts the bytes, and once Stop was asked it breaks off and the source says it is gone. So the file it was at counts as not reached, and one long video does not hold up the stop.
-- **When `serve` ends**, the run ends with it. Running it again brings what is missing.
+- **When `serve` ends**, an import goes on by itself at the next start (`moving::go_on`), without a person or a password: it was allowed when it began. A check does not; it is quick. `db/moving.json` ([on-disk format](../reference/on-disk-format.md)) holds the import that has begun and how the last run ended. It is written when an import begins and when a run ends, never on the way out, because on a local disk a signal ends the process at once.
+  - It holds no place in the export. The run begins at the first photo and compares again, by content, what is in already. That reads those files again and copies none of them.
+  - An import does not go on once a person stopped it, or once it ended by itself (through, no room, trouble).
+  - When it cannot go on (the folder is away, the library is gone, the operator has fixed the folders), that is how it ended: `failed`, with why, and the page offers to try again. An empty folder counts as that too, and not as `refused`, since a disk that is not mounted looks like one.
+  - After three starts in a row where it did not last a minute, it waits for a person, so that an import that ends the server cannot keep it from running.
 - **Trouble** with a source, a panic in it included, ends the run and never the writer.
 
 ## Adding a source
@@ -132,7 +136,7 @@ The title and the date of the album file identify an album, so two folders that 
 ## Not done, not verified
 
 - `fotela migrate` and the routes have been run on made-up exports only.
-- The importer keeps no digests of what it has read, so a second run reads again the files that the library has.
+- The importer keeps no digests of what it has read, so a second run, and one that goes on after a restart, reads again the files that the library has.
 - A source cannot take options, give faces, or read over HTTP.
 - Apart from made-up photos, it has been tried on one real, older Takeout, on macOS, by calling the importer directly: a check of the whole of it, and an import of some of its folders. A real export has not been imported inside `serve`, nor stopped half way.
 - A check does not know which videos and pictures fotela does not support (`.mpg`, `.mts` and `.wmv` videos, for example): it counts them as new. The import then lists each one as not imported.

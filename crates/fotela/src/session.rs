@@ -25,7 +25,7 @@ const SAVE_EVERY_MS: u64 = 60_000;
 const FILE_VERSION: u32 = 1;
 
 /// The kept file, as the two things done to it. The caller builds it from the instance's
-/// `SessionsFile`, so that nothing here knows a path.
+/// `KeptFile`, so that nothing here knows a path.
 type Read = Box<dyn Fn() -> Result<Option<Vec<u8>>, String> + Send + Sync>;
 type Replace = Box<dyn Fn(&[u8]) -> Result<(), String> + Send + Sync>;
 
@@ -43,6 +43,14 @@ impl Kept {
             read: Box::new(read),
             replace: Box::new(replace),
         }
+    }
+
+    pub(crate) fn read(&self) -> Result<Option<Vec<u8>>, String> {
+        (self.read)()
+    }
+
+    pub(crate) fn replace(&self, bytes: &[u8]) -> Result<(), String> {
+        (self.replace)(bytes)
     }
 }
 

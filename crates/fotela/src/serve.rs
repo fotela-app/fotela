@@ -2311,6 +2311,13 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             crate::auth::now_ms(),
         ))
     };
+    let moves = {
+        let (read, replace) = (instance.moving_file(), instance.moving_file());
+        Arc::new(crate::moving::Moves::load(crate::session::Kept::new(
+            move || read.read().map_err(|e| e.to_string()),
+            move |bytes| replace.replace(bytes).map_err(|e| e.to_string()),
+        )))
+    };
     let search_folder = instance.search_folder();
     let search_helper = instance.search_helper_settings().map_err(std::io::Error::other)?;
     let workers = crate::workers::Workers::new(instance.worker_settings().map_err(std::io::Error::other)?, instance.tuning());
@@ -2418,7 +2425,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             libraries,
             backup,
             jobs,
-            moves: Default::default(),
+            moves,
             started,
             receiving,
             share: RwLock::new(share),
@@ -2464,6 +2471,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
         crate::faces::start(app.clone());
         crate::search::start(app.clone());
         crate::workers::start(&app);
+        crate::moving::go_on(app.clone());
         // Served until the process is stopped, on whichever listener it has then.
         std::future::pending::<std::io::Result<()>>().await
     });

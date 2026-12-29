@@ -115,9 +115,9 @@ describe("the page of one import from another service", () => {
     expect(back.map((one) => one.getAttribute("href"))).toEqual(["/admin/imports?library=family"]);
   });
 
-  it("says that nothing has been imported since the server started, with a link to Imports", async () => {
+  it("says that there is no import to show, with a link to Imports", async () => {
     const { router } = open(PAGE, {});
-    expect(await screen.findByRole("heading", { name: "Nothing has been imported since the server started." })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "There is no import to show." })).toBeTruthy();
     const links = main().getAllByRole("link", { name: "Imports" });
     fireEvent.click(links[links.length - 1]!);
     expect(await group()).toBeTruthy();

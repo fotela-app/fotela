@@ -25,7 +25,7 @@ A data directory is plaintext or encrypted as a whole. `Stores::sealed` holds a 
 
 The index, `db/index.db`, is not a sealed file but an encrypted database under the keyring's database key (`Keys::database_key`, `Stores::database_key`), see [the index](index.md#71-one-database-file).
 
-`Stores::sessions_file` and `Stores::search_folder` give out `db/sessions.json` and `db/models/settings.json`, sealed under the system key when the store is.
+`Stores::sessions_file`, `Stores::moving_file` and `Stores::search_folder` give out `db/sessions.json`, `db/moving.json` and `db/models/settings.json`, sealed under the system key when the store is.
 
 ## Opening one
 
@@ -123,7 +123,7 @@ The lines a command prints on a terminal still name files and libraries. They ar
 | A damaged original, sidecar or document | An error, never an empty answer. `StoreError::is_damage` tells it from a disk that fails: a document is then `Error::Damaged`, and a sidecar counts as one that does not parse, so `verify` reports it and the index is built from the others (`rebuild::read_sidecar`) |
 | A damaged thumbnail or face file | It is removed and counts as absent, so it is made again |
 | A search vector or its row that does not open | It is skipped, killed, and made again |
-| A damaged `db/sessions.json` or search settings | Read as if there were none |
+| A damaged `db/sessions.json`, `db/moving.json` or search settings | Read as if there were none |
 | The end of the newest segment torn by a crash | `journal_recover` cuts it off, as in plaintext; reading stops before it, and appending is refused until then |
 | Damage anywhere else in the journal | An error, and nothing is cut off |
 | A damaged copy of an original in a backup folder | `backup verify --full` puts it aside, and the next backup copies the original anew |

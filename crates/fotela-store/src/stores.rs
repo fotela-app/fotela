@@ -9,8 +9,8 @@ use crate::upload::Area;
 use crate::vectors::Tables;
 use crate::{
     BlobRead, BlobStat, BlobStore, Capabilities, Committed, DerivedStore, DocScope, Durability, ExternalStore, Fence,
-    JournalEntry, JournalInfo, Keys, Known, MetaStore, Moved, NameHint, Owner, PlainStore, Promised, Result, SealedStore,
-    SearchFolder, SegmentText, SessionsFile, Staged, StoreError, Turn, UploadArea, UploadId, Waiting, Waits,
+    JournalEntry, JournalInfo, KeptFile, Keys, Known, MetaStore, Moved, NameHint, Owner, PlainStore, Promised, Result,
+    SealedStore, SearchFolder, SegmentText, Staged, StoreError, Turn, UploadArea, UploadId, Waiting, Waits,
 };
 use crate::{FsChecks, ProbeOps, probe_dir};
 use fotela_protocol::{AssetId, ContentHash, LibraryDoc, LibraryId, Locator, SidecarKey};
@@ -116,8 +116,16 @@ impl Stores {
     }
 
     /// Where `serve` keeps its sessions, sealed when the data directory is.
-    pub fn sessions_file(&self, cache_dir: &Path, flush: bool) -> SessionsFile {
-        let file = SessionsFile::in_cache(cache_dir, flush);
+    pub fn sessions_file(&self, cache_dir: &Path, flush: bool) -> KeptFile {
+        self.kept(KeptFile::sessions(cache_dir, flush))
+    }
+
+    /// Where `serve` keeps the import from another service, sealed when the data directory is.
+    pub fn moving_file(&self, cache_dir: &Path, flush: bool) -> KeptFile {
+        self.kept(KeptFile::moving(cache_dir, flush))
+    }
+
+    fn kept(&self, file: KeptFile) -> KeptFile {
         match &self.mode {
             Mode::Plain(_) => file,
             Mode::Sealed(store) => file.sealed(store.keys()),

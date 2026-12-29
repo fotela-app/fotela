@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use fotela_protocol::{ContentHash, LibraryDoc, LibraryId, Locator, Slug, Timestamp};
 use fotela_seal::{Cost, RecoveryCode, Typed};
 use fotela_store::{
-    BlobStore, DerivedStore, DocScope, Durability, Fence, Keys, MetaStore, NameHint, SealedStore, SearchFolder, SessionsFile,
-    Staged, StoreError, Stores, UploadId, UploadState, VectorSpace, VectorStore,
+    BlobStore, DerivedStore, DocScope, Durability, Fence, KeptFile, Keys, MetaStore, NameHint, SealedStore, SearchFolder, Staged,
+    StoreError, Stores, UploadId, UploadState, VectorSpace, VectorStore,
 };
 
 const PASSPHRASE: &str = "nine green bicycles sing";
@@ -563,7 +563,7 @@ fn marked_photo() -> Vec<u8> {
 
 /// Every way the store writes, each with words that can be looked for: the design's table of what
 /// `serve` writes, but for the database, which is not the store's.
-fn write_everything(stores: &Stores, lib: &LibraryId, sessions: &SessionsFile, search: &SearchFolder) {
+fn write_everything(stores: &Stores, lib: &LibraryId, sessions: &KeptFile, search: &SearchFolder) {
     let photo = marked_photo();
     let locator = put(stores, lib, &photo, 0).locator;
     let again = stores.stage(lib, &mut &photo[..]).unwrap();
@@ -661,7 +661,7 @@ fn search_disk(root: &Path) -> Vec<(&'static str, usize)> {
 #[test]
 fn no_file_and_no_name_on_the_disk_holds_a_word_that_was_stored() {
     let (disk, stores) = Disk::new();
-    let sessions = SessionsFile::in_cache(disk.root(), false).sealed(&disk.keys);
+    let sessions = KeptFile::sessions(disk.root(), false).sealed(&disk.keys);
     let search = SearchFolder::in_cache(disk.root(), false).sealed(&disk.keys);
     write_everything(&stores, &disk.lib, &sessions, &search);
     assert!(disk.files().len() >= 21, "{:#?}", disk.files());
@@ -678,7 +678,7 @@ fn no_file_and_no_name_on_the_disk_holds_a_word_that_was_stored() {
     let mut stores = Stores::open_with(plain.path(), Durability::Skip).unwrap();
     let family = doc(1, "marmalade");
     stores.create_library(&family).unwrap();
-    let sessions = SessionsFile::in_cache(plain.path(), false);
+    let sessions = KeptFile::sessions(plain.path(), false);
     let search = SearchFolder::in_cache(plain.path(), false);
     write_everything(&stores, &family.library_id, &sessions, &search);
     for (what, files) in search_disk(plain.path()) {

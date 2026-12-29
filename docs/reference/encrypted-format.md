@@ -48,7 +48,7 @@ The `v1` in these texts is part of their names and does not follow the format's 
 | Sidecar | the `blob_id` of the asset's primary original, or in an external library its `external_id` | `9f3c…` |
 | Derived file | its kind ‖ `/` ‖ its `derived_id` | `256/0b71…` |
 | Document of a library | its path inside the library's folder under `meta/` | `library.json`, `trash/01J….json` |
-| Document of no library | its path inside the data directory (inside the cache folder for `db/`) | `meta/system/accounts.json`, `watch.json`, `db/sessions.json` |
+| Document of no library | its path inside the data directory (inside the cache folder for `db/`) | `meta/system/accounts.json`, `watch.json`, `db/sessions.json`, `db/moving.json` |
 | Journal segment | `seg-` ‖ its first record's number, 12 digits | `seg-000000004097` |
 | Upload, or another file that waits to become an original | its name in the staging folder: `u-` ‖ its id, with `.upload` for the bytes and `.json` for the state; or `s-` and what follows | `u-5c0f….upload` |
 | Vector table | `vectors-` ‖ the model's identity ‖ `/rows` or `/vectors` | `vectors-eg2-768/rows` |
@@ -165,7 +165,7 @@ L       sealed text ‖ tag (16)
 <cache>/                            the data directory unless it was given its own
   derived/<library_id>/<kind>/xx/<derived_id>
   derived/<library_id>/vectors-<identity>/rows, vectors
-  db/sessions.json, db/models/settings.json      documents of no library
+  db/sessions.json, db/moving.json, db/models/settings.json      documents of no library
 ```
 
 A file being written has a name that begins with `.tmp-`, or lies in `.staging/`, and holds nothing in the clear. The locator of an original is `e:` ‖ its `blob_id`.
