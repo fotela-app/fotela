@@ -50,6 +50,12 @@ impl Cursor {
 /// candidate's: this many deviations above their mean (measured on
 /// Crossmodal-3600 on 2026-12-18, the user's choice).
 pub const LIKELY_DEVIATIONS: f64 = 3.0;
+/// The score from which a photo is a likely match whatever the rest score, for
+/// each pack it was measured for (2026-12-28, the user's choice). In a library
+/// where more than about a tenth of the photos match, they raise the mean and
+/// the deviation, and none of them stands out. A pack not named here has the
+/// deviations alone: scores of two models cannot be compared.
+const LIKELY_SCORES: &[(&str, f32)] = &[("eg2q8", 0.66), ("eg2", 0.66)];
 /// At most this many are likely matches: the share that stands out is about
 /// the same in any library, so a large one would otherwise list hundreds.
 pub const LIKELY_MOST: usize = 60;
@@ -57,10 +63,18 @@ pub const LIKELY_MOST: usize = 60;
 /// a likely match.
 pub const LIKELY_FEWEST: usize = 50;
 
-/// How many of `ranked` (the best first) are likely matches, against the
-/// scores of every candidate in `all`. A higher score passes first, so the
-/// likely ones are always the first of the ranked.
-pub fn likely(ranked: &[(String, f32)], all: &[(String, f32)]) -> u64 {
+/// The score from which a photo is a likely match in `space`, whose identity is
+/// `<pack>-<hash>`; `None` for a pack it was not measured for.
+fn likely_score(space: &VectorSpace) -> Option<f32> {
+    let (pack, _) = space.identity().rsplit_once('-')?;
+    LIKELY_SCORES.iter().find(|(id, _)| *id == pack).map(|(_, score)| *score)
+}
+
+/// How many of `ranked` (the best first) are likely matches: those that reach
+/// `enough`, the model's own score for it, or stand out from the scores of
+/// every candidate in `all`. A higher score passes first, so the likely ones
+/// are always the first of the ranked.
+fn likely(ranked: &[(String, f32)], all: &[(String, f32)], enough: Option<f32>) -> u64 {
     if all.len() < LIKELY_FEWEST {
         return ranked.len() as u64;
     }
@@ -70,7 +84,9 @@ pub fn likely(ranked: &[(String, f32)], all: &[(String, f32)]) -> u64 {
     let passing = if deviation > 0.0 {
         ranked
             .iter()
-            .take_while(|(_, s)| (f64::from(*s) - mean) / deviation >= LIKELY_DEVIATIONS)
+            .take_while(|(_, s)| {
+                enough.is_some_and(|enough| *s >= enough) || (f64::from(*s) - mean) / deviation >= LIKELY_DEVIATIONS
+            })
             .count()
     } else {
         // Every score alike: none stands out from the others, none is less likely.
@@ -105,9 +121,14 @@ pub struct Ranked {
     pub likely: u64,
 }
 
-/// Ranks `candidates` by their vectors in `table` against `query`, and
-/// gives `page` of them.
-pub fn rank(table: &VectorTable, candidates: &[SearchCandidate], query: &[f32], page: &Page) -> Result<Ranked> {
+/// Ranks `candidates` by their vectors in `table`, which is of `space`,
+/// against `query`, and gives `page` of them.
+pub fn rank(
+    table: &VectorTable,
+    candidates: &[SearchCandidate],
+    (space, query): (&VectorSpace, &[f32]),
+    page: &Page,
+) -> Result<Ranked> {
     let mut at: HashMap<u32, Vec<&str>> = HashMap::new();
     let mut waiting = 0u64;
     for c in candidates {
@@ -128,7 +149,7 @@ pub fn rank(table: &VectorTable, candidates: &[SearchCandidate], query: &[f32], 
     let searched = scored.len() as u64;
     waiting += at.values().map(|ids| ids.len() as u64).sum::<u64>() - searched;
     scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    let likely = likely(&scored[..page.limit.min(scored.len())], &scored);
+    let likely = likely(&scored[..page.limit.min(scored.len())], &scored, likely_score(space));
     scored.truncate(page.limit);
     let start = page
         .after
@@ -160,7 +181,7 @@ pub fn search(
 ) -> Result<Ranked> {
     let candidates = index::search_candidates(reader.conn(), lib, filters)?;
     let table = viewer.stores().vectors(lib, space)?;
-    rank(&table, &candidates, query, page)
+    rank(&table, &candidates, (space, query), page)
 }
 
 #[cfg(test)]
@@ -191,7 +212,7 @@ mod tests {
         let mut all = vec![0.80, 0.78, 0.70];
         all.extend((0..97).map(|i| 0.55 + (i % 5) as f32 * 0.01));
         let all = scores(&all);
-        assert_eq!(likely(&all[..20], &all), 3);
+        assert_eq!(likely(&all[..20], &all, None), 3);
     }
 
     #[test]
@@ -200,9 +221,39 @@ mod tests {
         // one at 0.72 (3.14) in the next search.
         let base = (0..98).map(|i| 0.40 + 0.2 * i as f32 / 97.0);
         let all = scores(&[0.80, 0.70].into_iter().chain(base.clone()).collect::<Vec<_>>());
-        assert_eq!(likely(&all[..10], &all), 1);
+        assert_eq!(likely(&all[..10], &all, None), 1);
         let all = scores(&[0.80, 0.72].into_iter().chain(base).collect::<Vec<_>>());
-        assert_eq!(likely(&all[..10], &all), 2);
+        assert_eq!(likely(&all[..10], &all, None), 2);
+    }
+
+    #[test]
+    fn photos_that_reach_the_models_own_score_are_likely_however_many_match() {
+        // 30 of 100 photos match: they raise the mean and the deviation, so none stands out.
+        let mut all: Vec<f32> = (0..30).map(|i| 0.76 - i as f32 * 0.003).collect();
+        all.extend((0..70).map(|i| 0.52 + (i % 10) as f32 * 0.01));
+        let all = scores(&all);
+        assert_eq!(likely(&all[..60], &all, None), 0);
+        assert_eq!(likely(&all[..60], &all, Some(0.66)), 30);
+        assert_eq!(likely(&all[..60], &all, Some(0.70)), 21);
+    }
+
+    #[test]
+    fn a_photo_that_stands_out_is_likely_below_the_models_own_score() {
+        let all = scores(
+            &std::iter::once(0.65)
+                .chain((0..99).map(|i| 0.50 + (i % 5) as f32 * 0.01))
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!(likely(&all[..60], &all, Some(0.66)), 1);
+    }
+
+    #[test]
+    fn the_score_that_is_enough_belongs_to_the_pack_whatever_its_pipeline() {
+        let of = |identity| likely_score(&VectorSpace::new(identity, 512).unwrap());
+        assert_eq!(of("eg2q8-86e5e51a"), Some(0.66));
+        assert_eq!(of("eg2-6fdcc303"), Some(0.66));
+        assert_eq!(of("stand-00000000"), None);
+        assert_eq!(of("eg2"), None);
     }
 
     #[test]
@@ -211,20 +262,21 @@ mod tests {
         let mut all: Vec<f32> = (0..100).map(|i| 0.80 - i as f32 * 0.0001).collect();
         all.extend((0..1900).map(|i| 0.40 + (i % 10) as f32 * 0.01));
         let all = scores(&all);
-        assert_eq!(likely(&all[..200], &all), 60);
+        assert_eq!(likely(&all[..200], &all, None), 60);
+        assert_eq!(likely(&all[..200], &all, Some(0.40)), 60);
     }
 
     #[test]
     fn under_fifty_photos_searched_every_ranked_one_is_likely() {
         let all = scores(&(0..49).map(|i| 0.8 - i as f32 * 0.01).collect::<Vec<_>>());
-        assert_eq!(likely(&all[..30], &all), 30);
-        assert_eq!(likely(&[], &[]), 0);
+        assert_eq!(likely(&all[..30], &all, None), 30);
+        assert_eq!(likely(&[], &[], None), 0);
     }
 
     #[test]
     fn scores_all_alike_are_all_likely() {
         let all = scores(&[0.6; 80]);
-        assert_eq!(likely(&all[..50], &all), 50);
+        assert_eq!(likely(&all[..50], &all, None), 50);
     }
 
     #[test]
