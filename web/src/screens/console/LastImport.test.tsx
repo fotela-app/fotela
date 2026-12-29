@@ -52,8 +52,8 @@ describe("the page of one import from another service", () => {
     fill(dialog, "Folder on the server", asked.folder);
     fill(dialog, "Your password", "pw");
     world.routes["GET /api/admin/migrate"] = state({ running: running() });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Look through it" }));
-    expect(await title("Look through the export")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Check the export" }));
+    expect(await title("Check the export")).toBeTruthy();
     expect(router.state.location.pathname).toBe("/admin/imports/last");
     expect(screen.queryByRole("dialog")).toBeNull();
   });
@@ -74,7 +74,7 @@ describe("the page of one import from another service", () => {
     const { router } = open(IMPORTS, { sources: two, running: running({ apply: true }), last: ran({ report: report(false) }) });
     const rows = await group();
     expect(rows.getAllByRole("button", { name: "Choose the folder…" }).map((one) => (one as HTMLButtonElement).disabled)).toEqual([true]);
-    expect(rows.queryByRole("link", { name: /Looked through/ })).toBeNull();
+    expect(rows.queryByRole("link", { name: /Checked on/ })).toBeNull();
     fireEvent.click(rows.getByRole("link", { name: "Google Photos" }));
     expect(await title("Importing")).toBeTruthy();
     expect(router.state.location.pathname).toBe("/admin/imports/last");
@@ -84,18 +84,18 @@ describe("the page of one import from another service", () => {
     const { router } = open(PAGE, { last: ran({ report: report(false) }) });
     fireEvent.click(await screen.findByRole("button", { name: "Not now" }));
     const row = (await group()).getByRole("link", { name: /can come in/ });
-    expect(row.textContent).toContain(`Looked through on ${formatEndDay(FINISHED)}`);
+    expect(row.textContent).toContain(`Checked on ${formatEndDay(FINISHED)}, not imported yet`);
     expect(router.state.location.pathname).toBe("/admin/imports");
     fireEvent.click(row);
-    expect(await screen.findByRole("heading", { name: "25 photos and videos can come in" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "About 25 photos and videos can come in" })).toBeTruthy();
   });
 
   it.each([
     ["an import that broke off", { apply: true, failed: "the index cannot be written" }, "The last import", "It broke off", true],
-    ["a folder that was refused", { refused: "no photo in it" }, "Looked through on", "That folder cannot be used", true],
+    ["a folder that was refused", { refused: "no photo in it" }, "Checked on", "That folder cannot be used", true],
     ["an import that was through", { apply: true, report: report(true) }, "The last import", "25 photos and videos came in", false],
     ["an import that stopped before it was through", { apply: true, report: report(true, "the disk is full") }, "The last import", "Stopped before it was through", true],
-    ["a look that was stopped", { report: report(false, "stopped") }, "Looked through on", "Stopped looking", false],
+    ["a look that was stopped", { report: report(false, "stopped") }, "Checked on", "The check stopped before it was through", false],
   ])("has a row on the Imports page that says so after %s", async (_, end, label, hint, attention) => {
     open(IMPORTS, { last: ran(end) });
     const row = (await group()).getByRole("link", { name: new RegExp(hint) });
@@ -105,7 +105,7 @@ describe("the page of one import from another service", () => {
   });
 
   it.each([
-    ["a look that ended", { last: ran({ report: report(false) }) }, "Look through the export"],
+    ["a look that ended", { last: ran({ report: report(false) }) }, "Check the export"],
     ["a running import", { running: running({ apply: true }) }, "Importing"],
     ["an import that ended", { last: ran({ apply: true, report: report(true) }) }, "The last import"],
   ])("is titled by the step it is at, with the way back to Imports: %s", async (_, more, name) => {

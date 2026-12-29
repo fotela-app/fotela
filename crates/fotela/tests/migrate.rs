@@ -105,7 +105,7 @@ fn a_check_writes_nothing_and_apply_brings_what_it_said_once() {
     assert!(said.contains("\nalbums: 1 new\n    Summer\n"), "{said}");
     assert!(said.contains("\ndates: 1 to record\n"), "{said}");
     assert!(
-        said.ends_with("\nonly a check: nothing was written; run it again with --apply to import\n"),
+        said.ends_with("\nonly a check, by names, sizes and dates: nothing was written; run it again with --apply to import\n"),
         "{said}"
     );
     assert_eq!(dump(&cli), before);

@@ -40,7 +40,7 @@ Before a run, the command checks the folder (`Instance::export_rules`): it must 
 `bring(hands, source, slug, apply, go_on)` imports into one library. With `apply` false it is a check: it writes nothing and reports what would come. An external library is refused.
 
 1. **Listing.** It calls `look`, then `next` until the list is empty. A `Stop` here ends the run, and nothing is imported or recorded.
-2. **Files**, in batches closed at the same size as an import's ([write order](write-order-and-recovery.md) §6.2). For each file, name and size come first: the content is read and hashed only when the library has a file of that name and size (in a check, also when the source has two). A new file is staged beside the writer (`UploadArea::stage`), and `Instance::import_staged` imports the batch. Before it stages a batch, the run wants room for the batch and 256 MiB more. Where free space is not known (not Unix, so Windows) it does not ask. A file with more or fewer bytes than the source announced counts as unreadable.
+2. **Files**, in batches closed at the same size as an import's ([write order](write-order-and-recovery.md) §6.2). For each file, name and size come first: the content is read and hashed only when the library has a file of that name and size, which a check does only where the library has several files of them. A new file is staged beside the writer (`UploadArea::stage`), and `Instance::import_staged` imports the batch. Before it stages a batch, the run wants room for the batch and 256 MiB more. Where free space is not known (not Unix, so Windows) it does not ask. A file with more or fewer bytes than the source announced counts as unreadable.
 3. **Decisions.** It records what the source says, 200 photos at a time, on the photos it just imported and on those the library had already.
 
 The run is not on the writer thread. It asks for the library through `Hands`, one batch at a time: `Hands` is the `Instance` itself in a command, and the `Writer` in a server, so that other writes get in between.
@@ -69,9 +69,15 @@ The actor of the operations is `takeout` for a source with the id `takeout`, and
 
 `BringReport` counts each file of the source in exactly one place: new, already there, another copy, in the trash, purged, left out by the source, not a photo, unreadable, or not reached. It also counts the values recorded or not, lists the new albums, and gives the hints for choosing a time zone.
 
-A check does not read a file that the library has no name and size for, unless the source has another file with both. So it can say more than an import then does:
+A check goes by names and sizes (`Pass::foresee`). It is an estimate, and the page and the command say so; an import compares contents, and its numbers are exact. A check takes a file for:
 
-- A copy that the library has under another name, a purged photo, and a file that is no photo or cannot be read, count as new.
+- one the library has, when the library has a file of that name and size (when it has several, they are different photos, and the check reads the file to tell which it is);
+- another copy, when an earlier file of the source has the same name, size and time taken (as the source gives it).
+
+Until 2026-12-29 a check read and hashed all of these files. On a real export of 97 GB that was 52 GB, which the import then read again. So a check can say more or less than an import then does:
+
+- A copy that has another name or time, a purged photo, and a file that is no photo or cannot be read, count as new.
+- Two photos with one name, size and time count as one. The import brings both. So a check that finds nothing new is no proof, and the page still offers the import then.
 - A date or a place counts as recorded even when the new file turns out to have its own.
 
 ## Google Takeout

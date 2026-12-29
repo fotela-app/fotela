@@ -134,7 +134,7 @@ fn say(report: &BringReport) {
         println!("stopped early: {why}; run it again to go on");
     }
     if !report.applied {
-        println!("only a check: nothing was written; run it again with --apply to import");
+        println!("only a check, by names, sizes and dates: nothing was written; run it again with --apply to import");
     }
 }
 

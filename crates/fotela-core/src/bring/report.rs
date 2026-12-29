@@ -5,7 +5,8 @@ use crate::Skipped;
 use crate::takeout::MonthHint;
 
 /// The files of the source, each counted in one place: `total` is the sum of the rest, `new_bytes`
-/// aside.
+/// aside. A check goes by names, sizes and times taken, so its numbers are an estimate; an
+/// import's are exact.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct Files {
     pub total: u64,
