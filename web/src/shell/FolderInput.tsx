@@ -79,6 +79,9 @@ function FolderBrowser({
   const [at, setAt] = useState(start);
   const folders = useFolders(at);
   const listing = folders.data;
+  // Until the folder clicked has answered (a disk that slept takes seconds), the one before is still listed. The path
+  // says where it goes, and nothing can be chosen: it would be the folder before.
+  const going = folders.isPlaceholderData;
   return (
     <Dialog title={t("common.foldersTitle")} onClose={onClose}>
       <p className="mt-2 text-muted">{prompt}</p>
@@ -98,11 +101,14 @@ function FolderBrowser({
               ))}
             </fieldset>
           ) : null}
-          <p translate="no" lang="en" className="rounded-[11px] bg-field px-3.5 py-2 font-semibold break-all">
-            {listing.path}
-          </p>
+          <div className="flex items-baseline gap-3 rounded-[11px] bg-field px-3.5 py-2">
+            <p translate="no" lang="en" className="min-w-0 flex-1 font-semibold break-all">
+              {going ? at : listing.path}
+            </p>
+            {going ? <output className="flex-none text-sm text-muted">{t("common.loading")}</output> : null}
+          </div>
           {listing.parent !== null ? (
-            <Button variant="bare" className="self-start" onClick={() => setAt(listing.parent ?? undefined)}>
+            <Button variant="bare" className="self-start" disabled={going} onClick={() => setAt(listing.parent ?? undefined)}>
               <BackIcon />
               {t("common.foldersUp")}
             </Button>
@@ -122,6 +128,7 @@ function FolderBrowser({
                 <li key={folder.path} className="border-b border-line last:border-b-0">
                   <button
                     type="button"
+                    disabled={going}
                     onClick={() => setAt(folder.path)}
                     className="flex min-h-11 w-full cursor-pointer items-center gap-3 px-3.5 py-2 text-start enabled:hover:bg-hover focus-visible:-outline-offset-2 rail:pointer-fine:min-h-9"
                   >
@@ -142,7 +149,7 @@ function FolderBrowser({
       <MacDialog prompt={prompt} start={listing?.path ?? start} onChosen={onChosen} />
       <div className="mt-4 flex flex-wrap justify-end gap-3">
         <Button onClick={onClose}>{t("common.cancel")}</Button>
-        <Button variant="go" disabled={listing === undefined} onClick={() => listing && onChosen(listing.path)}>
+        <Button variant="go" disabled={listing === undefined || going} onClick={() => listing && onChosen(listing.path)}>
           {t("common.foldersChoose")}
         </Button>
       </div>

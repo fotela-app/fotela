@@ -287,6 +287,29 @@ describe("choosing the folder among the server's folders", () => {
     expect(reads["/api/admin/folders?path=%2FVolumes"]).toBeGreaterThanOrEqual(1);
   });
 
+  it("says at once which folder it goes into, and offers nothing to choose until that folder has answered", async () => {
+    let answer: (value: ReturnType<typeof listing>) => void = () => {};
+    openAt(PATH, {
+      ...watching,
+      [at("/photos")]: listing("/photos", "/", ["takeout"]),
+      [at("/photos/takeout")]: () => new Promise((resolve) => (answer = resolve)),
+    });
+    const form = await openForm();
+    fireEvent.change(field(form), { target: { value: "/photos" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Choose…" }));
+    const browser = await screen.findByRole("dialog", { name: "Choose a folder" });
+    fireEvent.click(await within(browser).findByRole("button", { name: "takeout" }));
+    expect(await within(browser).findByText("/photos/takeout")).toBeTruthy();
+    expect((await within(browser).findByRole("status")).textContent).toBe("Loading");
+    const choose = within(browser).getByRole<HTMLButtonElement>("button", { name: "Choose this folder" });
+    expect(choose.disabled).toBe(true);
+    answer(listing("/photos/takeout", "/photos", ["part 1"]));
+    expect(await within(browser).findByRole("button", { name: "part 1" })).toBeTruthy();
+    expect(within(browser).queryByRole("status")).toBeNull();
+    fireEvent.click(choose);
+    await waitFor(() => expect(field(form).value).toBe("/photos/takeout"));
+  });
+
   it("starts where the server says without a folder typed, leaves the field as it was on Cancel, and says why a folder cannot be read", async () => {
     openAt(PATH, {
       ...watching,
