@@ -35,9 +35,11 @@ impl Leased {
         Self::on("data=nfs,flock=none", Some(ttl_ms))
     }
     fn on(fstype: &'static str, ttl_ms: Option<u64>) -> Self {
-        let this = Self {
+        // Made with the real lifetime: with a short one, a machine that stands still for half of it
+        // has the lease lost here, before the test begins.
+        let mut this = Self {
             dir: tempfile::tempdir().unwrap(),
-            ttl_ms,
+            ttl_ms: None,
             fstype,
         };
         let data = this.data();
@@ -54,6 +56,7 @@ impl Leased {
             std::fs::create_dir_all(this.src()).unwrap();
             std::fs::write(this.src().join(format!("p{n}.jpg")), bytes).unwrap();
         }
+        this.ttl_ms = ttl_ms;
         this
     }
     fn data(&self) -> PathBuf {
