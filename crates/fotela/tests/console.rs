@@ -584,15 +584,16 @@ fn a_wrong_password_is_403_leaves_watch_json_alone_and_counts_toward_the_login_t
     let server = serve_watching(&cli, &[], &[]);
     let admin = server.setup("anna", "Anna", PASSWORD);
     let doc = cli.data().join("watch.json");
+    let wrong = PASSWORD.to_uppercase();
     for n in 0..4 {
-        let reply = add(&server, &admin, &phone, true, "not her password");
+        let reply = add(&server, &admin, &phone, true, &wrong);
         assert_eq!(
             (reply.status, error_of(&reply).as_str()),
             (403, "the password is wrong"),
             "attempt {n}"
         );
     }
-    let reply = turn(&server, &admin, &phone, true, Some("not her password"));
+    let reply = turn(&server, &admin, &phone, true, Some(&wrong));
     assert_eq!((reply.status, error_of(&reply).as_str()), (403, "the password is wrong"));
     assert!(!doc.exists(), "watch.json was written");
     // Five wrong passwords from this address for anna: her login waits now.
