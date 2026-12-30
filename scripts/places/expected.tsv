@@ -1,0 +1,153 @@
+# Known places and the whole label each is to get: group, place, latitude, longitude, label ("-" for none).
+# Some are known to be less than people would say, as Oxford, which has no outline of its own in Overture.
+named	New York Times Sq	40.758	-73.9855	New York, United States
+named	Brooklyn	40.6782	-73.9442	New York, United States
+named	Los Angeles	34.0522	-118.2437	Los Angeles, California, United States
+named	San Francisco	37.7793	-122.4193	San Francisco, California, United States
+named	Yellowstone	44.4605	-110.8281	Teton County, Wyoming, United States
+named	Honolulu beach	21.2765	-157.8275	Honolulu, Hawaii, United States
+named	Toronto	43.6532	-79.3832	Toronto, Ontario, Canada
+named	Mexico City	19.4326	-99.1332	Mexico City, Mexico
+named	Rio	-22.9519	-43.2105	Rio de Janeiro, Brazil
+named	Buenos Aires	-34.6037	-58.3816	Buenos Aires, Autonomous City of Buenos Aires, Argentina
+named	London Westminster	51.5007	-0.1246	Westminster, London, United Kingdom
+named	London Camden	51.539	-0.1426	Camden, London, United Kingdom
+named	Edinburgh	55.9533	-3.1883	City of Edinburgh, Scotland, United Kingdom
+named	Oxford	51.752	-1.2577	Oxfordshire, England, United Kingdom
+named	Dublin	53.3498	-6.2603	Dublin, County Dublin, Ireland
+named	Paris	48.8584	2.2945	Paris, Ile-de-France, France
+named	Lyon	45.764	4.8357	Lyon, Auvergne-Rhône-Alpes, France
+named	Berlin	52.52	13.405	Mitte, Berlin, Germany
+named	Hamburg	53.5511	9.9937	Hamburg-Mitte, Hamburg, Germany
+named	Munich	48.1374	11.5755	Munich, Bavaria, Germany
+named	Vienna	48.2082	16.3738	Vienna, Austria
+named	Zurich	47.3769	8.5417	Zurich, Switzerland
+named	Rome	41.8902	12.4922	Rome, Lazio, Italy
+named	Vatican	41.9022	12.4534	Vatican City
+named	Venice	45.4341	12.3388	Venice, Veneto, Italy
+named	Madrid	40.4168	-3.7038	Madrid, Community of Madrid, Spain
+named	Barcelona	41.4036	2.1744	Barcelona, Catalonia, Spain
+named	Lisbon	38.7223	-9.1393	Lisbon, Portugal
+named	Amsterdam	52.3676	4.9041	Amsterdam, North Holland, Netherlands
+named	Brussels	50.8467	4.3525	Brussels, Brussels-Capital, Belgium
+named	Stockholm	59.3293	18.0686	Stockholm, Stockholm County, Sweden
+named	Oslo	59.9139	10.7522	Oslo, Norway
+named	Copenhagen	55.6761	12.5683	Copenhagen, Capital Region of Denmark, Denmark
+named	Helsinki	60.1699	24.9384	Helsinki, Uusimaa, Finland
+named	Warsaw	52.2297	21.0122	Warsaw, Masovian Voivodeship, Poland
+named	Prague	50.0875	14.4213	Prague, Czechia
+named	Budapest	47.4979	19.0402	Budapest, Hungary
+named	Athens	37.9715	23.7257	Athens, Attica, Greece
+named	Istanbul	41.0086	28.9802	Fatih, Istanbul, Turkey
+named	Moscow	55.7539	37.6208	Moscow, Russia
+named	Cairo	30.0444	31.2357	Cairo, Egypt
+named	Cape Town	-33.9249	18.4241	City of Cape Town, Western Cape, South Africa
+named	Nairobi	-1.2864	36.8172	Nairobi, Nairobi County, Kenya
+named	Dubai	25.1972	55.2744	Dubai Emirate, United Arab Emirates
+named	Delhi	28.6129	77.2295	New Delhi, Delhi, India
+named	Mumbai	18.922	72.8347	Mumbai City District, Maharashtra, India
+named	Bangkok	13.7563	100.5018	Phra Nakhon, Bangkok, Thailand
+named	Hanoi	21.0285	105.8542	Hoan Kiem Ward, Hà Nội, Vietnam
+named	Singapore	1.2834	103.8607	Singapore
+named	Jakarta	-6.1754	106.8272	Gambir, Special Capital Region of Jakarta, Indonesia
+named	Bali Ubud	-8.5069	115.2625	Ubud District, Bali, Indonesia
+named	Shanghai	31.2397	121.4998	Pudong, Shanghai, China
+named	Beijing	39.9163	116.3972	Dongcheng District, Beijing, China
+named	Chengdu	30.6598	104.0633	Chengdu, Sichuan, China
+named	Suzhou	31.299	120.5853	Suzhou, Jiangsu, China
+named	Hong Kong TST	22.2976	114.1722	Yau Tsim Mong District, Hong Kong
+named	Macau	22.1987	113.5439	Santo António, Macau
+named	Taipei	25.0338	121.5645	Xinyi District, Taipei, Taiwan
+named	Seoul	37.5796	126.977	Jongno-gu, Seoul, South Korea
+named	Tokyo Shibuya	35.6595	139.7005	Shibuya, Tokyo, Japan
+named	Kyoto	34.9671	135.7727	Kyoto, Kyoto Prefecture, Japan
+named	Sydney	-33.8568	151.2153	Sydney, New South Wales, Australia
+named	Melbourne	-37.8136	144.9631	Melbourne, Victoria, Australia
+named	Auckland	-36.8485	174.7633	Auckland, New Zealand
+named	Simferopol	44.95	34.1	Simferopol, Autonomous Republic of Crimea, Ukraine
+named	Jerusalem Old City	31.778	35.2345	Jerusalem, West Bank
+named	Srinagar	34.08	74.79	Srinagar, Jammu and Kashmir, India
+named	Lhasa	29.6525	91.1172	Lhasa, Xizang, China
+named	Pristina	42.6629	21.1655	Pristina, District of Prishtina, Kosovo
+named	Nicosia north	35.1900	33.3640	North Nicosia, Nicosia, Cyprus
+named	Laayoune	27.1536	-13.2033	Laayoune, Laâyoune-Sakia El Hamra, Morocco
+border	Niagara Falls, Table Rock (Canada)	43.0791	-79.0784	Niagara Falls, Ontario, Canada
+border	Niagara Falls, Prospect Point (USA)	43.0868	-79.0700	Niagara Falls, New York, United States
+border	Victoria Falls, Knife-Edge Bridge (Zambia)	-17.9262	25.8590	Livingstone District, Southern Province, Zambia
+border	Iguazu, Devil's Throat walkway (Argentina)	-25.6953	-54.4367	Puerto Iguazú, Misiones, Argentina
+border	Basel, Dreilaendereck (Switzerland)	47.5898	7.5892	Basel, Basel-City, Switzerland
+border	Basel Badischer Bahnhof (Switzerland)	47.5672	7.6076	Basel, Basel-City, Switzerland
+border	Konstanz old town (Germany)	47.6603	9.1758	Constance, Baden-Württemberg, Germany
+border	Kreuzlingen station (Switzerland)	47.6500	9.1740	Kreuzlingen, Thurgau, Switzerland
+border	Strasbourg, Jardin des Deux Rives (France)	48.5690	7.7990	Strasbourg, Great East, France
+border	Kehl station (Germany)	48.5767	7.8076	Kehl, Baden-Württemberg, Germany
+border	Geneva airport terminal (Switzerland)	46.2307	6.1090	Le Grand-Saconnex, Geneva, Switzerland
+border	CERN Globe (Switzerland)	46.2339	6.0556	Meyrin, Geneva, Switzerland
+border	Monaco, Casino de Monte-Carlo	43.7392	7.4278	Monaco
+border	Monaco, Prince's Palace	43.7314	7.4203	Monaco
+border	Vatican Museums entrance	41.9065	12.4536	Vatican City
+border	St Peter's Square	41.9022	12.4573	Vatican City
+border	Gibraltar, Casemates Square	36.1447	-5.3530	Gibraltar
+border	La Linea, Plaza de la Constitucion (Spain)	36.1630	-5.3490	La Línea de la Concepción, Andalusia, Spain
+border	Macau, Border Gate	22.2156	113.5490	Fatima Parish, Macau
+border	Zhuhai, Gongbei Port (China)	22.2190	113.5510	Zhuhai, Guangdong, China
+border	Hong Kong, Lo Wu station	22.5283	114.1133	North District, Hong Kong
+border	Shenzhen, Luohu Port (China)	22.5318	114.1140	Shenzhen, Guangdong, China
+border	Singapore, Woodlands Checkpoint	1.4455	103.7690	Singapore
+border	Tijuana arch (Mexico)	32.5300	-117.0370	Tijuana, Baja California, Mexico
+border	San Ysidro outlets (USA)	32.5440	-117.0385	San Diego, California, United States
+border	El Paso, Chamizal Memorial (USA)	31.7670	-106.4540	El Paso, Texas, United States
+border	Ciudad Juarez cathedral (Mexico)	31.7386	-106.4870	Juárez, Chihuahua, Mexico
+border	Gorizia, Piazza Transalpina (Italy)	45.9553	13.6350	Slovenia
+border	Narva castle (Estonia)	59.3756	28.2010	Narva, Ida-Viru County, Estonia
+border	Tornio, Rajakaari (Finland)	65.8440	24.1440	Tornio, Lapland, Finland
+border	Baarle-Nassau, church (Netherlands)	51.4455	4.9290	Baarle-Nassau, North Brabant, Netherlands
+border	Vaalserberg three-country point	50.7545	6.0208	Vaals, Limburg, Netherlands
+border	Frankfurt (Oder), Stadtbruecke (Germany)	52.3476	14.5540	Frankfurt (Oder), Brandenburg, Germany
+border	Slubice, Collegium Polonicum (Poland)	52.3490	14.5575	Słubice, Lubusz Voivodeship, Poland
+border	Cieszyn market square (Poland)	49.7497	18.6335	Cieszyn, Silesian Voivodeship, Poland
+border	Chiasso station (Switzerland)	45.8320	9.0310	Chiasso, Ticino, Switzerland
+border	Nicosia, Ledra Street south (Cyprus)	35.1730	33.3615	Faneromeni, Nicosia, Cyprus
+border	Jerusalem, Jaffa Gate	31.7767	35.2276	Jerusalem, West Bank
+border	Jerusalem, Mamilla Mall (west)	31.7775	35.2245	West Jerusalem, Jerusalem District, Israel
+border	Dandong, Yalu River bridge (China)	40.1160	124.3920	Dandong, Liaoning, China
+border	Sopron, Fire Tower (Hungary)	47.6868	16.5905	Sopron, Győr-Moson-Sopron, Hungary
+border	Eupen town hall (Belgium)	50.6280	6.0330	Eupen, Wallonia, Belgium
+border	Zugspitze summit	47.4211	10.9853	Garmisch-Partenkirchen, Bavaria, Germany
+border	Mont Blanc summit	45.8326	6.8652	Chamonix-Mont-Blanc, Auvergne-Rhône-Alpes, France
+west bank	Bethlehem	31.7043	35.2075	Bethlehem, West Bank
+west bank	Ramallah	31.9038	35.2034	Ramallah, West Bank
+west bank	Hebron	31.5243	35.1107	Hebron, West Bank
+west bank	Beit Jala	31.7150	35.1870	Bir 'Onah, West Bank
+west bank	Nablus	32.2211	35.2544	Nablus, West Bank
+west bank	Jericho	31.8560	35.4600	Jericho, West Bank
+west bank	Maale Adumim	31.7770	35.2980	Maale Adumim, West Bank
+west bank	Ariel	32.1050	35.1870	Ariel, West Bank
+australia	Bondi	-33.8908	151.2743	Sydney, New South Wales, Australia
+australia	Parramatta	-33.8150	151.0011	Sydney, New South Wales, Australia
+australia	Katoomba	-33.7125	150.3119	Katoomba, New South Wales, Australia
+australia	Manly	-33.7969	151.2840	Manly, New South Wales, Australia
+australia	St Kilda	-37.8640	144.9820	Melbourne, Victoria, Australia
+australia	Fremantle	-32.0560	115.7440	Fremantle, Western Australia, Australia
+australia	Geelong	-38.1499	144.3617	Geelong, Victoria, Australia
+australia	Newcastle	-32.9283	151.7817	Newcastle-Maitland, New South Wales, Australia
+australia	Cairns	-16.9203	145.7710	Cairns Regional, Queensland, Australia
+australia	Uluru	-25.3444	131.0369	Petermann, Northern Territory, Australia
+australia	Hobart	-42.8821	147.3272	Hobart, Tasmania, Australia
+australia	Byron Bay	-28.6430	153.6120	Byron Bay, New South Wales, Australia
+australia	Canberra	-35.2809	149.1300	Canberra, Australian Capital Territory, Australia
+shore	Blackpool North Pier	53.8193	-3.0600	Blackpool, England, United Kingdom
+shore	Surfers Paradise	-28.0023	153.4316	Gold Coast, Queensland, Australia
+shore	Marina Beach Chennai	13.0500	80.2850	Chennai, Tamil Nadu, India
+shore	Waikiki	21.2745	-157.8265	Honolulu, Hawaii, United States
+shore	Brighton pier	50.8147	-0.1369	Brighton and Hove, England, United Kingdom
+shore	Hastings pier	50.8515	0.5727	East Sussex, England, United Kingdom
+shore	Mid Atlantic	40	-40	-
+shore	Copacabana	-22.9735	-43.1850	Rio de Janeiro, Brazil
+disputed	HK	22.2978	114.1722	Yau Tsim Mong District, Hong Kong
+disputed	North Nicosia	35.19	33.364	North Nicosia, Nicosia, Cyprus
+spec	Camden	51.539	-.1426	Camden, London, United Kingdom
+spec	Prospect Point	43.0843	-79.0687	Niagara Falls, New York, United States
+spec	Belconnen	-35.238	149.066	Belconnen, Australian Capital Territory, Australia
+spec	Vatican	41.9022	12.4539	Vatican City
+spec	Monaco	43.7384	7.4246	Monaco

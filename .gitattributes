@@ -8,3 +8,4 @@ third_party/libsqlite3-sys/src/error.rs linguist-vendored
 
 # Pixels made by torchvision, compared byte for byte.
 crates/fotela-search/tests/fixtures/*.rgb -text
+crates/fotela-core/tests/fixtures/places/** -text
