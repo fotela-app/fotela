@@ -6,14 +6,21 @@
 //!       import <assets> synthetic photos into a scratch instance (without
 //!       flushing, to get there quickly), append <ops> journal records, then
 //!       time a full index rebuild
+//!   cargo run --release -p fotela-core --example bench -- places <border file> <points> <assets>
+//!       import <assets> synthetic photos taken at the points (latitude and longitude, tab-separated,
+//!       a line each), then time looking them up and removing what was found, as `serve` does it
 
-use fotela_core::{Env, Instance, Tuning};
+use fotela_core::{Borders, Env, Instance, Tuning, Viewer};
 use fotela_media::testkit::{JpegSpec, jpeg};
 use fotela_protocol::Op;
 use std::path::Path;
 use std::time::Instant;
 
 fn synth(dir: &Path, from: u32, count: u32) {
+    synth_at(dir, from, count, |n| (22.0 + (n % 100) as f64 / 100.0, 114.0));
+}
+
+fn synth_at(dir: &Path, from: u32, count: u32, at: impl Fn(u32) -> (f64, f64)) {
     for n in from..from + count {
         let date = format!(
             "{:04}:{:02}:{:02} {:02}:{:02}:{:02}",
@@ -29,7 +36,7 @@ fn synth(dir: &Path, from: u32, count: u32) {
             offset_time_original: Some("+08:00"),
             make: Some("Apple"),
             model: Some("iPhone 8"),
-            gps: Some((22.0 + (n % 100) as f64 / 100.0, 114.0)),
+            gps: Some(at(n)),
             payload: format!("synthetic photo {n}").as_bytes(),
             ..Default::default()
         });
@@ -136,6 +143,95 @@ fn main() {
             drop(inst);
             std::fs::remove_dir_all(&dir).unwrap();
         }
-        _ => eprintln!("usage: bench synth <dir> <count> | bench rebuild <assets> <ops>"),
+        Some("places") => places(Path::new(&args[1]), Path::new(&args[2]), args[3].parse().unwrap()),
+        _ => eprintln!("usage: bench synth <dir> <count> | rebuild <assets> <ops> | places <border file> <points> <assets>"),
     }
+}
+
+/// Photos in one page of the worker in `serve`.
+const PAGE: u32 = 300;
+
+fn places(file: &Path, points: &Path, assets: u32) {
+    let points: Vec<(f64, f64)> = std::fs::read_to_string(points)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let mut fields = line.split('\t').map(|f| f.parse::<f64>());
+            (fields.next().unwrap().unwrap(), fields.next().unwrap().unwrap())
+        })
+        .collect();
+    let dir = std::env::temp_dir().join(format!("fotela-bench-{}", std::process::id()));
+    let (data, src) = (dir.join("data"), dir.join("src"));
+    let quick = || Env {
+        tuning: Tuning {
+            durable: false,
+            ..Tuning::default()
+        },
+        ..Env::default()
+    };
+    Instance::init(&data, &quick()).unwrap();
+    let mut inst = Instance::open(&data, quick()).unwrap();
+    inst.create_library("bench", None).unwrap();
+    // About a kilometre around each point, so that no two photos are at one place.
+    synth_at(&src, 0, assets, |n| {
+        let (lat, lon) = points[n as usize % points.len()];
+        let off = |k: u32| f64::from(n.wrapping_mul(k) % 2001) / 100_000.0 - 0.01;
+        (lat + off(7919), lon + off(104_729))
+    });
+    println!("imported {} assets", inst.import("bench", &src).unwrap().assets);
+    drop(inst);
+
+    // Flushing as `serve` does.
+    let inst = Instance::open(&data, Env::default()).unwrap();
+    let viewer = Viewer::beside(&inst).unwrap();
+    let reader = viewer.reader().unwrap();
+    let t = Instant::now();
+    let borders = Borders::open(file).unwrap();
+    println!("opened the border file in {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
+    let (mut finding, mut slowest, mut storing, mut longest) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    let (mut after, mut done, mut named) = (String::new(), 0u32, 0u32);
+    loop {
+        let page = reader.positions_to_place(borders.id(), &after, PAGE).unwrap();
+        let Some(last) = page.last() else { break };
+        after = last.asset_id.clone();
+        let mut found = Vec::new();
+        for position in page {
+            let t = Instant::now();
+            let placed = borders.find(position.lat, position.lon).unwrap();
+            let secs = t.elapsed().as_secs_f64();
+            finding += secs;
+            slowest = slowest.max(secs);
+            named += u32::from(placed.town.is_some());
+            found.push((position, placed));
+        }
+        done += found.len() as u32;
+        let t = Instant::now();
+        inst.places_put(&found).unwrap();
+        let secs = t.elapsed().as_secs_f64();
+        storing += secs;
+        longest = longest.max(secs);
+    }
+    println!(
+        "looked up {done} positions ({named} in a town) in {finding:.1} s, the slowest {:.1} ms; stored them in {storing:.1} s, the longest page {:.1} ms",
+        slowest * 1e3,
+        longest * 1e3
+    );
+    let (mut removing, mut longest, mut removed) = (0.0f64, 0.0f64, 0);
+    loop {
+        let t = Instant::now();
+        let some = inst.places_clear(PAGE).unwrap();
+        let secs = t.elapsed().as_secs_f64();
+        if some == 0 {
+            break;
+        }
+        removed += some;
+        removing += secs;
+        longest = longest.max(secs);
+    }
+    println!(
+        "removed {removed} in {removing:.1} s, the longest page {:.1} ms",
+        longest * 1e3
+    );
+    drop((reader, viewer, inst));
+    std::fs::remove_dir_all(&dir).unwrap();
 }

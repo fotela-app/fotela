@@ -5,7 +5,7 @@ use crate::dirlock::{DirLock, LockMode};
 use crate::env::OriginalsChoice;
 use crate::lease::PreviousIndex;
 use crate::rebuild::{self, PurgeFiles};
-use crate::{Env, Error, Result, io_err};
+use crate::{Env, Error, Placed, Position, Result, io_err};
 use fotela_index::{self as index, Index, IndexFile};
 use fotela_protocol::{FORMAT_VERSION, InstanceDoc, InstanceId, LibraryDoc, LibraryId, Locator, Mode, Slug};
 use fotela_store::lock_state::{cache_epoch_path, data_epoch_path, lease_epoch_path, read_epoch, record_epoch};
@@ -903,6 +903,24 @@ impl Instance {
     /// The search packs and settings, beside the index.
     pub fn search_folder(&self) -> fotela_store::SearchFolder {
         self.store.search_folder(&self.cache_dir, self.env.tuning.durable)
+    }
+
+    /// The border files of place names, beside the index. Not sealed in an encrypted data
+    /// directory: they are the same for everybody.
+    pub fn places_folder(&self) -> fotela_store::PlacesFolder {
+        fotela_store::PlacesFolder::in_cache(&self.cache_dir, self.env.tuning.durable)
+    }
+
+    /// Stores what a border file says of these positions.
+    pub fn places_put(&self, found: &[(Position, Placed)]) -> Result<()> {
+        self.changeable()?;
+        Ok(self.index().tx(|conn| index::put_places(conn, found))?)
+    }
+
+    /// Removes at most `limit` of what was stored; how many were removed.
+    pub fn places_clear(&self, limit: u32) -> Result<usize> {
+        self.changeable()?;
+        Ok(self.index().tx(|conn| index::clear_places(conn, limit))?)
     }
 
     /// What recovery did while this instance was opened.

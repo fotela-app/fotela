@@ -75,6 +75,7 @@ impl Viewer {
         let lib = &self.library(slug)?;
         let after = after.map(parse_position).transpose()?;
         let limit = limit.clamp(1, MAX_PAGE);
+        let borders = self.places();
         // One transaction: the writer commits on another connection meanwhile.
         let ix = self.index.lock().unwrap();
         ix.tx(|conn| {
@@ -105,7 +106,7 @@ impl Viewer {
                         // A guest's file that waits is gone until it is let in.
                         index::asset_detail(conn, lib, &row.id)?
                             .filter(|d| !d.waiting)
-                            .map(crate::detail::detail_of),
+                            .map(|d| crate::detail::detail_of(d, borders.as_deref())),
                         None,
                     ),
                     ChangeKind::Album => (
