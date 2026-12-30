@@ -1,13 +1,14 @@
 import { useQueries, useQueryClient, type InfiniteData, type QueryClient } from "@tanstack/react-query";
-import { Outlet, useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
+import { Link, Outlet, useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { monthQuery, useMonths } from "../../api/queries";
+import { monthQuery, useLibraries, useMonths } from "../../api/queries";
 import type { Item, TimelinePage } from "../../api/shapes";
 import { t } from "../../i18n";
 import { selection, useScope } from "../../organise/selection";
 import { ErrorText, errorMessage } from "../../shell/ErrorText";
-import { Button } from "../../ui";
+import { useAdministrator } from "../../shell/SettingsFrame";
+import { Button, goLink, PhotosIcon } from "../../ui";
 import { groupByDay } from "./groups";
 import { move, page, selectionKey } from "./keys";
 import { estimateHeight, GUTTER, layoutFlowing, optionsFor, type Band, type Day, type Layout, type Piece } from "./layout";
@@ -889,6 +890,11 @@ export function Dated({ slug }: { slug: string }) {
   });
 
   const uploadTo = usePlace();
+  // A library with nothing in it, not even a photo without a date or in the trash, shows whoever may set the server up
+  // how to bring photos in.
+  const library = useLibraries().data?.find((one) => one.slug === slug);
+  const bare = library !== undefined && library.dated + library.undated + library.trashed === 0;
+  const invite = useAdministrator() && bare && list?.length === 0 && ranging === null;
   return (
     <main>
       <div inert={open !== undefined}>
@@ -939,9 +945,20 @@ export function Dated({ slug }: { slug: string }) {
             ) : null}
           </div>
         )}
+        {invite ? (
+          <div className="flex flex-col items-center gap-4 px-4 py-16 text-center">
+            <span className="text-muted">
+              <PhotosIcon size={44} />
+            </span>
+            <h2 className="m-0 text-2xl font-bold">{t("timeline.noPhotosTitle")}</h2>
+            <p className="m-0 text-muted">{t(uploadTo === null ? "timeline.noPhotos" : "timeline.noPhotosDrop")}</p>
+          </div>
+        ) : null}
         <output
           className={
-            list !== undefined && list.length === 0
+            invite
+              ? "sr-only"
+              : list !== undefined && list.length === 0
               ? "block px-4 py-16 text-center text-muted"
               : ranging?.error !== undefined
                 ? "block p-4 text-danger"
@@ -952,11 +969,23 @@ export function Dated({ slug }: { slug: string }) {
             ? ranging.error === undefined
               ? t("timeline.selectingRange")
               : errorMessage(ranging.error)
-            : list !== undefined && list.length === 0
+            : invite
+              ? t("timeline.noPhotosTitle")
+              : list !== undefined && list.length === 0
               ? t(uploadTo === null ? "timeline.empty" : "timeline.emptyUpload")
               : ""}
         </output>
-        {list?.length === 0 ? <UploadHere /> : null}
+        {invite ? (
+          <UploadHere
+            main={
+              <Link to="/welcome" search={{ step: "photos", library: slug }} className={goLink}>
+                {t("timeline.bringIn")}
+              </Link>
+            }
+          />
+        ) : list?.length === 0 ? (
+          <UploadHere />
+        ) : null}
       </div>
       <Outlet />
     </main>

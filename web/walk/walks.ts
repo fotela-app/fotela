@@ -22,6 +22,7 @@ import { adminConsole } from "./scenarios/console.ts";
 import { addPhone } from "./scenarios/addPhone.ts";
 import { devices } from "./scenarios/devices.ts";
 import { faces } from "./scenarios/faces.ts";
+import { firstPhotos } from "./scenarios/firstPhotos.ts";
 import { language } from "./scenarios/language.ts";
 import { layout } from "./scenarios/layout.ts";
 import { login } from "./scenarios/login.ts";
@@ -357,6 +358,7 @@ const groups: [string, (report: Report, ctx: Ctx) => Promise<void>][] = [
   ["trash", trash],
   ["backup", backup],
   ["login", login],
+  ["first-photos", firstPhotos],
   ["family", family],
   ["sharing", sharing],
   ["people", people],

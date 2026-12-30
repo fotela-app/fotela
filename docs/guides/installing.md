@@ -178,8 +178,9 @@ An administrator who forgot their password stops the container and sets a new on
 - **The data volume.** On Linux a folder works as well as a named volume (`/srv/photos:/data`,
   owned by uid 1000). With Docker on macOS or Windows a host folder appears in the container as a
   FUSE mount, which fotela refuses for a data directory. Use a named volume there.
-- **Other folders.** Mount a watched folder or an external library, and give its path inside the
-  container to `fotela watch add` or `library create --external`. A backup folder is mounted the
+- **Other folders.** Mount a watched folder, an external library or a Google Photos export, and choose its
+  path inside the container on the page, which asks for the first photos after the first login. On the
+  command line it goes to `fotela watch add`, `library create --external` or `fotela migrate --from takeout`. A backup folder is mounted the
   same way for `fotela backup set`.
 - **Commands** run in a container of their own while the server is stopped:
   `docker compose stop`, then `docker compose run --rm fotela <command>`, then `docker compose up -d`.

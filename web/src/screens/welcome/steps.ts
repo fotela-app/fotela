@@ -20,7 +20,7 @@ type Row = {
 const ROWS: Record<Step, Row> = {
   account: { lacking: (server) => server.setup },
   library: { lacking: (server) => (server.libraries === undefined ? undefined : server.libraries === 0) },
-  // Watching a folder asks for the password again, and with login off there is none: the server refuses it.
+  // Bringing photos in is for someone logged in: under --no-login the run ends without it.
   photos: { possible: (server) => !server.loginOff },
   done: {},
 };
@@ -62,18 +62,21 @@ export function positionOf(plan: readonly Step[], step: Step, of: number | undef
 
 /**
  * `/welcome?step=<step>`: the wizard, at that step; `/welcome` alone, or a step it does not know, is the wizard at the
- * first step its run takes. `?library=` is the library it is about, `?of=` how many steps its run began with.
+ * first step its run takes. `?library=` is the library it is about, `?of=` how many steps its run began with, and
+ * `?way=` the way of the photos step: `phone`, `folder` or a source's id. Any other shows the list.
  */
-export type WelcomeSearch = { step?: Step; library?: string; of?: number };
+export type WelcomeSearch = { step?: Step; library?: string; of?: number; way?: string };
 
 export function welcomeSearch(search: Record<string, unknown>): WelcomeSearch {
   const asked = STEPS.find((step) => step === search["step"]);
   const library = search["library"];
   const of = search["of"];
+  const way = search["way"];
   return {
     ...(asked === undefined ? {} : { step: asked }),
     ...(typeof library === "string" ? { library } : {}),
     ...(typeof of === "number" && Number.isInteger(of) && of >= 1 && of < STEPS.length ? { of } : {}),
+    ...(typeof way === "string" && /^[a-z-]{1,32}$/.test(way) ? { way } : {}),
   };
 }
 

@@ -92,7 +92,7 @@ async function everyScreen(page: RecordingPage, origin: string, each: (screen: s
   for (const name of [shellWords.libraries, adminWords.imports, shellWords.search, shellWords.backup, adminWords.checks, adminWords.address, adminWords.system]) {
     await next(name, () => administration.getByRole("link", { name, exact: true }).click(), () => page.getByRole("heading", { name, level: 1, exact: true }).waitFor());
   }
-  await next("a library with nothing in it", () => page.goto(`${origin}/`).then(() => page.getByRole("button", { name: /Change library/ }).click()).then(() => page.getByRole("link", { name: "trips" }).click()), () => page.getByText(timelineWords.emptyUpload).waitFor());
+  await next("a library with nothing in it", () => page.goto(`${origin}/`).then(() => page.getByRole("button", { name: /Change library/ }).click()).then(() => page.getByRole("link", { name: "trips" }).click()), () => page.getByRole("heading", { name: timelineWords.noPhotosTitle }).waitFor());
   await next("photos with no date", () => page.getByRole("navigation", { name: shellWords.views }).getByRole("link", { name: shellWords.noDate }).first().click(), () => page.getByRole("heading", { name: shellWords.noDate }).waitFor());
   await next("more", async () => page.goto(`${origin}/more`), () => page.getByRole("heading", { name: shellWords.more }).waitFor());
   await next("an address with nothing", async () => page.goto(`${origin}/photos/nowhere`), () => page.getByRole("heading", { name: common.notFound }).waitFor());

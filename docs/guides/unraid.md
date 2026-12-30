@@ -72,6 +72,14 @@ The first one is what the link in the log begins with. When you change the port,
 Click fotela's icon, then **Logs**. The log has a link that sets the password of the account `admin`. Open it, choose a
 password, and log in. The link works once, for 24 hours. A restart of the app makes a new one until there is a password.
 
+## The first photos
+
+After the first login the page asks where the photos come from: a phone, a folder, a Google Photos export, or files from this
+computer. "Not now" goes on to the empty library, whose **Bring photos in** leads back.
+
+For a folder or an export, give the container the folder first: **Edit**, **Add another Path**, for example container path
+`/import` and the share as host path. An export is only read, so **Read Only** is right for it. Then choose `/import` on fotela's page.
+
 ## When it does not start
 
 The last line of the log says why.

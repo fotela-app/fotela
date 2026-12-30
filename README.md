@@ -99,6 +99,7 @@ Which way in is for what:
 | You have | Use |
 |---|---|
 | A library in Google Photos | Administration, Imports (not in 0.1.0 yet) |
+| Photos on a phone | The fotela app: Settings, Add a phone |
 | A folder that keeps getting photos, from a phone's sync app say | Administration, Imports |
 | Photos in a folder that should stay where they are | Administration, Libraries: an external library |
 | Some photos to add once | Upload them on the page, or `fotela import <folder>` where fotela runs |

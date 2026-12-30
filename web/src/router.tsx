@@ -82,8 +82,8 @@ const welcomeRoute = createRoute({
   path: "/welcome",
   validateSearch: welcomeSearch,
   component: function WelcomePage() {
-    const { step, of } = welcomeRoute.useSearch();
-    return <Welcome asked={step} of={of} />;
+    const { step, of, way } = welcomeRoute.useSearch();
+    return <Welcome asked={step} of={of} way={way} />;
   },
 });
 
