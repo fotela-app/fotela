@@ -25,9 +25,9 @@ pub fn known() -> PlacesFile {
     PlacesFile {
         id: "2026-12-16.1".to_owned(),
         url: "https://github.com/fotela-app/fotela/releases/download/places-2026-12-16.1/places-2026-12-16.1.db.gz".to_owned(),
-        size: 82_253_176,
-        sha256: "fdd53f4b66380ccb6c13b094bdf64ab729b279aed5c56fe6bea385bbe8d51247".to_owned(),
-        unpacked: 124_575_744,
+        size: 82_247_010,
+        sha256: "d17e6986a8cd7cd90334ffe9fe7e428c3a0add6c4a4211de2944fdabb50868f2".to_owned(),
+        unpacked: 124_567_552,
     }
 }
 

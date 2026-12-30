@@ -21,6 +21,11 @@ with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "expected.tsv
             wrong += 1
             print(f"{group}: {place}: {got}, not {want}")
 print(f"{places - wrong} of {places} places are named as expected")
+for table in ("country", "region", "area"):
+    several = file.db.execute(f"SELECT count(*) FROM {table} WHERE name || ifnull(en, '') || ifnull(zh, '') LIKE '%;%'").fetchone()[0]
+    if several:
+        wrong += several
+        print(f"{several} names in {table} hold more than one spelling")
 
 if len(sys.argv) > 2:
     count, out = int(sys.argv[2]), sys.argv[3]

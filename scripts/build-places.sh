@@ -11,7 +11,7 @@
 # scripts/places/requirements.txt (Python 3.12, every package pinned), and
 # checks the names of known places in it (scripts/places/expected.tsv). The
 # same extract gives the same bytes. On success <output-dir> holds the file,
-# the same gzipped, and the lines to paste into fotela's `KNOWN` are printed.
+# the same gzipped, and the lines to paste into `known()` in crates/fotela-core/src/places.rs are printed.
 #
 # Overture keeps only its last two releases: keep the extract, in
 # $FOTELA_PLACES_WORK when that is set, or else <output-dir>/.places/.

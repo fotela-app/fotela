@@ -58,6 +58,27 @@ def rank_key(kind, country, name, cls, size, population, key):
     return tier, -score, largest, -(population or 0), key
 
 
+def one(text, between):
+    """One spelling of a name that holds several, "德国;德國": the first in simplified Chinese (all of
+    whose characters GB 2312 has), or else the first."""
+    spellings = [part.strip() for part in re.split(f"[{between}]", text or "") if part.strip()]
+    for spelling in spellings:
+        try:
+            spelling.encode("gb2312")
+        except UnicodeEncodeError:
+            continue
+        return spelling
+    return spellings[0] if spellings else None
+
+
+def spelled(name, en, zh):
+    """The local name, the English and the Chinese one, each in one spelling. A slash also stands between
+    Chinese spellings, but in a local name between its languages: "België / Belgique / Belgien"."""
+    first = [part.strip() for part in name.split(";") if part.strip()]
+    en = [part.strip() for part in (en or "").split(";") if part.strip()]
+    return first[0] if first else name, en[0] if en else None, one(zh, ";/")
+
+
 def renamed(country, region, name, en, zh):
     """A name nobody uses, put right: the words an office adds, and Canberra's districts."""
     if country == "AU" and region == "Australian Capital Territory" and name.startswith(DISTRICT):

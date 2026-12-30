@@ -34,6 +34,8 @@ rows = db.execute(f"""
 above = db.execute(f"""
     SELECT id, subtype, country, name, en, zh FROM {division}
     WHERE subtype IN ('region', 'country', 'dependency') ORDER BY id""").fetchall()
+rows = [(*r[:3], *rule.spelled(*r[3:6]), *r[6:]) for r in rows]
+above = [(*r[:3], *rule.spelled(*r[3:6])) for r in above]
 print(len(rows), "areas", flush=True)
 
 
