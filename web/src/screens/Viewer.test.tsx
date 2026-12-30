@@ -1244,6 +1244,56 @@ describe("the information card", () => {
     await waitFor(() => expect(document.activeElement).toBe(within(card()).getByLabelText("Add a tag")));
     info();
   });
+
+  it("shows where a photo was taken in words, and its position when asked", async () => {
+    one({ id: "a", name: "a.jpg" });
+    loaded();
+    assets = {
+      a: {
+        body: fullAsset(
+          { id: "a", name: "a.jpg" },
+          {
+            gps: { lat: 1.5, lon: 2.25 },
+            place: { town: { name: "Hafen", en: "Harbour" }, region: { name: "Upper Westland", en: "Upper Westland" }, country: { name: "Westland", en: "Westland" } },
+          },
+        ),
+      },
+    };
+    start("/photos/family/a");
+    await screen.findByRole("img", { name: "a.jpg" });
+    info();
+    await waitFor(() => expect(terms()).toContain("Place"));
+    expect(within(card()).getByText("Harbour, Upper Westland, Westland").getAttribute("translate")).toBe("no");
+    const position = within(card()).getByText("Position").closest("details");
+    expect(position?.textContent).toContain("1.5, 2.25");
+    expect(position?.open).toBe(false);
+    fireEvent.click(within(card()).getByText("Position"));
+    expect(position?.open).toBe(true);
+  });
+
+  it("shows the position in numbers when there are no names", async () => {
+    one({ id: "a", name: "a.jpg" });
+    loaded();
+    assets = { a: { body: fullAsset({ id: "a", name: "a.jpg" }, { gps: { lat: 1.5, lon: 2.25 } }) } };
+    start("/photos/family/a");
+    await screen.findByRole("img", { name: "a.jpg" });
+    info();
+    await waitFor(() => expect(terms()).toContain("Place"));
+    expect(within(card()).getByText("1.5, 2.25")).toBeTruthy();
+    expect(within(card()).queryByText("Position")).toBeNull();
+  });
+
+  it("shows no place for a photo without a position, even if names came with it", async () => {
+    one({ id: "a", name: "a.jpg" });
+    loaded();
+    assets = { a: { body: fullAsset({ id: "a", name: "a.jpg" }, { place: { town: { name: "Hafen", en: "Harbour" } } }) } };
+    start("/photos/family/a");
+    await screen.findByRole("img", { name: "a.jpg" });
+    info();
+    await waitFor(() => expect(terms()).toContain("Type"));
+    expect(terms()).not.toContain("Place");
+    expect(within(card()).queryByText("Harbour")).toBeNull();
+  });
 });
 
 describe("the rating", () => {

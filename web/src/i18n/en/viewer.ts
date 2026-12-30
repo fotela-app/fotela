@@ -50,6 +50,8 @@ export const viewer = {
   library: "Library",
   place: "Place",
   placeValue: "{lat}, {lon}",
+  placeJoin: ", ",
+  placeNumbers: "Position",
   tags: "Tags",
   description: "Description",
   title: "Title",
