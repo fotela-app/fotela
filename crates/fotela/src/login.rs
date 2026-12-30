@@ -365,6 +365,16 @@ pub(crate) async fn password_again(
     }
 }
 
+/// For a route that makes the server read files outside the data directory and asks for no
+/// password: whoever reaches a server without accounts, or under `--no-login`, must not be able
+/// to use it. `None` when there is an account ([`asked_account`]), else 403 saying `refused`.
+pub(crate) fn needs_account(app: &App, identity: &Identity, refused: &str) -> Option<Response> {
+    match asked_account(app, identity) {
+        Some(_) => None,
+        None => Some(Failure(StatusCode::FORBIDDEN, refused.into()).into_response()),
+    }
+}
+
 /// `password` checked and throttled as a login of `account`; the answer that refuses it, if any:
 /// [`unproved`] without one, 403 `wrong_current` for a wrong one, 429 or 503 as for a login. What it
 /// says is not looked at for a person who has none.

@@ -975,7 +975,7 @@ export function useEmptyTrash() {
   );
 }
 
-export type NewLibrary = { slug: string; name?: string; external_root?: string; password?: string };
+export type NewLibrary = { slug: string; name?: string; external_root?: string };
 
 export function useCreateLibrary() {
   const client = useQueryClient();
@@ -988,7 +988,7 @@ export function useCreateLibrary() {
 }
 
 export type WatchChange =
-  | { action: "add"; dir: string; library: string; delete_after_import: boolean; password: string }
+  | { action: "add"; dir: string; library: string; delete_after_import: boolean; password?: string }
   | { action: "change"; dir: string; delete_after_import: boolean; password?: string }
   | { action: "remove"; dir: string };
 
@@ -1524,8 +1524,7 @@ export const useCancelSearchDownload = () => useSearchChange<Record<string, neve
 export type HelperPlace = { password: string; where: "this" } | { password: string; address: string; code: string };
 export const usePlaceSearchHelper = () => useSearchChange<HelperPlace>("/api/admin/search/helper");
 
-/** Without a password, the source, folder and library must be those of the move that ran last. */
-export type MovingStart = { source: string; folder: string; library: string; apply: boolean; password?: string };
+export type MovingStart = { source: string; folder: string; library: string; apply: boolean };
 
 export function useStartMoving() {
   const client = useQueryClient();

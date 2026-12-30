@@ -75,7 +75,7 @@ const accepted = { status: 202, body: {} };
 const sentStart = (apply: boolean) => ({ url: "/api/admin/migrate", method: "POST", body: { source: "takeout", folder: FOLDER, library: "family", apply } });
 
 describe("moving a library from another service", () => {
-  it("starts with the services there are, and the dialog sends the folder, the library and the password for a look", async () => {
+  it("starts with the services there are, and the dialog sends the folder and the library for a look", async () => {
     const { sent, world, router } = openImports({}, { [POST]: accepted });
     expect(await screen.findByRole("region", { name: "From another service" })).toBeTruthy();
     expect(main().getByText("Albums, favourites, descriptions, dates, places and names come along.")).toBeTruthy();
@@ -88,14 +88,13 @@ describe("moving a library from another service", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Check the export" }));
     expect(await within(dialog).findByText("Type the folder.")).toBeTruthy();
     fill(dialog, "Folder on the server", ` ${FOLDER} `);
-    fireEvent.click(within(dialog).getByRole("button", { name: "Check the export" }));
-    expect(await within(dialog).findByText("Type your own password.")).toBeTruthy();
+    expect(within(dialog).queryByLabelText("Your password")).toBeNull();
     expect(sent).toHaveLength(0);
-    fill(dialog, "Your password", "pw");
     world.routes["GET /api/admin/migrate"] = state({ running: running() });
     fireEvent.click(within(dialog).getByRole("button", { name: "Check the export" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(sent).toEqual([{ ...sentStart(false), body: { ...sentStart(false).body, password: "pw" } }]);
+    expect(sent).toEqual([sentStart(false)]);
+    expect(sent[0]!.body).not.toHaveProperty("password");
     expect(await screen.findByText("Step 1 of 2: checking the export")).toBeTruthy();
     expect(router.state.location.pathname).toBe("/admin/imports/last");
   });
@@ -115,18 +114,14 @@ describe("moving a library from another service", () => {
     await offered();
   });
 
-  it("empties and focuses a wrong password and keeps the folder", async () => {
-    openImports({}, { [POST]: refusal(403, "the password is wrong") });
+  it("shows a refusal of the check and keeps the folder", async () => {
+    openImports({}, { [POST]: refusal(409, "a move is running") });
     await chooseFolder();
     const dialog = await screen.findByRole("dialog");
     await within(dialog).findByRole("option");
     fill(dialog, "Folder on the server", FOLDER);
-    fill(dialog, "Your password", "wrong");
     fireEvent.click(within(dialog).getByRole("button", { name: "Check the export" }));
-    expect((await within(dialog).findByRole("alert")).textContent).toBe("the password is wrong");
-    const own = within(dialog).getByLabelText("Your password") as HTMLInputElement;
-    await waitFor(() => expect(own.value).toBe(""));
-    expect(document.activeElement).toBe(own);
+    expect((await within(dialog).findByRole("alert")).textContent).toBe("a move is running");
     expect((within(dialog).getByLabelText("Folder on the server") as HTMLInputElement).value).toBe(FOLDER);
   });
 
@@ -191,7 +186,7 @@ describe("moving a library from another service", () => {
     expect(main().getAllByRole("button", { name: "Choose the folder…" })).toHaveLength(2);
   });
 
-  it("imports what was found without asking for the password again", async () => {
+  it("imports what was found", async () => {
     const { sent } = open({ last: ran({ report: report() }) }, { [POST]: accepted });
     expect(await screen.findByText("The check is through. Nothing is imported yet: press Import to bring them in.")).toBeTruthy();
     fireEvent.click(await screen.findByRole("button", { name: "Import" }));

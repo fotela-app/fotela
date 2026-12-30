@@ -50,7 +50,6 @@ describe("the page of one import from another service", () => {
     const dialog = await screen.findByRole("dialog", { name: "Move from Google Photos" });
     await within(dialog).findByRole("option");
     fill(dialog, "Folder on the server", asked.folder);
-    fill(dialog, "Your password", "pw");
     world.routes["GET /api/admin/migrate"] = state({ running: running() });
     fireEvent.click(within(dialog).getByRole("button", { name: "Check the export" }));
     expect(await title("Check the export")).toBeTruthy();

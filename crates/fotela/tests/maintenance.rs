@@ -380,7 +380,7 @@ fn the_daily_emptying_does_not_run_during_a_scan_and_empties_once_it_has_ended()
         ],
     );
     let admin = server.setup("anna", "Anna", PASSWORD);
-    let body = json!({ "slug": "trips", "external_root": cli.src(), "password": PASSWORD });
+    let body = json!({ "slug": "trips", "external_root": cli.src() });
     let made = server.post("/api/admin/libraries", &body.to_string(), &[("Cookie", &admin)]);
     assert_eq!(made.status, 201, "{}", text(&made));
     let scan = server.post("/api/admin/libraries/trips/scan", r#"{"full": false}"#, &[("Cookie", &admin)]);

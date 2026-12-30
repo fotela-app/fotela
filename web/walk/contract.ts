@@ -373,7 +373,7 @@ async function consoleChecks(report: Report, api: Api, dir: string, password: st
     expectShape("new library", shapes.createdLibrary, await ok(api.post("/api/admin/libraries", { slug: "contract-plain" }), "new library"));
     const folder = mkdtempSync(join(dir, "contract-external-"));
     copyFileSync(join(dir, "samples", "family", "big", "wide.jpg"), join(folder, "wide.jpg"));
-    const external = await ok(api.post("/api/admin/libraries", { slug: "contract-external", external_root: folder, password }), "new external library");
+    const external = await ok(api.post("/api/admin/libraries", { slug: "contract-external", external_root: folder }), "new external library");
     expectShape("new external library", shapes.createdLibrary, external);
     for (const [kind, path, body] of [
       ["scan", "/api/admin/libraries/contract-external/scan", { full: true, accept_empty: false }],
@@ -404,17 +404,17 @@ async function consoleChecks(report: Report, api: Api, dir: string, password: st
       throw new Error("the import has not ended after 20 s");
     };
     const what = { source: "takeout", folder: madeUpTakeout(dir, 500), library: "contract-plain" };
-    const looked = await run({ ...what, apply: false, password });
+    const looked = await run({ ...what, apply: false });
     if (looked?.report?.files.new !== 503 || looked.free === undefined) throw new Error(`the check says ${JSON.stringify(looked?.report?.files)}`);
     const brought = await run({ ...what, apply: true });
     if (brought?.report?.files.new !== 2 || brought.report.files.not_a_photo.count !== 501 || brought.report.files.not_a_photo.first.length !== 100) throw new Error(`the import says ${JSON.stringify(brought?.report?.files).slice(0, 400)}`);
-    const refused = await run({ ...what, folder: mkdtempSync(join(dir, "contract-plain-")), apply: false, password });
+    const refused = await run({ ...what, folder: mkdtempSync(join(dir, "contract-plain-")), apply: false });
     if (refused?.refused === undefined) throw new Error(`a folder that is no export ends as ${JSON.stringify(refused)}`);
   });
   await report.check("a watched folder is added, changed and removed, and the watched folders fit their shape", async () => {
     expectShape("no watched folder", shapes.watchState, await ok(api.get("/api/watch"), "watch"));
     const folder = mkdtempSync(join(dir, "contract-watched-"));
-    const added = await ok(api.post("/api/admin/watch", { dir: folder, library: "family", delete_after_import: false, password }), "watch add");
+    const added = await ok(api.post("/api/admin/watch", { dir: folder, library: "family", delete_after_import: false }), "watch add");
     expectShape("watched folder added", shapes.watchSetting, added);
     expectShape("watched folder changed", shapes.watchSetting, await ok(api.post("/api/admin/watch/change", { dir: folder, delete_after_import: false }), "watch change"));
     const recorded = (added as { dir: string }).dir;

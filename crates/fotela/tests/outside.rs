@@ -1075,16 +1075,6 @@ fn asked_again(cli: &Cli, taken: std::net::SocketAddr) -> Vec<(&'static str, Val
             0,
         ),
         (
-            "/api/admin/libraries",
-            json!({ "slug": "old", "external_root": nowhere, "password": "" }),
-            400,
-        ),
-        (
-            "/api/admin/migrate",
-            json!({ "source": "takeout", "folder": nowhere, "library": "family", "apply": false, "password": "" }),
-            400,
-        ),
-        (
             "/api/backup/folder",
             json!({ "dir": nowhere, "external": false, "password": "" }),
             0,
@@ -1096,7 +1086,7 @@ fn asked_again(cli: &Cli, taken: std::net::SocketAddr) -> Vec<(&'static str, Val
         ),
         (
             "/api/admin/watch",
-            json!({ "dir": nowhere, "library": "family", "delete_after_import": false, "password": "" }),
+            json!({ "dir": nowhere, "library": "family", "delete_after_import": true, "password": "" }),
             400,
         ),
         (
@@ -1231,6 +1221,40 @@ fn where_the_password_is_asked_again_a_tied_person_signs_in_again_and_for_five_m
 }
 
 #[test]
+fn a_tied_person_adds_a_folder_to_watch_or_to_show_and_moves_photos_in_without_signing_in_again() {
+    let signer = Signer::p256();
+    let cli = tied(&signer);
+    let folder = |name: &str| {
+        let dir = cli.dir.path().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    };
+    let server = start(&cli);
+    let mut anna = Browser::signs_in(&server, &signer, ID);
+    assert_eq!(anna.session(&server).get("confirmed_s"), None);
+    for (path, body, status) in [
+        (
+            "/api/admin/libraries",
+            json!({ "slug": "films", "external_root": folder("films") }),
+            201,
+        ),
+        (
+            "/api/admin/watch",
+            json!({ "dir": folder("phone"), "library": "family", "delete_after_import": false }),
+            201,
+        ),
+        (
+            "/api/admin/migrate",
+            json!({ "source": "takeout", "folder": folder("export"), "library": "family", "apply": false }),
+            202,
+        ),
+    ] {
+        let reply = anna.posts(&server, path, &body);
+        assert_eq!(reply.status, status, "{path}: {}", String::from_utf8_lossy(&reply.body));
+    }
+}
+
+#[test]
 fn a_tied_administrator_gives_power_away_only_where_they_have_just_signed_in_again() {
     let signer = Signer::p256();
     let cli = tied(&signer);
@@ -1316,7 +1340,6 @@ fn a_person_comes_back_to_a_screen_of_the_page_and_nowhere_else() {
     let mut anna = Browser::signs_in(&server, &signer, ID);
     for (to, path) in [
         ("backup", "/admin/backup"),
-        ("welcome", "/welcome?step=photos"),
         ("imports", "/admin/imports"),
         ("family", "/family"),
         ("//evil.example", "/"),

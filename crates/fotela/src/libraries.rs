@@ -21,13 +21,12 @@
 
 use crate::auth::Identity;
 use crate::console::{Kind, MAX_FINDINGS, Ticket};
-use crate::interim::Peer;
-use crate::login::{bad_request, password_again};
+use crate::login::{bad_request, needs_account};
 use crate::restore::refuse_copying_to;
 use crate::serve::{App, Failure, fail_stop, only_keys};
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, Path, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::extract::{Path, State};
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use fotela_core::{Error, ExternalFolder, Fixable, ScanOptions, ScanReport, Writer};
@@ -42,13 +41,12 @@ struct Create {
     slug: String,
     name: Option<String>,
     external_root: Option<std::path::PathBuf>,
-    password: Option<String>,
 }
 
 fn parse_create(body: &[u8]) -> Result<Create, String> {
     let value: serde_json::Value = serde_json::from_slice(body).map_err(|e| format!("the body is not JSON: {e}"))?;
     let object = value.as_object().ok_or("the body is not a JSON object")?;
-    only_keys(object, &["slug", "name", "external_root", "password"])?;
+    only_keys(object, &["slug", "name", "external_root"])?;
     let text = |name: &str| match object.get(name) {
         Some(serde_json::Value::String(s)) => Ok(Some(s.clone())),
         Some(_) => Err(format!("\"{name}\" is not a string")),
@@ -63,26 +61,18 @@ fn parse_create(body: &[u8]) -> Result<Create, String> {
         slug,
         name: text("name")?,
         external_root,
-        password: text("password")?,
     })
 }
 
-/// `POST /api/admin/libraries` `{"slug", "name"?, "external_root"?, "password"?}`:
-/// create a library, or, with `external_root`, an external library over that
-/// folder, which needs the password: the server reads files outside the
+/// `POST /api/admin/libraries` `{"slug", "name"?, "external_root"?}`: create a
+/// library, or, with `external_root`, an external library over that folder,
+/// which somebody must be logged in for: the server reads files outside the
 /// data directory from then on. 201 and the library as recorded.
-pub(crate) async fn create(
-    State(app): State<Arc<App>>,
-    Extension(identity): Extension<Identity>,
-    ConnectInfo(peer): ConnectInfo<Peer>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
+pub(crate) async fn create(State(app): State<Arc<App>>, Extension(identity): Extension<Identity>, body: Bytes) -> Response {
     let Create {
         slug,
         name,
         external_root,
-        password,
     } = match parse_create(&body) {
         Ok(asked) => asked,
         Err(message) => return bad_request(message),
@@ -93,11 +83,7 @@ pub(crate) async fn create(
             if let Err(fixed) = app.refuse_fixed(Fixable::Folders) {
                 return fixed.into_response();
             }
-            let Some(password) = password else {
-                return bad_request("\"password\" is missing".into());
-            };
-            let refused = "log in to create an external library";
-            if let Some(refusal) = password_again(&app, &identity, &peer, &headers, password, refused).await {
+            if let Some(refusal) = needs_account(&app, &identity, "log in to create an external library") {
                 return refusal;
             }
             // The folder and what it must not overlap, looked at off the writer.

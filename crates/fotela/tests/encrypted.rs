@@ -183,7 +183,7 @@ fn an_encrypted_library_is_served() {
     let thumb = server.request(&address, &cookie);
     assert_eq!((thumb.status, thumb.header("content-type")), (200, Some("image/jpeg")));
     assert_eq!(server.request(&address, &cookie).body, thumb.body);
-    let body = json!({"slug": "films", "external_root": cli.src(), "password": PASSWORD}).to_string();
+    let body = json!({"slug": "films", "external_root": cli.src()}).to_string();
     assert_eq!(server.post("/api/admin/libraries", &body, &cookie).status, 201);
     let before = files(&cli.src());
     let headers = [
@@ -288,7 +288,7 @@ fn told_and_failed(encrypted: bool) -> String {
     std::fs::write(&shut, WORD).unwrap();
     mode(&shut, 0o000);
     let named = format!("{WORD}-films");
-    let body = json!({"slug": named, "external_root": films, "password": PASSWORD}).to_string();
+    let body = json!({"slug": named, "external_root": films}).to_string();
     assert_eq!(server.post("/api/admin/libraries", &body, &cookie).status, 201);
     let began = std::time::Instant::now();
     let scan = |ends: &str| {

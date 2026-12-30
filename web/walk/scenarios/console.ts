@@ -180,7 +180,6 @@ export async function adminConsole(report: Report, ctx: Ctx): Promise<void> {
             await page.getByRole("button", { name: watchedWords.add, exact: true }).click();
             const dialog = page.getByRole("dialog", { name: watchedWords.dialogTitle, exact: true });
             await dialog.getByLabel(watchedWords.dir, { exact: true }).fill(folder);
-            await dialog.getByLabel(jobsWords.yourPassword, { exact: true }).fill(PASSWORD);
             await dialog.getByRole("button", { name: watchedWords.save, exact: true }).click();
             await dialog.waitFor({ state: "detached" });
             // The watcher reads watch.json after the answer: the page reads the list again until it shows the folder.
@@ -217,7 +216,6 @@ export async function adminConsole(report: Report, ctx: Ctx): Promise<void> {
               const dialog = page.getByRole("dialog", { name: say(movingWords.dialogTitle, { service: "Google Photos" }), exact: true });
               await dialog.getByLabel(movingWords.folder, { exact: true }).fill(folder);
               await dialog.getByLabel(movingWords.library, { exact: true }).selectOption("family");
-              await dialog.getByLabel(jobsWords.yourPassword, { exact: true }).fill(PASSWORD);
               await dialog.getByRole("button", { name: movingWords.look, exact: true }).click();
               await dialog.waitFor({ state: "detached" });
             };

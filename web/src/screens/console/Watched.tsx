@@ -36,12 +36,13 @@ function AddDialog({ libraries, onClose, onSaved }: { libraries: Library[]; onCl
   const ownField = useRef<HTMLInputElement>(null);
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    const lacking = lack(own);
+    // Only deletion asks for the password.
+    const lacking = deletes ? lack(own) : null;
     const found = dir.trim() === "" ? { field: "dir" as const, text: t("watched.dirEmpty") } : lacking !== null ? { field: "own" as const, text: lacking } : null;
     setProblem(found);
     if (found !== null) return;
     change.mutate(
-      { action: "add", dir: dir.trim(), library, delete_after_import: deletes, password: own },
+      { action: "add", dir: dir.trim(), library, delete_after_import: deletes, ...(deletes ? { password: own } : {}) },
       {
         onSuccess: (answer) => {
           setOwn("");
@@ -82,7 +83,7 @@ function AddDialog({ libraries, onClose, onSaved }: { libraries: Library[]; onCl
           </label>
           <p className="text-sm text-muted">{t("watched.deleteHint")}</p>
         </div>
-        <OwnPassword value={own} onChange={setOwn} inputRef={ownField} error={problem?.field === "own" ? problem.text : null} />
+        {deletes ? <OwnPassword value={own} onChange={setOwn} inputRef={ownField} error={problem?.field === "own" ? problem.text : null} /> : null}
         <ErrorText error={change.error} />
         <div className="flex flex-wrap justify-end gap-3">
           <Button onClick={onClose}>{t("common.cancel")}</Button>

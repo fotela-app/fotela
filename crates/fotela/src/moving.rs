@@ -18,13 +18,12 @@
 
 use crate::auth::Identity;
 use crate::console::{MAX_FINDINGS, time_now};
-use crate::interim::Peer;
-use crate::login::{asked_account, bad_request, password_again};
+use crate::login::{bad_request, needs_account};
 use crate::serve::{App, Failure, fail_stop, only_keys};
 use crate::session::Kept;
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::extract::State;
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use fotela_core::bring::{BringReport, Progress, STOPPED, Step, bring};
@@ -46,7 +45,7 @@ const TRIES: u32 = 3;
 /// Once it has gone on for so long, it was not the import that ended the server at once.
 const LASTED: Duration = Duration::from_secs(60);
 
-/// What a run is of. The same as the last run's needs no password again.
+/// What a run is of.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct What {
     source: String,
@@ -139,13 +138,6 @@ struct Last {
     asked: bool,
     /// Free on the library's disk when it ended.
     free: Option<u64>,
-    /// Nobody gave the password for it since the server started.
-    #[serde(skip, default = "yes")]
-    from_before: bool,
-}
-
-fn yes() -> bool {
-    true
 }
 
 #[derive(Default)]
@@ -270,15 +262,6 @@ impl Moves {
         if let Err(e) = written.and_then(|bytes| kept.replace(&bytes)) {
             eprintln!("warning: an import from another service would not go on after a restart: {e}");
         }
-    }
-
-    /// Whether the run that goes on, or the last one, is of this: the password was given for it.
-    /// `asks`: there is a password to ask. Without one, only what was started since the server did
-    /// counts: a server started again with `--no-login` reads no folder for whoever reaches it.
-    fn known(&self, what: &What, asks: bool) -> bool {
-        let now = self.now();
-        let running = now.running.as_ref().is_some_and(|r| r.what == *what && (asks || !r.resumed));
-        running || now.last.as_ref().is_some_and(|l| l.what == *what && (asks || !l.from_before))
     }
 
     /// Start a run on a thread of its own. `Err`: one runs already.
@@ -416,7 +399,6 @@ impl Moves {
                 finished: time_now(),
                 resumed: running.resumed,
                 end: (end.0.into(), end.1),
-                from_before: running.resumed,
                 asked: running.shared.stop.load(Ordering::Relaxed),
                 free,
             });
@@ -497,8 +479,8 @@ fn answered(status: StatusCode, body: Value) -> Response {
     (status, [(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
 }
 
-/// Go on with the import that ran when the server ended, if one did. It was allowed when a person
-/// started it with their password; nothing else is started by this. What keeps it from going on is
+/// Go on with the import that ran when the server ended, if one did. It was allowed when a person who
+/// was logged in started it; nothing else is started by this. What keeps it from going on is
 /// how it ended then, and the page offers to try again.
 pub(crate) fn go_on(app: Arc<App>) {
     let (what, tries) = {
@@ -571,14 +553,13 @@ struct Asked {
     entry: &'static Entry,
     what: What,
     apply: bool,
-    password: Option<String>,
 }
 
 /// Nothing here looks at the file system.
 fn parse(body: &[u8]) -> Result<Asked, String> {
     let value: Value = serde_json::from_slice(body).map_err(|e| format!("the body is not JSON: {e}"))?;
     let object = value.as_object().ok_or("the body is not a JSON object")?;
-    only_keys(object, &["source", "folder", "library", "apply", "password"])?;
+    only_keys(object, &["source", "folder", "library", "apply"])?;
     let text = |name: &str| match object.get(name) {
         Some(Value::String(s)) => Ok(Some(s.clone())),
         Some(_) => Err(format!("\"{name}\" is not a string")),
@@ -605,38 +586,19 @@ fn parse(body: &[u8]) -> Result<Asked, String> {
             library: needed("library")?,
         },
         apply,
-        password: text("password")?,
     })
 }
 
-/// `POST /api/admin/migrate` `{"source", "folder", "library", "apply", "password"?}`: look through an
+/// `POST /api/admin/migrate` `{"source", "folder", "library", "apply"}`: look through an
 /// export, or with `apply` import it. 202: it has begun, and `GET /api/admin/migrate` follows it.
-/// The password is needed as for a watched folder, since the server reads files outside the data
-/// directory, but not for the source, folder and library of the last run.
-pub(crate) async fn start(
-    State(app): State<Arc<App>>,
-    Extension(identity): Extension<Identity>,
-    ConnectInfo(peer): ConnectInfo<Peer>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let Asked {
-        entry,
-        what,
-        apply,
-        password,
-    } = match parse(&body) {
+/// Somebody must be logged in, since the server reads files outside the data directory.
+pub(crate) async fn start(State(app): State<Arc<App>>, Extension(identity): Extension<Identity>, body: Bytes) -> Response {
+    let Asked { entry, what, apply } = match parse(&body) {
         Ok(asked) => asked,
         Err(message) => return bad_request(message),
     };
-    if !app.moves.known(&what, asked_account(&app, &identity).is_some()) {
-        let Some(password) = password else {
-            return bad_request("\"password\" is missing".into());
-        };
-        let refused = "log in to move photos in";
-        if let Some(refusal) = password_again(&app, &identity, &peer, &headers, password, refused).await {
-            return refusal;
-        }
+    if let Some(refusal) = needs_account(&app, &identity, "log in to move photos in") {
+        return refusal;
     }
     match app.libraries.find(&what.library) {
         None => return bad_request(format!("no library {:?}", what.library)),
@@ -823,7 +785,6 @@ mod tests {
         let (moves, file) = after_a_restart();
         let first = moves.answer()["running"].clone();
         assert_eq!((&first["run"], &first["resumed"]), (&json!(5), &json!(true)), "{first}");
-        assert!(moves.known(&what(), true) && !moves.known(&what(), false));
         let beside = moves.start(writer.clone(), quick(), what(), true, false, || None);
         assert!(beside.is_err());
 
@@ -884,7 +845,6 @@ mod tests {
         assert_eq!(files["unreadable"]["count"], 0, "{files}");
         assert_eq!(files["not_reached"], 1, "{files}");
         assert!(!moves.stop());
-        assert!(moves.known(&what(), false));
         assert!(!writer.stopped());
     }
 

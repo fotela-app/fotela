@@ -585,7 +585,7 @@ fn a_wrong_password_is_403_leaves_watch_json_alone_and_counts_toward_the_login_t
     let admin = server.setup("anna", "Anna", PASSWORD);
     let doc = cli.data().join("watch.json");
     for n in 0..4 {
-        let reply = add(&server, &admin, &phone, false, "not her password");
+        let reply = add(&server, &admin, &phone, true, "not her password");
         assert_eq!(
             (reply.status, error_of(&reply).as_str()),
             (403, "the password is wrong"),
@@ -599,8 +599,30 @@ fn a_wrong_password_is_403_leaves_watch_json_alone_and_counts_toward_the_login_t
     let login = json!({ "login": "anna", "password": PASSWORD }).to_string();
     let slowed = server.post("/api/v1/session", &login, &[]);
     assert_eq!(slowed.status, 429, "{}", text(&slowed));
-    assert_eq!(add(&server, &admin, &phone, false, PASSWORD).status, 429);
+    assert_eq!(add(&server, &admin, &phone, true, PASSWORD).status, 429);
     assert!(!doc.exists());
+}
+
+#[test]
+fn a_watched_folder_without_deletion_needs_no_password_and_one_with_deletion_does() {
+    let cli = Cli::new();
+    let (phone, camera) = (folder_of(&cli, "phone"), folder_of(&cli, "camera"));
+    let server = serve_watching(&cli, &[], &[]);
+    let admin = server.setup("anna", "Anna", PASSWORD);
+    let without = |dir: &std::path::Path, delete_after_import: bool| {
+        let body = json!({ "dir": dir, "library": "family", "delete_after_import": delete_after_import });
+        server.post("/api/admin/watch", &body.to_string(), &[("Cookie", &admin)])
+    };
+    let added = without(&phone, false);
+    assert_eq!(added.status, 201, "{}", text(&added));
+    let doc = cli.data().join("watch.json");
+    let before = std::fs::read(&doc).unwrap();
+    let refused = without(&camera, true);
+    assert_eq!(
+        (refused.status, error_of(&refused).as_str()),
+        (400, "\"password\" is missing")
+    );
+    assert_eq!(std::fs::read(&doc).unwrap(), before);
 }
 
 #[test]
@@ -919,42 +941,32 @@ fn walk(dir: &std::path::Path) -> Vec<PathBuf> {
 }
 
 #[test]
-fn an_external_library_needs_the_password_and_a_folder_and_backup_knows_it_at_once() {
+fn an_external_library_needs_a_folder_and_no_password_and_backup_knows_it_at_once() {
     let cli = Cli::new();
     let server = start(&cli, &[]);
     let admin = server.setup("anna", "Anna", PASSWORD);
     let shoebox = folder_of(&cli, "shoebox");
-    let external = |password: Option<&str>, dir: &std::path::Path| {
-        let mut body = json!({ "slug": "shoebox", "external_root": dir });
-        if let Some(password) = password {
-            body["password"] = password.into();
-        }
-        create(&server, &admin, body)
-    };
+    let external = |dir: &std::path::Path| create(&server, &admin, json!({ "slug": "shoebox", "external_root": dir }));
     let nowhere = cli.dir.path().join("nowhere");
     for (reply, expected) in [
-        (external(None, &shoebox), (400, "\"password\" is missing".to_owned())),
         (
-            external(Some("not her password"), &shoebox),
-            (403, "the password is wrong".to_owned()),
+            create(
+                &server,
+                &admin,
+                json!({ "slug": "shoebox", "external_root": shoebox, "password": PASSWORD }),
+            ),
+            (400, "unknown key \"password\"".to_owned()),
         ),
+        (external(&nowhere), (400, format!("{} is not a folder", nowhere.display()))),
         (
-            external(Some(PASSWORD), &nowhere),
-            (400, format!("{} is not a folder", nowhere.display())),
-        ),
-        (
-            external(Some(PASSWORD), &cli.data()),
+            external(&cli.data()),
             (
                 400,
                 "the external folder and the data directory must not contain one another".to_owned(),
             ),
         ),
         (
-            create(
-                &server,
-                &admin,
-                json!({ "slug": "shoebox", "external_root": "shoebox", "password": PASSWORD }),
-            ),
+            create(&server, &admin, json!({ "slug": "shoebox", "external_root": "shoebox" })),
             (400, "\"external_root\" must be an absolute path".to_owned()),
         ),
         (
@@ -978,7 +990,7 @@ fn an_external_library_needs_the_password_and_a_folder_and_backup_knows_it_at_on
     assert!(!cli.data().join("meta/shoebox").exists(), "nothing was created");
     assert_eq!(slugs(&server, &admin), ["family"]);
 
-    let made = external(Some(PASSWORD), &shoebox);
+    let made = external(&shoebox);
     assert_eq!(made.status, 201, "{}", text(&made));
     assert_eq!(made.json()["external_root"], text_of(&shoebox));
     assert!(!cli.data().join("originals/shoebox").exists());
@@ -1003,11 +1015,7 @@ fn a_folder_is_compared_with_the_folders_it_overlaps_where_they_lead_now_not_as_
     for dir in [mnt.join("pics"), mnt.join("drop"), disk.join("pics/new"), disk.join("drop")] {
         std::fs::create_dir_all(dir).unwrap();
     }
-    let made = create(
-        &server,
-        &admin,
-        json!({ "slug": "trips", "external_root": mnt.join("pics"), "password": PASSWORD }),
-    );
+    let made = create(&server, &admin, json!({ "slug": "trips", "external_root": mnt.join("pics") }));
     assert_eq!(made.status, 201, "{}", text(&made));
     let added = add(&server, &admin, &mnt.join("drop"), true, PASSWORD);
     assert_eq!(added.status, 201, "{}", text(&added));
@@ -1029,7 +1037,7 @@ fn a_folder_is_compared_with_the_folders_it_overlaps_where_they_lead_now_not_as_
         )
     );
     // An external library on the watched folder.
-    let body = json!({ "slug": "pets", "external_root": disk.join("drop"), "password": PASSWORD });
+    let body = json!({ "slug": "pets", "external_root": disk.join("drop") });
     let refused = create(&server, &admin, body);
     assert_eq!(
         (refused.status, error_of(&refused)),
@@ -1056,7 +1064,7 @@ fn without_an_account_or_under_no_login_an_external_library_cannot_be_created_bu
         }
         let shoebox = folder_of(&cli, "shoebox");
         let server = start(&cli, &args);
-        let body = json!({ "slug": "shoebox", "external_root": shoebox, "password": PASSWORD });
+        let body = json!({ "slug": "shoebox", "external_root": shoebox });
         let refused = create(&server, "", body);
         assert_eq!(
             (refused.status, error_of(&refused).as_str()),
@@ -1097,7 +1105,7 @@ fn snapshot(root: &std::path::Path) -> Vec<(String, u64, std::time::SystemTime, 
 
 /// An external library `trips` on `dir`, created from the page.
 fn external_trips(server: &Server, admin: &str, dir: &std::path::Path) {
-    let body = json!({ "slug": "trips", "external_root": dir, "password": PASSWORD });
+    let body = json!({ "slug": "trips", "external_root": dir });
     let made = create(server, admin, body);
     assert_eq!(made.status, 201, "{}", text(&made));
 }

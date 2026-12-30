@@ -11,7 +11,7 @@
 
 use crate::auth::Identity;
 use crate::interim::Peer;
-use crate::login::{bad_request, password_again};
+use crate::login::{bad_request, needs_account, password_again};
 use crate::restore::refuse_copying_to;
 use crate::serve::{App, Failure, fail_stop, only_keys};
 use axum::body::Bytes;
@@ -181,9 +181,11 @@ fn answer(status: StatusCode, folder: &Folder) -> Response {
     (status, [(header::CACHE_CONTROL, "no-store")], Json(folder)).into_response()
 }
 
-/// `POST /api/admin/watch` `{"dir", "library", "delete_after_import", "password"}`:
-/// watch a folder. The password comes first: it lets the server read, and
-/// perhaps remove, files outside the data directory.
+/// `POST /api/admin/watch` `{"dir", "library", "delete_after_import", "password"?}`:
+/// watch a folder. Who asks is checked first: the server reads files outside
+/// the data directory from then on, so somebody must be logged in. With
+/// `delete_after_import` it needs the password: files are removed from the
+/// folder.
 pub(crate) async fn add(
     State(app): State<Arc<App>>,
     Extension(identity): Extension<Identity>,
@@ -194,14 +196,20 @@ pub(crate) async fn add(
     let known = ["dir", "library", "delete_after_import", "password"];
     let asked = Asked::parse(&body, &known).and_then(|(asked, dir)| {
         let library = asked.text("library")?.ok_or("\"library\" is missing")?;
-        Ok((dir, library, asked.switch()?, asked.password()?))
+        let delete_after_import = asked.switch()?;
+        let password = delete_after_import.then(|| asked.password()).transpose()?;
+        Ok((dir, library, delete_after_import, password))
     });
     let (dir, library, delete_after_import, password) = match asked {
         Ok(asked) => asked,
         Err(message) => return bad_request(message),
     };
     let refused = "log in to add a watched folder";
-    if let Some(refusal) = password_again(&app, &identity, &peer, &headers, password, refused).await {
+    if let Some(password) = password {
+        if let Some(refusal) = password_again(&app, &identity, &peer, &headers, password, refused).await {
+            return refusal;
+        }
+    } else if let Some(refusal) = needs_account(&app, &identity, refused) {
         return refusal;
     }
     // Looked at off the writer: a folder on a share that hangs holds up this
