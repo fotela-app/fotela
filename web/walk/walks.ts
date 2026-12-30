@@ -12,6 +12,7 @@ import type { Report } from "./report.ts";
 import { makeData, type Running, savePort, start } from "./server.ts";
 import { family } from "./scenarios/family.ts";
 import { people } from "./scenarios/people.ts";
+import { placeNames } from "./scenarios/places.ts";
 import { collect, collectShare } from "./scenarios/collect.ts";
 import { sharing } from "./scenarios/sharing.ts";
 import { join as joinWalk } from "./scenarios/join.ts";
@@ -377,6 +378,7 @@ const groups: [string, (report: Report, ctx: Ctx) => Promise<void>][] = [
   ["organise", organise],
   ["upload", upload],
   ["faces", faces],
+  ["places", placeNames],
   ["console", adminConsole],
 ];
 
