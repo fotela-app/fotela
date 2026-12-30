@@ -32,6 +32,9 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 jiff = { version = "1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 clap = { version = "4.6", features = ["derive", "env"] }
 getrandom = "0.4"
+# Unpacks the border file of place names as it is downloaded (`fotela-store/src/places.rs`); image
+# brings it already.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "pnm"] }
 infer = { version = "0.22", default-features = false }

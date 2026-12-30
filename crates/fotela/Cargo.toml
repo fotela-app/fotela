@@ -40,6 +40,7 @@ rustix = { workspace = true, features = ["process"] }
 sysinfo = { workspace = true, features = ["disk"] }
 
 [dev-dependencies]
+flate2.workspace = true
 fotela-store = { workspace = true, features = ["conformance"] }
 fotela-media = { workspace = true, features = ["testkit"] }
 tempfile.workspace = true

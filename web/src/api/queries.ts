@@ -629,7 +629,7 @@ export function useServerState({ enabled = true, every }: Options & { every?: nu
 }
 
 /** A setting that whoever runs the server can fix (`[fixed]` in `config.toml`); `computer` hides the computer's figures. */
-export type Fixable = "listen" | "backup" | "search" | "folders" | "libraries" | "computer";
+export type Fixable = "listen" | "backup" | "search" | "places" | "folders" | "libraries" | "computer";
 
 /** Whether `setting` is fixed: read when the server starts, so its state already read is enough. */
 export function useIsFixed(setting: Fixable, { enabled = true }: Options = {}): boolean {

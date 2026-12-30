@@ -246,6 +246,20 @@ CREATE TABLE watch_baseline (
   dir TEXT PRIMARY KEY
 ) STRICT;
 
+-- Where a photo was taken, as found in the border file (place.rs). A cache like
+-- external_seen: not in the canonical dump, empty after a rebuild. It counts
+-- only while the asset has this position and this file is the one installed.
+CREATE TABLE asset_place (
+  asset_id   TEXT PRIMARY KEY,
+  library_id TEXT NOT NULL,
+  lat        REAL NOT NULL,
+  lon        REAL NOT NULL,
+  file       TEXT NOT NULL,                    -- the border file's id
+  town       INTEGER,                          -- its rows; all NULL where nothing holds the position
+  region     INTEGER,
+  country    INTEGER
+) STRICT;
+
 -- What changed and since when (feed.rs). A cache like external_seen: not in
 -- the canonical dump, since a rebuild stamps in another order than live
 -- changes did; a rebuilt index refuses every position given before.
