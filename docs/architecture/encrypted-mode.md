@@ -1,7 +1,7 @@
 ---
 title: The encrypted mode
 status: draft
-last_reviewed: 2026-12-27
+last_reviewed: 2026-12-30
 applies_to: [crates/fotela-store/src/sealed/, crates/fotela-store/src/s3/health.rs, crates/fotela-store/src/waiting.rs, crates/fotela-core/src/instance.rs, crates/fotela/src/passphrase.rs, crates/fotela-media/src/scratch.rs]
 ---
 
@@ -25,7 +25,7 @@ A data directory is plaintext or encrypted as a whole. `Stores::sealed` holds a 
 
 The index, `db/index.db`, is not a sealed file but an encrypted database under the keyring's database key (`Keys::database_key`, `Stores::database_key`), see [the index](index.md#71-one-database-file).
 
-`Stores::sessions_file`, `Stores::moving_file` and `Stores::search_folder` give out `db/sessions.json`, `db/moving.json` and `db/models/settings.json`, sealed under the system key when the store is.
+`Stores::sessions_file`, `Stores::moving_file` and `Stores::search_folder` give out `db/sessions.json`, `db/moving.json` and `db/models/settings.json`, sealed under the system key when the store is. The border file of [place names](place-names.md) in `db/places/` stays plain: it is the same for everybody, and what was found for each photo is in the encrypted index.
 
 ## Opening one
 

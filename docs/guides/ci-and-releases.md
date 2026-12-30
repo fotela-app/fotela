@@ -1,8 +1,8 @@
 ---
 title: CI and releases
 status: current
-last_reviewed: 2026-12-28
-applies_to: [.github/workflows/ci.yml, .config/nextest.toml, .github/workflows/release.yml, scripts/ci-changes.sh, scripts/ci-tested.sh, scripts/release-tested.sh, scripts/test-shipped.sh, scripts/restic-for-tests.sh, scripts/restic-for-tests.py, scripts/package-release.sh, scripts/check-release.py, scripts/crate-licences.py, scripts/build-mac-app.sh, scripts/mac-update-manifest.py, docker/Dockerfile, scripts/build-search-pack.sh, scripts/search-pack/pins.sh, .github/codeql/codeql-config.yml]
+last_reviewed: 2026-12-30
+applies_to: [.github/workflows/ci.yml, .config/nextest.toml, .github/workflows/release.yml, scripts/ci-changes.sh, scripts/ci-tested.sh, scripts/release-tested.sh, scripts/test-shipped.sh, scripts/restic-for-tests.sh, scripts/restic-for-tests.py, scripts/package-release.sh, scripts/check-release.py, scripts/crate-licences.py, scripts/build-mac-app.sh, scripts/mac-update-manifest.py, docker/Dockerfile, scripts/build-search-pack.sh, scripts/search-pack/pins.sh, scripts/build-places.sh, scripts/places/pins.sh, .github/codeql/codeql-config.yml]
 ---
 
 # CI and releases
@@ -59,6 +59,22 @@ gh release create search-eg2q8-1 --repo fotela-app/fotela --prerelease --title "
 A pre-release is never GitHub's "latest", which `install.sh` follows to find fotela's newest
 version. Then `FOTELA_TEST_DOWNLOAD=works` and `fotela-search download --models <empty dir> eg2q8`
 check it end to end. A release, once published, is not changed: a new pack is a new release.
+
+## The border file's release
+
+The border file of [place names](../architecture/place-names.md) is not in fotela's release
+archives: `serve` downloads it from a release of its own, tag `places-<id>`, when an administrator
+asks. A maintainer makes one by hand, and publishes it only after the project's owner says so.
+Build the file with `scripts/build-places.sh <dir>`, keep the extract, and upload the gzipped file
+as a **pre-release**, so that it is never GitHub's "latest":
+
+```sh
+gh release create places-<id> --repo fotela-app/fotela --prerelease --title "Place names: borders <id>" --notes "..." <dir>/places-<id>.db.gz
+```
+
+Then paste the lines the script printed into `known`
+(`crates/fotela-core/src/places.rs`). A release, once published, is not changed: a new file gets a
+new id and a release of its own.
 
 ## The Mac app
 

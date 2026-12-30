@@ -1,7 +1,7 @@
 ---
 title: The app contract
 status: current
-last_reviewed: 2026-12-25
+last_reviewed: 2026-12-30
 applies_to: [crates/fotela/src/serve.rs, crates/fotela/src/resources.rs, crates/fotela/src/collect.rs, crates/fotela/src/invitations.rs, crates/fotela/src/sharing.rs, crates/fotela/src/family.rs, crates/fotela/src/admin.rs, crates/fotela/src/interface.rs, crates/fotela/src/upload.rs, crates/fotela/src/devices.rs, crates/fotela/src/device_code.rs, crates/fotela/src/login.rs, crates/fotela/src/archive.rs, crates/fotela/src/faces.rs, crates/fotela/src/guest.rs, crates/fotela/src/auth.rs, crates/fotela-core/src/view.rs, crates/fotela-core/src/detail.rs, crates/fotela-core/src/changes.rs, crates/fotela-protocol/src/journal.rs, crates/fotela/tests/app_interface.rs]
 ---
 
@@ -367,7 +367,7 @@ and `favorite`. `thumb: false` means no thumbnail can be made of this type: do n
 **An asset in full** has every field of a timeline item and also `sort_ts`, `imported_at`,
 `albums` (album ids), `tags`, `favorite` (always present here), `files` (`role`, `mime`, `size`,
 `content_hash`, `name`), and when known `captured_offset_min`, `width`, `height`,
-`orientation`, `gps` (`lat`, `lon`), `camera_make`, `camera_model`, `lens_model`,
+`orientation`, `gps` (`lat`, `lon`), `place` (below), `camera_make`, `camera_model`, `lens_model`,
 `focal_length_mm` (the lens's own, not the 35 mm equivalent), `focal_length_35mm` (the 35 mm
 equivalent the file states, whole millimetres: 26 for an iPhone's 4.25 mm), `f_number`,
 `exposure_time` (a string of seconds: `"1/500"`, `"2"`, `"13/10"`), `iso`, `exposure_bias_ev`,
@@ -378,6 +378,16 @@ account is not one the asset is only shown to, it has `faces`: `[{"box", "person
 "state"}]`, `state` being `assigned`, `suggested` or `unknown`. A face nobody decided about that
 is too small or too uncertain to ask about (someone far away in the background, say) is not
 listed.
+
+**`place`** (added 2026-12-30, so an older server leaves it out) is where the photo was taken, in words: `{"town"?, "region"?, "country"?}`, each
+`{"name", "en"?, "zh"?}`, `name` being the local name. It is there only when an administrator
+turned place names on, the server has looked this position up and something has a name there, so it
+is often absent where `gps` is present. It is given to exactly those who are given `gps`. Show each
+part in the app's language where there is a field for it (today only `zh`), else in English (`en`),
+else the local `name`, from the town out, and label it "Place". The server leaves out a part that is
+called as one before it in English (or locally, without an English name); in another language, leave
+out a repeat yourself. No feature word announces it. A photo comes again in the
+[changes feed](#following-changes) when its names come, change or go.
 
 **A face** is `{"asset", "box": [x, y, w, h]}`, the box in whole units of 1/10000 of the picture
 as shown upright, as in the journal. A face route answers 404 to an account the library's
@@ -402,6 +412,7 @@ How: [the server](../architecture/serve.md), [the version 1 interface](../archit
 `GET /api/v1/libraries/{slug}/changes?after=&limit=` (reader) is how a client keeps a local
 copy current. It gives **states**, not journal records: "this asset now looks like this", or
 "this is gone". Imports write no journal record, so the journal alone would miss every upload.
+An asset also comes again when the names of its `place` come, change or go.
 
 - A page is `{"changes": [...], "more", "next"}`. Each item is
   `{"kind": "asset", "id", "asset": <an asset in full>}`,

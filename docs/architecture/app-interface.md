@@ -1,7 +1,7 @@
 ---
 title: The version 1 interface
 status: current
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-30
 applies_to: [crates/fotela/src/interface.rs, crates/fotela/src/collect.rs, crates/fotela/src/guest.rs, crates/fotela/src/admin.rs, crates/fotela/src/invitations.rs, crates/fotela/src/sharing.rs, crates/fotela/src/faces.rs, crates/fotela/src/family.rs, crates/fotela-core/src/changes.rs, crates/fotela-core/src/detail.rs, crates/fotela-core/src/view.rs, crates/fotela-index/src/feed.rs, crates/fotela-index/src/query.rs]
 ---
 
@@ -21,7 +21,7 @@ To answer "what changed since last time", the journal is not enough: an import w
 
 ### 31.2 Stamping
 
-Each library has a counter. Each time `put_sidecar` and `apply_record` touch an asset or an album, they stamp it with the next number in the same transaction. Nothing else stamps. `crates/fotela-index/src/feed.rs`, three tables, none of them in the canonical dump (a rebuild stamps in a different order than live):
+Each library has a counter. Each time `put_sidecar` and `apply_record` touch an asset or an album, they stamp it with the next number in the same transaction. Place names stamp too: `put_places` and `clear_places` stamp, in their own transaction, an asset that has a place name now or had one before ([place names](place-names.md)). Nothing else stamps. `crates/fotela-index/src/feed.rs`, three tables, none of them in the canonical dump (a rebuild stamps in a different order than live):
 
 - `feed_head (library_id, rev)`: the last stamp of this library. It is kept per library, so that a position does not leak whether a library the person has no access to had any activity.
 - `feed_change (library_id, kind, id, rev)`: the latest stamp of each asset (0) and album (1); when the thing is gone the row stays, and "gone" is said from it.

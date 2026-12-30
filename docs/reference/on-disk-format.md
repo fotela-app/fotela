@@ -1,8 +1,8 @@
 ---
 title: The on-disk format (plaintext mode)
 status: current
-last_reviewed: 2026-12-27
-applies_to: [crates/fotela-protocol/src/, crates/fotela-store/src/plain.rs, crates/fotela/tests/fixtures/plain-v1/]
+last_reviewed: 2026-12-30
+applies_to: [crates/fotela-protocol/src/, crates/fotela-store/src/plain.rs, crates/fotela-store/src/places.rs, crates/fotela/tests/fixtures/plain-v1/]
 ---
 
 # The on-disk format (plaintext mode)
@@ -51,6 +51,7 @@ applies_to: [crates/fotela-protocol/src/, crates/fotela-store/src/plain.rs, crat
     sessions.json               the browser sessions `serve` keeps across a restart, hashes only; deleting it signs everyone out (§27.4)
     moving.json                 the import from another service that has begun, and how the last one ended; deleting it means that it does not go on by itself after a restart
     models/                     the search packs, one folder each (`eg2q8/`, its `installed.json` written last), installed by the `fotela-search` helper; and `settings.json`, the search settings (model, speed, a remote helper), readable by its owner only
+    places/                     the border files of place names, one `<id>.db` each, downloaded when an administrator asks ([place names](../architecture/place-names.md)); not backed up, and not sealed in an encrypted data directory
     backup-cut-*/               a temporary copy while a backup is made (§34)
   derived/<slug>/               cache: thumbnails, and the faces found on each photo (faces-<version>/)
 ```

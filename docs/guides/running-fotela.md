@@ -1,8 +1,8 @@
 ---
 title: Running fotela
 status: current
-last_reviewed: 2026-12-27
-applies_to: [crates/fotela/src/main.rs, scripts/build-heif-bundle.sh, scripts/build-video-bundle.sh, scripts/fetch-restic.sh, scripts/fetch-face-models.sh, scripts/convert-edgeface.sh, scripts/probe-nfs-target.sh, scripts/test-nfs.sh, crates/fotela/src/backup_cli.rs, crates/fotela/src/faces_cli.rs, crates/fotela/src/search_cli.rs, crates/fotela/src/migrate_cli.rs, scripts/build-search-pack.sh]
+last_reviewed: 2026-12-30
+applies_to: [crates/fotela/src/main.rs, scripts/build-heif-bundle.sh, scripts/build-video-bundle.sh, scripts/fetch-restic.sh, scripts/fetch-face-models.sh, scripts/convert-edgeface.sh, scripts/build-places.sh, scripts/probe-nfs-target.sh, scripts/test-nfs.sh, crates/fotela/src/backup_cli.rs, crates/fotela/src/faces_cli.rs, crates/fotela/src/search_cli.rs, crates/fotela/src/migrate_cli.rs, scripts/build-search-pack.sh]
 ---
 
 # Running fotela
@@ -178,6 +178,15 @@ that run it:
 
 ```sh
 FOTELA_SEARCH_DIR=$PWD/target/release FOTELA_SEARCH_MODELS=<a folder the pack is installed in> FOTELA_TEST_SEARCH=works cargo test --workspace   # or -p fotela-media search, -p fotela-core --test integration search::
+```
+
+Place names need no program of their own: `serve` downloads one file of borders into `db/places/`
+in the cache folder when an administrator turns them on in Administration → Place names
+([place names](../architecture/place-names.md)). `scripts/build-places.sh <dir>` makes that file (a
+maintainer's step, needs `uv`). The test against the published file:
+
+```sh
+FOTELA_PLACES_FILE=<the published file, unpacked> FOTELA_PLACES_POINTS=<points of scripts/places/check.py> cargo test -p fotela-core --test integration places::   # without both it prints NOT TESTED
 ```
 
 `serve` listens on the loopback interface unless told otherwise. While it runs it holds the data directory alone, so
