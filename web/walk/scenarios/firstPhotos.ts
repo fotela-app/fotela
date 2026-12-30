@@ -115,7 +115,7 @@ export async function firstPhotos(report: Report, ctx: Ctx): Promise<void> {
             await page.goto(`${server.url}/`);
             await at(page, `/photos/${SLUG}`);
             await quiet(page);
-            if (asked.some((url) => url.startsWith("https://fotela.app"))) throw new Error("the page asked fotela.app for something");
+            if (asked.some((url) => new URL(url).hostname === new URL(APPS).hostname)) throw new Error("the page asked fotela.app for something");
             if (asked.some((url) => url.includes(code))) throw new Error("the code is in the address of a request");
             page.expectClean([...(await byDesign(ctx)), ...LOGGED_OUT]);
           } finally {
