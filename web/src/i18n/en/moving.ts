@@ -24,7 +24,6 @@ export const moving = {
   folderPrompt: "Choose the folder the export was unpacked into.",
   folderEmpty: "Type the folder.",
   library: "Into the library",
-  passwordHint: "The server will read a folder outside its own.",
   look: "Check the export",
 
   checking: "Step 1 of 2: checking the export",

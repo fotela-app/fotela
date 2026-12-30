@@ -45,7 +45,6 @@ export const libraries = {
   folderEmpty: "Choose or type the folder.",
   folderPrompt: "Choose the folder whose photos the library shows where they are.",
   folderHint: "The path of a folder on the server whose photos are to be shown where they are.",
-  passwordHint: "Asked for an external library: the server reads files outside its data directory from then on.",
   save: "Create",
   slugEmpty: "Type a short name.",
   created: "{name} was created.",

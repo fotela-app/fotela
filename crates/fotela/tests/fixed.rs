@@ -196,7 +196,7 @@ fn with_only_folders_fixed_a_library_is_made_and_one_over_a_folder_elsewhere_is_
     let cookie = [("Cookie", anna.as_str())];
     let elsewhere = cli.dir.path().join("elsewhere");
     std::fs::create_dir(&elsewhere).unwrap();
-    let external = json!({ "slug": "outside", "external_root": elsewhere, "password": PASSWORD });
+    let external = json!({ "slug": "outside", "external_root": elsewhere });
     refused_as_fixed(
         &server.post("/api/admin/libraries", &external.to_string(), &cookie),
         "an external library",
@@ -262,7 +262,7 @@ fn with_the_computer_hidden_no_answer_tells_its_path_memory_or_disk() {
             json!({ "title": "a.jpg", "photoTakenTime": { "timestamp": "1562241600" } }).to_string(),
         )
         .unwrap();
-        let body = json!({ "source": "takeout", "folder": export, "library": "family", "apply": false, "password": PASSWORD });
+        let body = json!({ "source": "takeout", "folder": export, "library": "family", "apply": false });
         let look = server.post("/api/admin/migrate", &body.to_string(), &[("Cookie", &anna)]);
         assert_eq!(look.status, 202, "{}", String::from_utf8_lossy(&look.body));
         let end = std::time::Instant::now() + std::time::Duration::from_secs(60);

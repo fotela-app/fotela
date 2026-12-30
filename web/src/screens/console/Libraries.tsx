@@ -1,6 +1,6 @@
 // /admin/libraries: the libraries in two groups, each row leading to its page, and creating one.
 import { Link } from "@tanstack/react-router";
-import { type FormEvent, useId, useRef, useState } from "react";
+import { type FormEvent, useId, useState } from "react";
 import { useBackup, useCreateLibrary, useServerState } from "../../api/queries";
 import type { LibraryCounts } from "../../api/shapes";
 import { formatBytes, t } from "../../i18n";
@@ -9,13 +9,12 @@ import { FolderInput } from "../../shell/FolderInput";
 import { RowLink } from "../../shell/RowLink";
 import { useAdministrator } from "../../shell/SettingsFrame";
 import { AddIcon, Button, Dialog, DriveIcon, Field, Group, inputClass, PhotosIcon, RadioRow, Row, Rows } from "../../ui";
-import { ConsolePage, FixedNote, NeedsLogin, OwnPassword, useEncrypted, useFixed, useLack, useLoginOff, wrongPassword } from "./parts";
+import { ConsolePage, FixedNote, NeedsLogin, useEncrypted, useFixed, useLoginOff } from "./parts";
 
-type Problem = { field: "slug" | "folder" | "own"; text: string };
+type Problem = { field: "slug" | "folder"; text: string };
 
 function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: (text: string) => void }) {
   const create = useCreateLibrary();
-  const lack = useLack();
   const loginOff = useLoginOff();
   const foldersFixed = useFixed("folders");
   const encrypted = useEncrypted();
@@ -24,40 +23,29 @@ function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: 
   // Whether the photos stay in a folder of the person's own.
   const [inFolder, setInFolder] = useState(false);
   const [folder, setFolder] = useState("");
-  const [own, setOwn] = useState("");
   const [problem, setProblem] = useState<Problem | null>(null);
-  const ownField = useRef<HTMLInputElement>(null);
   const kind = useId();
   const external = inFolder && !foldersFixed && !loginOff;
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    const lacking = external ? lack(own) : null;
     const found: Problem | null =
       slug.trim() === ""
         ? { field: "slug", text: t("libraries.slugEmpty") }
         : external && folder.trim() === ""
           ? { field: "folder", text: t("libraries.folderEmpty") }
-          : lacking !== null
-            ? { field: "own", text: lacking }
-            : null;
+          : null;
     setProblem(found);
     if (found !== null) return;
     const body = {
       slug: slug.trim(),
       ...(name.trim() === "" ? {} : { name: name.trim() }),
-      ...(external ? { external_root: folder.trim(), password: own } : {}),
+      ...(external ? { external_root: folder.trim() } : {}),
     };
     create.mutate(body, {
       onSuccess: (made) => {
-        setOwn("");
         const shown = made?.name ?? body.slug;
         onCreated(external ? t("libraries.createdExternal", { name: shown }) : t("libraries.created", { name: shown }));
         onClose();
-      },
-      onError: (error) => {
-        if (!wrongPassword(error)) return;
-        setOwn("");
-        ownField.current?.focus();
       },
     });
   };
@@ -95,12 +83,9 @@ function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: 
         ) : (
           <>
             {external ? (
-              <>
-                <Field label={t("libraries.folder")} hint={encrypted ? `${t("libraries.folderHint")} ${t("libraries.externalNotEncrypted")}` : t("libraries.folderHint")} error={errorOf("folder")}>
-                  {(props) => <FolderInput {...props} value={folder} onChange={setFolder} prompt={t("libraries.folderPrompt")} />}
-                </Field>
-                <OwnPassword value={own} onChange={setOwn} inputRef={ownField} error={errorOf("own")} hint={t("libraries.passwordHint")} />
-              </>
+              <Field label={t("libraries.folder")} hint={encrypted ? `${t("libraries.folderHint")} ${t("libraries.externalNotEncrypted")}` : t("libraries.folderHint")} error={errorOf("folder")}>
+                {(props) => <FolderInput {...props} value={folder} onChange={setFolder} prompt={t("libraries.folderPrompt")} />}
+              </Field>
             ) : null}
             <p className="text-sm text-muted">
               {t("libraries.otherService")}{" "}

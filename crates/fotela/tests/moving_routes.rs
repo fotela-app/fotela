@@ -56,11 +56,8 @@ fn start(cli: &Cli) -> (Server, String) {
     (server, admin)
 }
 
-fn ask(server: &Server, cookie: &str, folder: &Path, apply: bool, password: Option<&str>) -> Reply {
-    let mut body = json!({ "source": "takeout", "folder": folder, "library": "family", "apply": apply });
-    if let Some(password) = password {
-        body["password"] = password.into();
-    }
+fn ask(server: &Server, cookie: &str, folder: &Path, apply: bool) -> Reply {
+    let body = json!({ "source": "takeout", "folder": folder, "library": "family", "apply": apply });
     server.post(MOVE, &body.to_string(), &[("Cookie", cookie)])
 }
 
@@ -89,7 +86,7 @@ fn error_of(reply: &Reply) -> String {
 }
 
 #[test]
-fn an_administrator_looks_through_an_export_and_then_imports_it_without_the_password_again() {
+fn an_administrator_looks_through_an_export_and_imports_it_without_a_password() {
     let cli = Cli::new();
     let export = takeout(&cli);
     let (server, admin) = start(&cli);
@@ -98,16 +95,7 @@ fn an_administrator_looks_through_an_export_and_then_imports_it_without_the_pass
     assert!(first["sources"].as_array().unwrap().contains(&google), "{first}");
     assert_eq!(first.as_object().unwrap().len(), 1, "nothing runs and nothing ran: {first}");
 
-    // The import too needs the password while nothing was looked through.
-    for apply in [false, true] {
-        let reply = ask(&server, &admin, &export, apply, None);
-        assert_eq!((reply.status, error_of(&reply)), (400, "\"password\" is missing".into()));
-    }
-    let wrong = ask(&server, &admin, &export, false, Some("not her password"));
-    assert_eq!(wrong.status, 403);
-    assert_eq!(status(&server, &admin), first);
-
-    assert_eq!(ask(&server, &admin, &export, false, Some(PASSWORD)).status, 202);
+    assert_eq!(ask(&server, &admin, &export, false).status, 202);
     let looked = ended(&server, &admin);
     assert_eq!((&looked["apply"], &looked["library"]), (&json!(false), &json!("family")));
     assert!(looked["free"].as_u64().is_some_and(|free| free > 0), "{looked}");
@@ -120,7 +108,7 @@ fn an_administrator_looks_through_an_export_and_then_imports_it_without_the_pass
     assert_eq!(looked["report"]["albums"]["new"], json!({ "count": 1, "first": ["Summer"] }));
     assert!(cli.assets().is_empty(), "a check imports nothing");
 
-    assert_eq!(ask(&server, &admin, &export, true, None).status, 202);
+    assert_eq!(ask(&server, &admin, &export, true).status, 202);
     let done = ended(&server, &admin);
     assert_eq!(done["report"]["applied"], true);
     assert_eq!(done["report"]["files"]["new"], 2, "{done}");
@@ -128,11 +116,8 @@ fn an_administrator_looks_through_an_export_and_then_imports_it_without_the_pass
     let albums = server.request("/api/v1/libraries/family/albums", &[("Cookie", &admin)]);
     assert!(String::from_utf8_lossy(&albums.body).contains("Summer"));
 
-    // Another folder is another question.
-    let other = cli.dir.path().join("export/Takeout");
-    assert_eq!(ask(&server, &admin, &other, false, None).status, 400);
     // The same again adds nothing.
-    assert_eq!(ask(&server, &admin, &export, true, None).status, 202);
+    assert_eq!(ask(&server, &admin, &export, true).status, 202);
     let again = ended(&server, &admin);
     assert_eq!(
         (&again["report"]["files"]["new"], &again["report"]["files"]["already_there"]),
@@ -146,7 +131,7 @@ fn a_folder_that_is_no_export_ends_the_run_with_a_sentence_and_imports_nothing()
     let cli = Cli::new();
     cli.write("a.jpg", &picture(1));
     let (server, admin) = start(&cli);
-    assert_eq!(ask(&server, &admin, &cli.src(), true, Some(PASSWORD)).status, 202);
+    assert_eq!(ask(&server, &admin, &cli.src(), true).status, 202);
     let last = ended(&server, &admin);
     let why = last["refused"].as_str().unwrap_or_default();
     assert!(why.contains("watched folder") && why.contains("external library"), "{last}");
@@ -163,7 +148,7 @@ fn what_cannot_be_moved_in_is_refused_before_anything_starts() {
     let args = ["library", "create", "shown", "--external", shown.to_str().unwrap()];
     cli.run(&args).ok();
     let (server, admin) = start(&cli);
-    let good = json!({ "source": "takeout", "folder": export, "library": "family", "apply": false, "password": PASSWORD });
+    let good = json!({ "source": "takeout", "folder": export, "library": "family", "apply": false });
     let refused = |key: &str, value: Value| {
         let mut body = good.clone();
         body[key] = value;
@@ -179,6 +164,7 @@ fn what_cannot_be_moved_in_is_refused_before_anything_starts() {
     assert!(refused("library", json!("shown")).contains("external library"));
     assert!(refused("apply", json!("yes")).contains("apply"));
     assert!(refused("more", json!(1)).contains("more"));
+    assert_eq!(refused("password", json!(PASSWORD)), "unknown key \"password\"");
     let now = status(&server, &admin);
     assert!(now.get("running").is_none() && now.get("last").is_none(), "{now}");
     let stop = server.post(&format!("{MOVE}/stop"), "{}", &[("Cookie", &admin)]);
@@ -209,7 +195,7 @@ fn cut_short(cli: &Cli, export: &Path) -> usize {
     more(export, 10..310);
     drop(start(cli));
     let (server, admin) = again(cli);
-    assert_eq!(ask(&server, &admin, export, true, Some(PASSWORD)).status, 202);
+    assert_eq!(ask(&server, &admin, export, true).status, 202);
     let end = Instant::now() + Duration::from_secs(60);
     loop {
         let now = status(&server, &admin);
@@ -269,7 +255,7 @@ fn an_import_a_person_stopped_waits_for_them_after_a_restart() {
     more(&export, 10..310);
     drop(start(&cli));
     let (server, admin) = again(&cli);
-    assert_eq!(ask(&server, &admin, &export, true, Some(PASSWORD)).status, 202);
+    assert_eq!(ask(&server, &admin, &export, true).status, 202);
     let stop = server.post(&format!("{MOVE}/stop"), "{}", &[("Cookie", &admin)]);
     assert_eq!(stop.status, 202);
     let stopped = ended(&server, &admin);
@@ -280,8 +266,8 @@ fn an_import_a_person_stopped_waits_for_them_after_a_restart() {
     let now = status(&server, &admin);
     assert!(now.get("running").is_none(), "{now}");
     assert_eq!(now["last"], stopped);
-    // Going on needs no password, as before the restart.
-    assert_eq!(ask(&server, &admin, &export, true, None).status, 202);
+    // Going on is an ordinary start.
+    assert_eq!(ask(&server, &admin, &export, true).status, 202);
     let done = ended(&server, &admin);
     assert_eq!(done["report"]["files"]["new"], 302 - there, "{done}");
     assert!(
@@ -304,7 +290,7 @@ fn an_import_whose_folder_is_gone_after_a_restart_says_so_and_can_be_tried_again
         }
         let (server, admin) = again(&cli);
         if empty {
-            assert_eq!(ask(&server, &admin, &export, true, None).status, 202);
+            assert_eq!(ask(&server, &admin, &export, true).status, 202);
         }
         let last = ended(&server, &admin);
         let said = last.get("failed").or(last.get("refused"));
@@ -314,7 +300,7 @@ fn an_import_whose_folder_is_gone_after_a_restart_says_so_and_can_be_tried_again
     std::fs::remove_dir(&export).unwrap();
     std::fs::rename(&away, &export).unwrap();
     let (server, admin) = again(&cli);
-    assert_eq!(ask(&server, &admin, &export, true, None).status, 202);
+    assert_eq!(ask(&server, &admin, &export, true).status, 202);
     assert_eq!(ended(&server, &admin)["report"]["files"]["new"], 302 - brought);
 }
 
@@ -349,7 +335,7 @@ fn an_import_that_ends_the_server_each_time_waits_for_a_person_in_the_end() {
     let last = ended(&server, &admin);
     assert!(last["failed"].as_str().unwrap().contains("3 times"), "{last}");
     assert_eq!(cli_assets_of(&server, &admin), before as u64);
-    assert_eq!(ask(&server, &admin, &export, true, None).status, 202);
+    assert_eq!(ask(&server, &admin, &export, true).status, 202);
     assert_eq!(ended(&server, &admin)["report"]["stopped"], Value::Null);
 }
 
@@ -358,14 +344,13 @@ fn a_server_started_again_without_login_starts_no_import_for_whoever_reaches_it(
     let cli = Cli::new();
     let export = takeout(&cli);
     let (server, admin) = start(&cli);
-    assert_eq!(ask(&server, &admin, &export, true, Some(PASSWORD)).status, 202);
+    assert_eq!(ask(&server, &admin, &export, true).status, 202);
     ended(&server, &admin);
     drop(server);
     let tuned = [("FOTELA_DEBUG_TUNING", OsStr::new(TUNED))];
     let server = Server::start_plain_args(&cli, &["--no-login"], &tuned).0;
     for apply in [false, true] {
-        assert_eq!(ask(&server, "", &export, apply, None).status, 400);
-        assert_eq!(ask(&server, "", &export, apply, Some(PASSWORD)).status, 403);
+        assert_eq!(ask(&server, "", &export, apply).status, 403);
     }
 }
 
@@ -379,11 +364,8 @@ fn a_kept_import_that_cannot_be_read_is_none_and_the_server_starts() {
         let (server, admin) = again(&cli);
         let now = status(&server, &admin);
         assert!(now.get("running").is_none() && now.get("last").is_none(), "{now}");
-        assert_eq!(
-            ask(&server, &admin, &export, false, None).status,
-            400,
-            "the password is asked"
-        );
+        assert_eq!(ask(&server, &admin, &export, false).status, 202);
+        ended(&server, &admin);
     }
 }
 
@@ -419,14 +401,14 @@ fn a_backup_runs_while_photos_are_moved_in_and_both_finish() {
     let body = json!({ "dir": repo, "external": false, "password": PASSWORD });
     assert_eq!(server.post("/api/backup/folder", &body.to_string(), &cookie).status, 200);
 
-    assert_eq!(ask(&server, &admin, &export, true, Some(PASSWORD)).status, 202);
+    assert_eq!(ask(&server, &admin, &export, true).status, 202);
     assert_eq!(server.post("/api/backup/start", "{}", &cookie).status, 202);
     let during = status(&server, &admin);
     assert!(
         during.get("running").is_some(),
         "the import was over before the backup began: {during}"
     );
-    assert_eq!(ask(&server, &admin, &export, true, None).status, 409);
+    assert_eq!(ask(&server, &admin, &export, true).status, 409);
 
     let done = ended(&server, &admin);
     assert_eq!(
@@ -447,17 +429,16 @@ fn a_backup_runs_while_photos_are_moved_in_and_both_finish() {
 }
 
 #[test]
-fn nothing_is_moved_in_without_an_account_whose_password_can_be_asked() {
+fn nothing_is_moved_in_without_somebody_logged_in() {
     // With --no-login, and before the first account is made, whoever reaches the server administers
-    // it: the password is what keeps them from having it read any folder.
+    // it: the route asks for a login, which keeps them from having it read any folder.
     for args in [&[][..], &["--no-login"]] {
         let cli = Cli::new();
         let export = takeout(&cli);
         let tuned = [("FOTELA_DEBUG_TUNING", OsStr::new(TUNED))];
         let server = Server::start_plain_args(&cli, args, &tuned).0;
         for apply in [false, true] {
-            assert_eq!(ask(&server, "", &export, apply, None).status, 400, "{args:?}");
-            let reply = ask(&server, "", &export, apply, Some(PASSWORD));
+            let reply = ask(&server, "", &export, apply);
             let refused = (403, "log in to move photos in".to_owned());
             assert_eq!((reply.status, error_of(&reply)), refused, "{args:?}");
         }

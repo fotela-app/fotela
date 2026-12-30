@@ -2,7 +2,7 @@
 // import has on its own page, from looking through the export to what came of it. The server holds the
 // move and its last end; the pages only show them and ask for the next.
 import { Link, useNavigate } from "@tanstack/react-router";
-import { type FormEvent, type ReactNode, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useState } from "react";
 import { useBackup, useLibraries, useMoving, useStartMoving, useStopMoving } from "../../api/queries";
 import type { MigrateReport, MigrateState } from "../../api/shapes";
 import { formatBytes, formatEndDay, formatNumber, t } from "../../i18n";
@@ -42,7 +42,7 @@ import {
   TextIcon,
   TrashIcon,
 } from "../../ui";
-import { FixedNote, Moment, NeedsLogin, OwnPassword, PathAndReason, Said, useFixed, useLack, useLoginOff, wrongPassword } from "./parts";
+import { FixedNote, Moment, NeedsLogin, PathAndReason, Said, useFixed, useLoginOff } from "./parts";
 
 /** The one source there is a text of its own for. */
 const TAKEOUT = "takeout";
@@ -52,6 +52,71 @@ const EDITED = "an edited copy; the original comes along";
 
 type Running = NonNullable<MigrateState["running"]>;
 type Last = NonNullable<MigrateState["last"]>;
+
+/** The form that asks which export to look through: in {@link ChooseDialog}, and on a page of its own. */
+export function ChooseExport({
+  source,
+  into,
+  last,
+  onStarted,
+  cancel,
+  note,
+}: {
+  source: string;
+  /** The library offered first; without it, the one of the last move. */
+  into?: string;
+  last: Last | undefined;
+  onStarted: () => void;
+  cancel: ReactNode;
+  /** Said after the folder's hint. */
+  note?: string;
+}) {
+  const administrator = useAdministrator();
+  const all = useLibraries({ enabled: administrator }).data ?? [];
+  const external = useBackup({ enabled: administrator }).data?.external_libraries;
+  // An external library takes nothing in. Until it is known which those are, none is offered.
+  const libraries = external === undefined ? [] : all.filter((one) => !external.includes(one.slug));
+  const start = useStartMoving();
+  const [folder, setFolder] = useState(last?.folder ?? "");
+  const [chosen, setChosen] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  // Settled at each drawing: the libraries may arrive after the form is first drawn.
+  const offered = (slug: string | null | undefined) => libraries.find((one) => one.slug === slug)?.slug;
+  const library = offered(chosen) ?? offered(into) ?? offered(last?.library) ?? libraries[0]?.slug ?? "";
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    const found = folder.trim() === "" ? t("moving.folderEmpty") : null;
+    setProblem(found);
+    if (found !== null) return;
+    start.mutate({ source, folder: folder.trim(), library, apply: false }, { onSuccess: onStarted });
+  };
+  return (
+    <form onSubmit={submit} noValidate className="mt-4 flex flex-col gap-4">
+      <p className="text-muted">{t("moving.dialogLead")}</p>
+      <Field label={t("moving.folder")} hint={note === undefined ? t("moving.folderHint") : `${t("moving.folderHint")} ${note}`} error={problem}>
+        {(props) => <FolderInput {...props} value={folder} onChange={setFolder} prompt={t("moving.folderPrompt")} />}
+      </Field>
+      <Field label={t("moving.library")}>
+        {(props) => (
+          <select {...props} value={library} onChange={(event) => setChosen(event.target.value)} className={inputClass}>
+            {libraries.map((one) => (
+              <option key={one.slug} value={one.slug} translate="no">
+                {one.name}
+              </option>
+            ))}
+          </select>
+        )}
+      </Field>
+      <ErrorText error={start.error} />
+      <div className="flex flex-wrap justify-end gap-3">
+        {cancel}
+        <Button type="submit" variant="go" disabled={start.isPending || library === ""}>
+          {t("moving.look")}
+        </Button>
+      </div>
+    </form>
+  );
+}
 
 /** Asks which export to look through, and once that has started goes to the page with its report. */
 export function ChooseDialog({
@@ -65,72 +130,14 @@ export function ChooseDialog({
   last: Last | undefined;
   onClose: () => void;
 }) {
-  const administrator = useAdministrator();
   const navigate = useNavigate();
-  const all = useLibraries({ enabled: administrator }).data ?? [];
-  const external = useBackup({ enabled: administrator }).data?.external_libraries;
-  // An external library takes nothing in. Until it is known which those are, none is offered.
-  const libraries = external === undefined ? [] : all.filter((one) => !external.includes(one.slug));
-  const start = useStartMoving();
-  const lack = useLack();
-  const [folder, setFolder] = useState(last?.folder ?? "");
-  const [chosen, setChosen] = useState<string | null>(null);
-  const [own, setOwn] = useState("");
-  const [problem, setProblem] = useState<{ field: "folder" | "own"; text: string } | null>(null);
-  const ownField = useRef<HTMLInputElement>(null);
-  // Settled at each drawing: the libraries may arrive after the dialog opens.
-  const offered = (slug: string | null | undefined) => libraries.find((one) => one.slug === slug)?.slug;
-  const library = offered(chosen) ?? offered(last?.library) ?? libraries[0]?.slug ?? "";
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    const lacking = lack(own);
-    const found =
-      folder.trim() === "" ? { field: "folder" as const, text: t("moving.folderEmpty") } : lacking !== null ? { field: "own" as const, text: lacking } : null;
-    setProblem(found);
-    if (found !== null) return;
-    start.mutate(
-      { source, folder: folder.trim(), library, apply: false, password: own },
-      {
-        onSuccess: () => {
-          setOwn("");
-          onClose();
-          void navigate({ to: "/admin/imports/last", search: (search) => search });
-        },
-        onError: (error) => {
-          if (!wrongPassword(error)) return;
-          setOwn("");
-          ownField.current?.focus();
-        },
-      },
-    );
+  const started = () => {
+    onClose();
+    void navigate({ to: "/admin/imports/last", search: (search) => search });
   };
   return (
     <Dialog title={t("moving.dialogTitle", { service })} onClose={onClose}>
-      <form onSubmit={submit} noValidate className="mt-4 flex flex-col gap-4">
-        <p className="text-muted">{t("moving.dialogLead")}</p>
-        <Field label={t("moving.folder")} hint={t("moving.folderHint")} error={problem?.field === "folder" ? problem.text : null}>
-          {(props) => <FolderInput {...props} value={folder} onChange={setFolder} prompt={t("moving.folderPrompt")} />}
-        </Field>
-        <Field label={t("moving.library")}>
-          {(props) => (
-            <select {...props} value={library} onChange={(event) => setChosen(event.target.value)} className={inputClass}>
-              {libraries.map((one) => (
-                <option key={one.slug} value={one.slug} translate="no">
-                  {one.name}
-                </option>
-              ))}
-            </select>
-          )}
-        </Field>
-        <OwnPassword value={own} onChange={setOwn} inputRef={ownField} error={problem?.field === "own" ? problem.text : null} hint={t("moving.passwordHint")} />
-        <ErrorText error={start.error} />
-        <div className="flex flex-wrap justify-end gap-3">
-          <Button onClick={onClose}>{t("common.cancel")}</Button>
-          <Button type="submit" variant="go" disabled={start.isPending || library === ""}>
-            {t("moving.look")}
-          </Button>
-        </div>
-      </form>
+      <ChooseExport source={source} last={last} onStarted={started} cancel={<Button onClick={onClose}>{t("common.cancel")}</Button>} />
     </Dialog>
   );
 }
@@ -403,13 +410,13 @@ export function Ended({
   loginOff: boolean;
   busy: boolean;
   refusal: ReactNode;
-  /** The same move once more, without the password. */
+  /** The same move once more. */
   onAgain: (apply: boolean) => void;
   onChoose: () => void;
   onNotNow: () => void;
 }) {
   const report = last.report;
-  // The dialog asks for the password, which there is none of without a login.
+  // Not while login is off, as on the Imports page.
   const choose = loginOff ? null : <Button onClick={onChoose}>{t("moving.chooseAnother")}</Button>;
   const again = (label: string, apply: boolean) => (
     <Button variant="go" disabled={busy} onClick={() => onAgain(apply)}>

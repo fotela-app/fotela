@@ -1,13 +1,13 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useRef } from "react";
+import { type ReactNode, useRef } from "react";
 import { t } from "../i18n";
 import { Button, circle, UploadIcon } from "../ui";
 import { ACCEPT, chosen } from "./files";
 import { nameOf, usePlace } from "./place";
 import { upload, type Destination } from "./uploads";
 
-/** The browser's file picker, opened by `open`; what is chosen goes to `to`. */
-function usePicker(to: Destination | null) {
+/** The browser's file picker, opened by `open`; what is chosen goes to `to`, then `onChosen`. */
+export function useUploadPicker(to: Destination | null, onChosen?: () => void) {
   const client = useQueryClient();
   const input = useRef<HTMLInputElement>(null);
   const picker = (
@@ -19,7 +19,11 @@ function usePicker(to: Destination | null) {
       accept={ACCEPT}
       data-testid="upload-files"
       onChange={(event) => {
-        if (to !== null) upload(client, to, chosen(event.target.files ?? []));
+        const files = chosen(event.target.files ?? []);
+        if (to !== null) {
+          upload(client, to, files);
+          if (files.length > 0) onChosen?.();
+        }
         // The same files can be chosen again.
         event.target.value = "";
       }}
@@ -30,7 +34,7 @@ function usePicker(to: Destination | null) {
 
 /** Upload in the toolbar above the photos. */
 export function UploadButton({ to }: { to: Destination }) {
-  const { picker, open } = usePicker(to);
+  const { picker, open } = useUploadPicker(to);
   const label = t("upload.uploadTo", { name: nameOf(to) });
   return (
     <>
@@ -48,18 +52,23 @@ export function UploadButton({ to }: { to: Destination }) {
   );
 }
 
-/** Upload under the words of an empty library or album, where files can be added to it. */
-export function UploadHere() {
+/** Upload under the words of an empty library or album, where files can be added to it. `main`: what stands before it as the main button. */
+export function UploadHere({ main }: { main?: ReactNode }) {
   const to = usePlace();
-  const { picker, open } = usePicker(to);
-  if (to === null) return null;
+  const { picker, open } = useUploadPicker(to);
+  if (to === null && main === undefined) return null;
   return (
-    <div className="-mt-12 flex justify-center pb-16">
-      <Button variant="go" onClick={open}>
-        <UploadIcon size={18} />
-        {t("upload.upload")}
-      </Button>
-      {picker}
+    <div className="-mt-12 flex flex-wrap justify-center gap-3 px-4 pb-16">
+      {main}
+      {to === null ? null : (
+        <>
+          <Button {...(main === undefined ? { variant: "go" } : {})} onClick={open}>
+            <UploadIcon size={18} />
+            {t("upload.upload")}
+          </Button>
+          {picker}
+        </>
+      )}
     </div>
   );
 }

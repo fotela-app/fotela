@@ -1,8 +1,8 @@
 // The first-run wizard (`/welcome?step=<step>`): from a new server to the photos in the page, one step at a time, as a
 // page of its own outside the frame. The steps, and which a run takes, are in `steps.ts`.
 import { Link, useNavigate } from "@tanstack/react-router";
-import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
-import { useBackup, useChangeWatch, useCreateLibrary, useLibraries, useSession, useSetUp, useWatch } from "../../api/queries";
+import { type FormEvent, type ReactNode, useState } from "react";
+import { useBackup, useChangeWatch, useCreateLibrary, useLibraries, useMoving, useSession, useSetUp, useWatch } from "../../api/queries";
 import type { Library } from "../../api/shapes";
 import { formatNumber, t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
@@ -10,19 +10,24 @@ import { FolderInput } from "../../shell/FolderInput";
 import { OutcomeBar } from "../../shell/outside";
 import { ErrorPage, LoadingPage } from "../../shell/states";
 import { useCurrentLibrary } from "../../shell/useCurrentLibrary";
-import { Button, Field, FolderIcon, goLink, inputClass, LaterIcon, Mark, Rows } from "../../ui";
-import { OwnPassword, Said, useEncrypted, useFixed, useLack, wrongPassword } from "../console/parts";
+import { Button, Field, goLink, inputClass, Mark } from "../../ui";
+import { ChooseExport } from "../console/Moving";
+import { Said, useEncrypted, useFixed } from "../console/parts";
+import { PhoneWay } from "./PhoneWay";
 import { folderNameOf, isFolderName, planOf, positionOf, resolve, type Server, type Step } from "./steps";
+import { Heading, Ways } from "./Ways";
 
 /** What is wrong with a field before anything is sent, said under it. */
 type Problem<F extends string> = { field: F; text: string } | null;
 
 const errorOf = <F extends string>(problem: Problem<F>, field: F) => (problem?.field === field ? problem.text : null);
 
-export function Welcome({ asked, of }: { asked: Step | undefined; of: number | undefined }) {
+export function Welcome({ asked, of, way }: { asked: Step | undefined; of: number | undefined; way: string | undefined }) {
   const session = useSession().data;
   const libraries = useLibraries();
-  const library = useCurrentLibrary();
+  const current = useCurrentLibrary();
+  // An external library takes nothing in: the first that does stands in for it.
+  const library = current?.uploads === false ? (libraries.data?.find((one) => one.uploads) ?? current) : current;
   const navigate = useNavigate();
   const [plan, setPlan] = useState<readonly Step[]>();
   // The folder the photos step added, as the server answered: its list shows it only once the watcher has read it.
@@ -42,6 +47,15 @@ export function Welcome({ asked, of }: { asked: Step | undefined; of: number | u
       replace: true,
     });
 
+  // A way adds an entry to the history, so that the browser's Back returns to the list; a way's own button replaces.
+  const goWay = (slug: string, to?: string) =>
+    void navigate({
+      to: "/welcome",
+      search: { step: "photos", library: slug, of: m, ...(to === undefined ? {} : { way: to }) },
+      replace: to === undefined,
+    });
+  const stepOf = t("welcome.stepOf", { n: formatNumber(n), m: formatNumber(m) });
+
   return (
     <main className="flex min-h-dvh w-full justify-center px-4 py-10">
       <div className="flex w-full max-w-120 min-w-0 flex-col gap-6">
@@ -53,45 +67,30 @@ export function Welcome({ asked, of }: { asked: Step | undefined; of: number | u
               {t("common.product")}
             </span>
           </span>
-          <p className="text-sm text-muted">
-            {step === "done" ? t("welcome.allSet") : t("welcome.stepOf", { n: formatNumber(n), m: formatNumber(m) })}
-          </p>
+          {/* The photos step has its line on the list alone, over the list's own heading. */}
+          {step === "photos" ? null : <p className="text-sm text-muted">{step === "done" ? t("welcome.allSet") : stepOf}</p>}
         </header>
         {step === "account" ? (
           <AccountStep loginOff={server.loginOff} onDone={() => next()} />
         ) : step === "library" ? (
           <LibraryStep onDone={(slug) => next(slug)} />
         ) : library === undefined ? (
-          <p aria-busy="true" className="text-muted">
-            {t("common.loading")}
-          </p>
+          <Loading />
         ) : step === "photos" ? (
           <PhotosStep
             library={library}
-            onDone={(dir) => {
-              setAdded(dir);
-              next(library.slug);
-            }}
+            way={way}
+            over={m > 1 ? stepOf : undefined}
+            added={added}
+            onAdded={setAdded}
+            onWay={(to) => goWay(library.slug, to)}
+            onBack={() => goWay(library.slug)}
           />
         ) : (
-          <DoneStep library={library} added={added} />
+          <DoneStep library={library} />
         )}
       </div>
     </main>
-  );
-}
-
-/** A step's heading, which takes the focus when the step appears, so that it is announced; and what it says. */
-function Heading({ title, lead }: { title: string; lead: string }) {
-  const heading = useRef<HTMLHeadingElement>(null);
-  useEffect(() => heading.current?.focus(), []);
-  return (
-    <div className="flex flex-col gap-1.5 text-center">
-      <h1 ref={heading} tabIndex={-1} className="outline-none">
-        {title}
-      </h1>
-      <p className="text-muted">{lead}</p>
-    </div>
   );
 }
 
@@ -227,79 +226,117 @@ function LibraryStep({ onDone }: { onDone: (slug: string) => void }) {
   );
 }
 
-type Source = "watch" | "later";
-
-/** One way for photos to come in: a radio button, pressed through the whole row. */
-function Choice({ value, chosen, onChoose, icon, title, hint }: { value: Source; chosen: Source; onChoose: (value: Source) => void; icon: ReactNode; title: string; hint: string }) {
-  return (
-    <label className="group flex min-h-15 cursor-pointer items-center gap-3.5 px-3.5 py-2.5 hover:bg-[linear-gradient(var(--hover),var(--hover))] has-checked:bg-tint">
-      <input type="radio" name="source" value={value} checked={chosen === value} onChange={() => onChoose(value)} className="size-5 flex-none" />
-      <span className="flex-none text-accent">{icon}</span>
-      <span className="flex min-w-0 flex-col">
-        <span className="font-semibold">{title}</span>
-        <span className="text-sm text-muted group-has-checked:text-tint-ink">{hint}</span>
-      </span>
-    </label>
-  );
+/** The photos step: the list of the ways, or the one the address names, if the server offers it. */
+function PhotosStep({
+  library,
+  way,
+  over,
+  added,
+  onAdded,
+  onWay,
+  onBack,
+}: {
+  library: Library;
+  way: string | undefined;
+  over: string | undefined;
+  added: string | null;
+  onAdded: (dir: string) => void;
+  onWay: (way: string) => void;
+  onBack: () => void;
+}) {
+  const navigate = useNavigate();
+  const fixed = useFixed("folders");
+  const sourceAsked = way !== undefined && way !== "phone" && way !== "folder" && !fixed;
+  const moving = useMoving({ enabled: sourceAsked });
+  if (way === "phone") return <PhoneWay onBack={onBack} onDone={onBack} />;
+  if (way === "folder" && !fixed) {
+    return (
+      <FolderWay
+        library={library}
+        onBack={onBack}
+        onAdded={(dir) => {
+          onAdded(dir);
+          onBack();
+        }}
+      />
+    );
+  }
+  if (sourceAsked) {
+    const source = moving.data?.sources.find((one) => one.id === way);
+    if (source !== undefined) {
+      return (
+        <div>
+          <Heading title={t("welcome.sourceTitle", { service: source.service })} />
+          <ChooseExport
+            source={source.id}
+            into={library.slug}
+            last={moving.data?.last}
+            onStarted={() => void navigate({ to: "/admin/imports/last", search: { library: library.slug } })}
+            cancel={
+              <Button variant="bare" className="mr-auto" onClick={onBack}>
+                {t("welcome.back")}
+              </Button>
+            }
+            note={t("welcome.containerNote")}
+          />
+        </div>
+      );
+    }
+    // Which sources there are is not yet known.
+    if (moving.data === undefined && !moving.isError) return <Loading />;
+  }
+  return <Ways library={library} over={over} added={added} onWay={onWay} />;
 }
 
-function PhotosStep({ library, onDone }: { library: Library; onDone: (dir: string | null) => void }) {
+/** A folder on the server to watch: its files stay in it, and the password is not asked for. */
+function FolderWay({ library, onBack, onAdded }: { library: Library; onBack: () => void; onAdded: (dir: string) => void }) {
   const change = useChangeWatch();
-  const lack = useLack();
-  const fixed = useFixed("folders");
   const encrypted = useEncrypted();
-  const [chosen, setSource] = useState<Source>("watch");
-  const source = fixed ? "later" : chosen;
   const [dir, setDir] = useState("");
-  const [own, setOwn] = useState("");
-  const [problem, setProblem] = useState<Problem<"dir" | "own">>(null);
-  const ownField = useRef<HTMLInputElement>(null);
-  const submit = async () => {
-    if (source === "later") return onDone(null);
-    const lacking = lack(own);
-    const found: Problem<"dir" | "own"> =
-      dir.trim() === "" ? { field: "dir", text: t("watched.dirEmpty") } : lacking !== null ? { field: "own", text: lacking } : null;
+  const [problem, setProblem] = useState<Problem<"dir">>(null);
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    const found: Problem<"dir"> = dir.trim() === "" ? { field: "dir", text: t("watched.dirEmpty") } : null;
     setProblem(found);
     if (found !== null) return;
     try {
-      const answer = await change.mutateAsync({ action: "add", dir: dir.trim(), library: library.slug, delete_after_import: false, password: own });
-      setOwn("");
-      onDone(answer?.dir ?? dir.trim());
-    } catch (error) {
-      if (!wrongPassword(error)) return;
-      setOwn("");
-      ownField.current?.focus();
+      const answer = await change.mutateAsync({ action: "add", dir: dir.trim(), library: library.slug, delete_after_import: false });
+      onAdded(answer?.dir ?? dir.trim());
+    } catch {
+      // Said by the error under the field.
     }
   };
+  const hint = `${t("watched.dirHint")} ${t("welcome.containerNote")}`;
   return (
-    <StepForm onSubmit={submit} busy={change.isPending} action={t("welcome.next")}>
-      <Heading title={t("welcome.photosTitle")} lead={t("welcome.photosLead")} />
-      <fieldset className="min-w-0">
-        <legend className="sr-only">{t("welcome.sources")}</legend>
-        <Rows>
-          {fixed ? null : <Choice value="watch" chosen={source} onChoose={setSource} icon={<FolderIcon />} title={t("welcome.watch")} hint={t("welcome.watchHint")} />}
-          <Choice value="later" chosen={source} onChoose={setSource} icon={<LaterIcon />} title={t("welcome.later")} hint={t("welcome.laterHint")} />
-        </Rows>
-      </fieldset>
-      {source === "watch" ? (
-        <>
-          <Field label={t("watched.dir")} hint={encrypted ? `${t("watched.dirHint")} ${t("watched.notEncrypted")}` : t("watched.dirHint")} error={errorOf(problem, "dir")}>
-            {(props) => (
-              <FolderInput {...props} name="dir" value={dir} onChange={setDir} prompt={t("watched.dirPrompt")} />
-            )}
-          </Field>
-          <OwnPassword value={own} onChange={setOwn} inputRef={ownField} error={errorOf(problem, "own")} hint={t("welcome.passwordAgainHint")} />
-          <ErrorText error={change.error} />
-        </>
-      ) : null}
-    </StepForm>
+    <form onSubmit={(event) => void submit(event)} noValidate className="flex flex-col gap-4">
+      <Heading title={t("welcome.fromFolder")} lead={t("welcome.folderLead")} />
+      <Field label={t("watched.dir")} hint={encrypted ? `${hint} ${t("watched.notEncrypted")}` : hint} error={errorOf(problem, "dir")}>
+        {(props) => <FolderInput {...props} name="dir" value={dir} onChange={setDir} prompt={t("watched.dirPrompt")} />}
+      </Field>
+      <ErrorText error={change.error} />
+      <div className="flex flex-wrap justify-between gap-3">
+        <Button variant="bare" onClick={onBack}>
+          {t("welcome.back")}
+        </Button>
+        <Button type="submit" variant="go" disabled={change.isPending}>
+          {t("welcome.watchThis")}
+        </Button>
+      </div>
+    </form>
   );
 }
 
-function DoneStep({ library, added }: { library: Library; added: string | null }) {
-  const watched = (useWatch().data?.folders ?? []).filter((folder) => folder.library === library.slug).map((folder) => folder.dir);
+function Loading() {
+  return (
+    <p aria-busy="true" className="text-muted">
+      {t("common.loading")}
+    </p>
+  );
+}
+
+function DoneStep({ library }: { library: Library }) {
+  const from = (useWatch().data?.folders ?? []).filter((folder) => folder.library === library.slug).map((folder) => folder.dir);
   const backup = useBackup().data;
-  const from = added === null || watched.includes(added) ? watched : [added, ...watched];
   return (
     <div className="flex flex-col gap-4">
       <Heading title={t("welcome.doneTitle")} lead={t("welcome.doneLead")} />

@@ -98,19 +98,18 @@ describe("creating a library", () => {
     expect(reads["/api/admin/server"]).toBe(2);
   });
 
-  it("asks for the password for an external library and sends the folder with it", async () => {
+  it("sends the folder of an external library, and asks for no password", async () => {
     const { sent } = openAt(PATH, { ...state, "POST /api/admin/libraries": { status: 201, body: { ...made, external_root: "/mnt/photos" } } });
     const dialog = await inFolder();
     expect(within(dialog).getByRole("link", { name: "From another service" }).getAttribute("href")).toContain("/admin/imports");
     fill(dialog, "Short name", "pets");
+    fill(dialog, "Name (optional)", "Pets");
     fill(dialog, "Folder", "/mnt/photos");
-    fireEvent.click(within(dialog).getByRole("button", { name: "Create" }));
-    expect(await within(dialog).findByText("Type your own password.")).toBeTruthy();
-    expect(sent).toHaveLength(0);
-    fill(dialog, "Your password", "pw");
+    expect(within(dialog).queryByLabelText("Your password")).toBeNull();
     fireEvent.click(within(dialog).getByRole("button", { name: "Create" }));
     await waitFor(() => expect(sent).toHaveLength(1));
-    expect(sent[0]!.body).toEqual({ slug: "pets", external_root: "/mnt/photos", password: "pw" });
+    expect(sent[0]!.body).toEqual({ slug: "pets", name: "Pets", external_root: "/mnt/photos" });
+    expect(sent[0]!.body).not.toHaveProperty("password");
     expect(await screen.findByText("Pets was created. Scan it to show its photos.")).toBeTruthy();
   });
 
@@ -138,31 +137,15 @@ describe("creating a library", () => {
     expect(sent).toHaveLength(0);
   });
 
-  it("empties and focuses a wrong password, and keeps the rest", async () => {
-    openAt(PATH, { ...state, "POST /api/admin/libraries": refusal(403, "the password is wrong") });
-    const dialog = await inFolder();
-    fill(dialog, "Short name", "pets");
-    fill(dialog, "Folder", "/mnt/photos");
-    fill(dialog, "Your password", "wrong");
-    fireEvent.click(within(dialog).getByRole("button", { name: "Create" }));
-    expect((await within(dialog).findByRole("alert")).textContent).toBe("the password is wrong");
-    const own = within(dialog).getByLabelText("Your password") as HTMLInputElement;
-    await waitFor(() => expect(own.value).toBe(""));
-    expect(document.activeElement).toBe(own);
-    expect((within(dialog).getByLabelText("Short name") as HTMLInputElement).value).toBe("pets");
-    expect((within(dialog).getByLabelText("Folder") as HTMLInputElement).value).toBe("/mnt/photos");
-  });
-
-  it("shows the sentence of a 409 and keeps everything typed, the password too", async () => {
+  it("shows the sentence of a 409 and keeps everything typed", async () => {
     openAt(PATH, { ...state, "POST /api/admin/libraries": refusal(409, "a scan of trips is running") });
     const dialog = await inFolder();
     fill(dialog, "Short name", "pets");
     fill(dialog, "Folder", "/mnt/photos");
-    fill(dialog, "Your password", "pw");
     fireEvent.click(within(dialog).getByRole("button", { name: "Create" }));
     expect((await within(dialog).findByRole("alert")).textContent).toBe("a scan of trips is running");
-    expect((within(dialog).getByLabelText("Your password") as HTMLInputElement).value).toBe("pw");
     expect((within(dialog).getByLabelText("Short name") as HTMLInputElement).value).toBe("pets");
+    expect((within(dialog).getByLabelText("Folder") as HTMLInputElement).value).toBe("/mnt/photos");
   });
 
   it("offers no external folder when login is off, and says why", async () => {

@@ -26,14 +26,14 @@ async function chooseFromMenu(name: string) {
 describe("People in the navigation", () => {
   it("is there when the library finds faces", async () => {
     openAt(world, "/albums/family");
-    await screen.findByRole("heading", { name: "Albums" });
+    await screen.findByRole("heading", { level: 1, name: "Albums" });
     await waitFor(() => expect(peopleLink()?.getAttribute("href")).toBe("/people/family"));
   });
 
   it("is not there when the faces route answers 404, which means faces are not for this account", async () => {
     world.faces = 404;
     openAt(world, "/albums/family");
-    await screen.findByRole("heading", { name: "Albums" });
+    await screen.findByRole("heading", { level: 1, name: "Albums" });
     await waitFor(() => expect(world.reads).toContain("/api/v1/libraries/family/faces"));
     expect(peopleLink()).toBeNull();
   });

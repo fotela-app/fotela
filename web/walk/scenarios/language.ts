@@ -183,7 +183,10 @@ const screens: Screen[] = [
       await page.locator('main input[name="folder"]').waitFor();
     },
   },
-  { name: "the first-run wizard, the photos", needs: "session", open: (page, world) => at(page, world, "/welcome?step=photos&library=family", 'main input[type="radio"]') },
+  { name: "the first-run wizard, the photos", needs: "session", open: (page, world) => at(page, world, "/welcome?step=photos&library=family", "main h2") },
+  { name: "the first-run wizard, from a phone", needs: "session", open: (page, world) => at(page, world, "/welcome?step=photos&library=family&way=phone", "main svg[role=img]") },
+  { name: "the first-run wizard, from a folder", needs: "session", open: (page, world) => at(page, world, "/welcome?step=photos&library=family&way=folder", 'main input[name="dir"]') },
+  { name: "the first-run wizard, from another service", needs: "session", open: (page, world) => at(page, world, "/welcome?step=photos&library=family&way=takeout", "main select") },
   { name: "the first-run wizard, the end", needs: "session", open: (page, world) => at(page, world, "/welcome?step=done&library=family", "main dl") },
   {
     name: "the login form",
@@ -432,7 +435,7 @@ const screens: Screen[] = [
     needs: "session",
     async open(page, world) {
       await at(page, world, "/photos/trips", "main h1");
-      await page.getByText(named(timelineWords.emptyUpload)).waitFor();
+      await page.getByRole("heading", { name: named(timelineWords.noPhotosTitle) }).waitFor();
     },
   },
   {
@@ -535,12 +538,12 @@ export async function visitScreens(
     // The console's sections with something in them: an external library scanned, a watched folder, a verify.
     const external = mkdtempSync(join(ctx.dir, "holiday-"));
     for (const name of ["wide.jpg", "tall.jpg"]) copyFileSync(join(ctx.dir, "samples", "family", "big", name), join(external, name));
-    succeeded(await anna.post("/api/admin/libraries", { slug: "holiday", name: "Holiday", external_root: external, password: PASSWORD }), "an external library");
+    succeeded(await anna.post("/api/admin/libraries", { slug: "holiday", name: "Holiday", external_root: external }), "an external library");
     succeeded(await anna.post("/api/admin/libraries/holiday/scan", { full: false }), "a scan");
     await jobEnded(anna, "scan");
     const drop = realpathSync(mkdtempSync(join(ctx.dir, "drop-")));
-    succeeded(await anna.post("/api/admin/watch", { dir: drop, library: "family", delete_after_import: false, password: PASSWORD }), "a watched folder");
-    succeeded(await anna.post("/api/admin/migrate", { source: "takeout", folder: madeUpTakeout(ctx.dir), library: "family", apply: false, password: PASSWORD }), "a look through an export");
+    succeeded(await anna.post("/api/admin/watch", { dir: drop, library: "family", delete_after_import: false }), "a watched folder");
+    succeeded(await anna.post("/api/admin/migrate", { source: "takeout", folder: madeUpTakeout(ctx.dir), library: "family", apply: false }), "a look through an export");
     await until("the look through the export to end", async () => {
       const state = succeeded(await anna.get("/api/admin/migrate"), "migrate") as { last?: { report?: unknown } };
       return state.last?.report !== undefined ? true : undefined;

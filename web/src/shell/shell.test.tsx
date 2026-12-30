@@ -525,7 +525,8 @@ describe("hiding the sidebar", () => {
     fireEvent.pointerDown(sidebar().previousElementSibling!);
     expect(hidden()).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Show sidebar" }));
-    fireEvent.click(within(sidebar()).getByRole("link", { name: "Library" }));
+    // The rows of the photos come with the libraries, which may still be being read.
+    fireEvent.click(await within(sidebar()).findByRole("link", { name: "Library" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/photos/family"));
     await waitFor(() => expect(hidden()).toBe(true));
     expect(window.localStorage.getItem("fotela.sidebar")).not.toBe("hidden");

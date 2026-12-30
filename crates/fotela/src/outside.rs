@@ -46,15 +46,13 @@ const OUTSIDE_KEY: &str = "\u{0}outside";
 
 /// The screens that ask for the password again, by the name the page gives, and where a person who
 /// went to the service from there comes back to. Never an address from a request.
-const SCREENS: [(&str, &str); 8] = [
+const SCREENS: [(&str, &str); 6] = [
     ("backup", "/admin/backup"),
     ("address", "/admin/address"),
-    ("libraries", "/admin/libraries"),
     ("search", "/admin/search"),
     ("imports", "/admin/imports"),
     ("maintenance", "/admin/maintenance"),
     ("family", "/family"),
-    ("welcome", "/welcome?step=photos"),
 ];
 const HOME: &str = "/";
 const LOGIN: &str = "/login";

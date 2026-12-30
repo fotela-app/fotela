@@ -646,3 +646,37 @@ fn no_code_is_in_the_data_directory_the_output_or_another_answer() {
         }
     }
 }
+
+/// The phone never knew the password. What it may do is what its person may on the page: no password is
+/// asked for these three, and what deletes files still wants one.
+#[test]
+fn an_administrators_phone_adds_folders_and_moves_photos_in_but_has_no_files_deleted_without_the_password() {
+    let cli = people();
+    let folder = |name: &str| {
+        let dir = cli.dir.path().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    };
+    let server = serve(&cli, QUIET);
+    let ask = |token: &str, path: &str, body: &Value| {
+        let bearer = format!("Bearer {token}");
+        let body = body.to_string();
+        server.bare("POST", path, &[("Authorization", &bearer)], Some(&body))
+    };
+    let library = json!({ "slug": "films", "external_root": folder("films") });
+    let watched = json!({ "dir": folder("camera"), "library": "family", "delete_after_import": false });
+    let export = json!({ "source": "takeout", "folder": folder("export"), "library": "family", "apply": false });
+    let deleting = json!({ "dir": folder("card"), "library": "family", "delete_after_import": true });
+    let bea = phone_by_code(&server, &server.login("bea", BEA), "bea's");
+    let anna = phone_by_code(&server, &server.login("anna", ANNA), "anna's");
+    for (path, body, status) in [
+        ("/api/admin/watch", &deleting, 400),
+        ("/api/admin/libraries", &library, 201),
+        ("/api/admin/watch", &watched, 201),
+        ("/api/admin/migrate", &export, 202),
+    ] {
+        assert_eq!(ask(&bea, path, body).status, 403, "a member's phone: {path}");
+        let reply = ask(&anna, path, body);
+        assert_eq!(reply.status, status, "{path}: {}", text(&reply));
+    }
+}

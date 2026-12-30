@@ -1,49 +1,35 @@
-import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
-import { ApiError } from "../../api/client";
-import { pause } from "../../api/pause";
-import { cancelDeviceCode, devicesQuery, makeDeviceCode } from "../../api/queries";
 import { formatDuration, t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
 import { useAdministrator } from "../../shell/SettingsFrame";
 import { useCurrentLibrary } from "../../shell/useCurrentLibrary";
 import { Button, ButtonLink, Notice, PhoneIcon } from "../../ui";
 import { QrCode } from "../../ui/QrCode";
+import { linkFor, useDeviceCode } from "./deviceCode";
 
-type Phase =
-  | { kind: "starting" }
-  | { kind: "ready"; link: string; origin: string; ends: number }
-  | { kind: "ended" }
-  | { kind: "noAddress" }
-  | { kind: "failed"; error: unknown };
-
-const LOOK_EVERY_MS = 2000;
 // The push button's look for the router's link, which `ui` has for the main button only.
 const linkLook =
   "inline-flex min-h-11 items-center justify-center rounded-full border border-transparent bg-pressed px-4 text-center text-base font-medium text-ink no-underline hover:bg-[linear-gradient(var(--hover),var(--hover))] rail:pointer-fine:min-h-7 rail:pointer-fine:px-3.25";
 
-/** The link the phone opens, with the address the server chose for it and the code, both only in the fragment. */
-function linkFor(origin: string, code: string): string {
-  return `fotela://phone#o=${encodeURIComponent(origin)}&c=${code}`;
-}
+export { linkFor };
 
-const MARK = "\u0001";
+export const MARK = "\u0001";
 
 /** A sentence of the catalogue whose placeholder was filled with MARK, with `children` in its place. */
-function Sentence({ text, children }: { text: string; children: ReactNode }) {
+export function Sentence({ text, children }: { text: string; children: ReactNode }) {
   const [before = "", after = ""] = text.split(MARK);
   return (
-    <>
+    <span data-format>
       {before}
       {children}
       {after}
-    </>
+    </span>
   );
 }
 
 /** The seconds left, apart from the panel so that the QR code is not drawn again each second. */
-function TimeLeft({ ends }: { ends: number }) {
+export function TimeLeft({ ends }: { ends: number }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -53,7 +39,7 @@ function TimeLeft({ ends }: { ends: number }) {
 }
 
 /** A server no phone can reach, and for those who cannot change that, who can. */
-function NoAddress() {
+export function NoAddress() {
   const administrator = useAdministrator();
   return (
     <>
@@ -64,7 +50,7 @@ function NoAddress() {
 }
 
 /** For an administrator, the way to where the server's address is set. */
-function SetAddress() {
+export function SetAddress() {
   const administrator = useAdministrator();
   const library = useCurrentLibrary();
   if (!administrator) return null;
@@ -77,93 +63,17 @@ function SetAddress() {
 
 /**
  * Asks for a code when mounted, shows it, and watches the account's devices until a phone has used it (`onIn`, with the
- * new device's id) or it has ended. Unmounted before that, it ends the code. The code stays in this component.
+ * new device's id) or it has ended (`useDeviceCode`). Unmounted before that, it ends the code.
  */
 export function AddPhone({ onClose, onIn }: { onClose: () => void; onIn: (deviceId: string) => void }) {
-  const client = useQueryClient();
-  const onInRef = useRef(onIn);
-  useEffect(() => {
-    onInRef.current = onIn;
-  });
   const titleId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
-  const [attempt, setAttempt] = useState(0);
-  const [phase, setPhase] = useState<Phase>({ kind: "starting" });
+  const { phase, again: askAgain } = useDeviceCode(onIn);
 
   useEffect(() => heading.current?.focus(), []);
 
-  useEffect(() => {
-    const control = new AbortController();
-    const { signal } = control;
-    // Whether there may be a code of this panel's to end. True from the start: a request on its way may still make one.
-    let live = true;
-    const cancel = async () => {
-      if (!live) return;
-      live = false;
-      // Not answered, the code ends by itself in a few minutes.
-      await cancelDeviceCode().catch(() => {});
-    };
-    const read = async () => (await client.fetchQuery(devicesQuery)).devices;
-
-    const run = async () => {
-      let ends: number;
-      let known: Set<string>;
-      try {
-        const made = await makeDeviceCode();
-        // Read once the code is made and before it is shown: a phone that is not in this list came in after it.
-        known = new Set((await read()).map((device) => device.device_id));
-        if (signal.aborted) return;
-        ends = Date.parse(made.ends);
-        setPhase({ kind: "ready", link: linkFor(made.origin, made.code), origin: made.origin, ends });
-      } catch (error) {
-        if (signal.aborted) return;
-        setPhase(error instanceof ApiError && error.code === "no_address" ? { kind: "noAddress" } : { kind: "failed", error });
-        return;
-      }
-      for (;;) {
-        await pause(Math.min(LOOK_EVERY_MS, ends - Date.now()), signal);
-        if (signal.aborted) return;
-        const over = Date.now() >= ends;
-        // After the cancel no phone can come in, whatever this computer's clock says: the list read next is the last word.
-        if (over) await cancel();
-        // Not answered: the next look asks again.
-        const devices = await read().catch(() => []);
-        if (signal.aborted) return;
-        const phone = devices.find((device) => device.by === "code" && !known.has(device.device_id));
-        if (phone !== undefined) {
-          live = false;
-          onInRef.current(phone.device_id);
-          return;
-        }
-        if (over) {
-          setPhase({ kind: "ended" });
-          return;
-        }
-      }
-    };
-    void run();
-
-    // The tab is closed, reloaded, or left for another site: no unmount comes then. Not on `visibilitychange`: "Open in
-    // fotela" on a phone hides this page while the app uses the code. If the browser keeps the page and shows it again,
-    // it says that the code has ended.
-    const leave = () => {
-      control.abort();
-      void cancel();
-      setPhase((now) => (now.kind === "starting" || now.kind === "ready" ? { kind: "ended" } : now));
-    };
-    window.addEventListener("pagehide", leave);
-
-    return () => {
-      window.removeEventListener("pagehide", leave);
-      control.abort();
-      // A phone that came in since the last look is in the list then.
-      if (live) void cancel().then(() => client.invalidateQueries({ queryKey: devicesQuery.queryKey }));
-    };
-  }, [attempt, client]);
-
   const again = () => {
-    setPhase({ kind: "starting" });
-    setAttempt((n) => n + 1);
+    askAgain();
     // The button goes away with the message it answered: keep the focus in the panel.
     heading.current?.focus();
   };

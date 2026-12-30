@@ -350,7 +350,9 @@ fn while_a_copy_runs_a_backup_is_made_and_a_library_and_what_reads_the_backups_i
             ("/api/admin/libraries", json!({ "slug": "outside" })),
         ] {
             let name = if path.ends_with("watch") { "dir" } else { "external_root" };
-            body["password"] = PASSWORD.into();
+            if path.ends_with("watch") {
+                body["password"] = PASSWORD.into();
+            }
             for dir in [&copy, &around] {
                 body[name] = dir.to_str().into();
                 let reply = page.post(path, body.clone());

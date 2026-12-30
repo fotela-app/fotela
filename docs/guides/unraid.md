@@ -17,7 +17,7 @@ fotela runs on Unraid as a Docker app: a form with a folder, an address and a po
 pool. The link set the password, an iPhone logged in with the code from the web page and sent a photo. The form then updated the app
 from one version to the next: the photo and the phone's login were still there, and the next photo arrived. On an array disk: the same start,
 a photo and a restart, with commands instead of the form. A path to a pool that does not exist, and `/mnt/user`, are refused.
-Not tried: an Android phone, the mover, a second path for backups.
+Not tried: "The first photos" below on Unraid itself, an Android phone, the mover, a second path for backups.
 
 ## The form
 
@@ -71,6 +71,14 @@ The first one is what the link in the log begins with. When you change the port,
 
 Click fotela's icon, then **Logs**. The log has a link that sets the password of the account `admin`. Open it, choose a
 password, and log in. The link works once, for 24 hours. A restart of the app makes a new one until there is a password.
+
+## The first photos
+
+After the first login the page asks where the photos come from: a phone, a folder, a Google Photos export, or files from this
+computer. "Not now" goes on to the empty library, whose **Bring photos in** leads back.
+
+For a folder or an export, give the container the folder first: **Edit**, **Add another Path**, for example container path
+`/import` and the share as host path. An export is only read, so **Read Only** is right for it. Then choose `/import` on fotela's page.
 
 ## When it does not start
 

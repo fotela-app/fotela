@@ -1,0 +1,31 @@
+// The first-run wizard's "From your phone" (`screens/welcome/PhoneWay.tsx`).
+export const phoneWay = {
+  back: "Back",
+  overGet: "Your phone: step 1 of 2",
+  getTitle: "Get the app",
+  getLead: "Point your phone’s camera at this code.",
+  onPhoneLead: "You are on your phone already, so there is nothing to scan.",
+  qrLabel: "QR code to the page with the fotela apps",
+  opens: "It opens a page with the app for your phone, iPhone or Android.",
+  orType: "Or type {address} on the phone.",
+  haveApp: "I have the app",
+  getApp: "Get the fotela app",
+  haveAppHere: "I have it: log in to the app",
+  anotherPhone: "To add another phone, open this page on a computer.",
+  overLogIn: "Your phone: step 2 of 2",
+  logInTitle: "Log in with a code",
+  logInLead: "No password to type on the phone.",
+  openApp: "Open fotela on the phone.",
+  // {button} is the app's own word, `devices.scanButton`.
+  tap: "Tap {button}.",
+  point: "Point the phone here.",
+  logInHere: "Log in to the app",
+  sameNetwork: "The phone has to be on the same network as the server now.",
+  overIn: "Your phone",
+  inLead: "One thing is left, on the phone.",
+  nowShows: "The phone now shows {screen}. Choose there whether everything comes in or only new photos, then start.",
+  // Both apps, iPhone and Android, show exactly this.
+  syncScreen: "Sync this phone",
+  notYours: "Not your phone? Log it out in your settings, under Phones and programs.",
+  proceed: "Continue",
+} as const;

@@ -122,13 +122,30 @@ describe("the watched folders section", () => {
     expect(reads["/api/watch"]).toBe(after);
   });
 
-  it("asks for the folder and the password before sending anything", async () => {
+  it("asks for the password only when files are to be deleted", async () => {
+    const { sent } = openAt(PATH, { "GET /api/watch": { body: { folders: [] } }, "POST /api/admin/watch": { status: 201, body: { dir: "/mnt/phone", library: "family", delete_after_import: false } } });
+    fireEvent.click(await screen.findByRole("button", { name: "Watch a folder…" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByLabelText("Your password")).toBeNull();
+    fireEvent.click(deleting(dialog));
+    expect(within(dialog).getByLabelText("Your password")).toBeTruthy();
+    fill(dialog, "Your password", "pw");
+    fireEvent.click(deleting(dialog));
+    expect(within(dialog).queryByLabelText("Your password")).toBeNull();
+    fill(dialog, "Folder on the server", "/mnt/phone");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Watch the folder" }));
+    await waitFor(() => expect(sent).toEqual([{ url: "/api/admin/watch", method: "POST", body: { dir: "/mnt/phone", library: "family", delete_after_import: false } }]));
+    expect(sent[0]!.body).not.toHaveProperty("password");
+  });
+
+  it("asks for the folder, and with deletion on the password, before sending anything", async () => {
     const { sent } = openAt(PATH, { "GET /api/watch": { body: { folders: [] } } });
     fireEvent.click(await screen.findByRole("button", { name: "Watch a folder…" }));
     const dialog = await screen.findByRole("dialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "Watch the folder" }));
     expect(await within(dialog).findByText("Type the folder.")).toBeTruthy();
     fill(dialog, "Folder on the server", "/mnt/phone");
+    fireEvent.click(deleting(dialog));
     fireEvent.click(within(dialog).getByRole("button", { name: "Watch the folder" }));
     expect(await within(dialog).findByText("Type your own password.")).toBeTruthy();
     expect(sent).toHaveLength(0);
@@ -139,6 +156,7 @@ describe("the watched folders section", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Watch a folder…" }));
     const dialog = await screen.findByRole("dialog");
     fill(dialog, "Folder on the server", "/mnt/phone");
+    fireEvent.click(deleting(dialog));
     fill(dialog, "Your password", "wrong");
     fireEvent.click(within(dialog).getByRole("button", { name: "Watch the folder" }));
     expect((await within(dialog).findByRole("alert")).textContent).toBe("the password is wrong");

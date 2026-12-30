@@ -3,7 +3,6 @@ import { mkdtempSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { account as accountWords } from "../../src/i18n/en/account.ts";
 import { family as familyWords } from "../../src/i18n/en/family.ts";
-import { jobs as jobsWords } from "../../src/i18n/en/jobs.ts";
 import { login as words } from "../../src/i18n/en/login.ts";
 import { shell as shellWords } from "../../src/i18n/en/shell.ts";
 import { watched as watchedWords } from "../../src/i18n/en/watched.ts";
@@ -99,10 +98,10 @@ export async function login(report: Report, ctx: Ctx): Promise<void> {
             await page.getByText(say(welcomeWords.stepOf, { n: 2, m: 2 })).waitFor();
             // As the server records it: on macOS the temporary folder is under /private.
             const folder = realpathSync(mkdtempSync(join(ctx.dir, "watched-")));
+            await page.getByRole("button", { name: new RegExp(`^${welcomeWords.fromFolder}`) }).click();
             await page.getByLabel(watchedWords.dir, { exact: true }).fill(folder);
-            await page.getByLabel(jobsWords.yourPassword, { exact: true }).fill(PASSWORD);
-            await page.getByRole("button", { name: welcomeWords.next }).click();
-            await page.getByRole("heading", { name: welcomeWords.doneTitle }).waitFor();
+            await page.getByRole("button", { name: welcomeWords.watchThis }).click();
+            await page.getByRole("heading", { name: welcomeWords.photosTitle }).waitFor();
             await page.getByText(folder, { exact: true }).waitFor();
             // The watcher reads its folders again after the answer, so the new one may come a moment later.
             const added = await until("the new watched folder", async () => {
@@ -110,7 +109,7 @@ export async function login(report: Report, ctx: Ctx): Promise<void> {
               return watched.folders.find((one) => one.dir === folder);
             });
             if (added.library !== SLUG || added.delete_after_import) throw new Error(`the watched folder is ${JSON.stringify(added)}`);
-            await page.getByRole("link", { name: welcomeWords.open }).click();
+            await page.getByRole("button", { name: welcomeWords.open }).click();
             await waitForAccount(page, "Anna");
             await tiles(page).first().waitFor();
             if ((await page.getByRole("link", { name: shellWords.setUp }).count()) !== 0) throw new Error("the set-up control is still offered");

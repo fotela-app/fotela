@@ -1,11 +1,12 @@
 import { Navigate, Outlet, useRouterState } from "@tanstack/react-router";
 import { useEffect } from "react";
 import { ApiError } from "../api/client";
-import { useLibraries, useLoggedOut, useSession } from "../api/queries";
+import { useLibraries, useLoggedOut, useMoving, useSession, useWatch } from "../api/queries";
 import { language, t } from "../i18n";
 import { Login } from "../screens/Login";
 import { AdminNav, AdminRow } from "./AdminNav";
 import { Frame } from "./Frame";
+import { photosLater } from "./later";
 import { useAdministrator } from "./SettingsFrame";
 import { AccountRow } from "./Sidebar";
 import { SideNav } from "./SideNav";
@@ -19,8 +20,19 @@ export function Root() {
   const administrator = useAdministrator();
   // Only a server with no account, login on and no photos yet is sent to the wizard; the libraries say which.
   const unclaimed = session.data?.setup === true && !session.data.no_login;
-  const libraries = useLibraries({ enabled: unclaimed });
   const pathname = useRouterState({ select: (state) => state.location.pathname });
+  // An administrator at the start page of a server without a photo is led to bringing photos in. Only "/", where a
+  // login ends: an address somebody opened on purpose is left alone. The route that is drawn says so, not the
+  // address, which changes first: the start page must not be drawn, and go on to the photos, while the wizard loads.
+  const startPage = useRouterState({ select: (state) => state.matches.at(-1)?.routeId === "/" });
+  const atStart = startPage && session.data?.account?.role === "administrator" && !session.data.no_login && !photosLater();
+  const libraries = useLibraries({ enabled: unclaimed || atStart });
+  const noPhotos = libraries.data?.every((one) => one.dated + one.undated + one.trashed === 0) ?? false;
+  // One of them has to take photos in, as an external one does not. With none at all, `NoLibrary` leads to the wizard.
+  const bare = atStart && noPhotos && libraries.data?.some((one) => one.uploads) === true && !libraries.isError;
+  // Photos that are on their way, from a watched folder or another service, are not asked for.
+  const watch = useWatch({ enabled: bare });
+  const moving = useMoving({ enabled: bare });
   const welcome = pathname === "/welcome";
   // Files being sent wait while nobody is logged in, and are the same person's only.
   const here = session.data === undefined ? undefined : (session.data.account?.account_id ?? (session.data.setup || session.data.no_login ? "" : null));
@@ -50,8 +62,14 @@ export function Root() {
   // has photos shows them as before, with the sidebar's offer to set up accounts.
   if (unclaimed && !welcome) {
     if (libraries.isPending) return <LoadingPage />;
-    const empty = libraries.data?.every((one) => one.dated + one.undated + one.trashed === 0) ?? false;
-    if (empty) return <Navigate to="/welcome" replace />;
+    if (noPhotos) return <Navigate to="/welcome" replace />;
+  }
+  // Waited for, because the start page goes on to the photos by itself. A read that fails leaves it to do so.
+  if (atStart) {
+    if (libraries.isPending || (bare && (watch.isPending || moving.isPending))) return <LoadingPage />;
+    if (bare && !watch.isError && !moving.isError && watch.data?.folders.length === 0 && moving.data?.running === undefined) {
+      return <Navigate to="/welcome" search={{ step: "photos" }} replace />;
+    }
   }
   // The address stays, so that after logging in the person is where they wanted to be.
   if (!account && !setup && !noLogin) return <Login service={session.data.sign_in?.name} />;
