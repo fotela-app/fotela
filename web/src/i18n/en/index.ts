@@ -36,6 +36,7 @@ import { upload } from "./upload";
 import { moving } from "./moving";
 import { outside } from "./outside";
 import { phoneWay } from "./phoneWay";
+import { places } from "./places";
 
-export const catalogue = { language: "en-GB", messages: { common, admin, shell, login, account, devices, zones, timeline, viewer, trash, backup, restore, organise, collections, jobs, server, libraries, watched, maintenance, faces, welcome, family, person, invite, join, relations, groups, access, shared, relate, who, collect, guest, search, upload, moving, outside, phoneWay } } as const;
+export const catalogue = { language: "en-GB", messages: { common, admin, shell, login, account, devices, zones, timeline, viewer, trash, backup, restore, organise, collections, jobs, server, libraries, watched, maintenance, faces, welcome, family, person, invite, join, relations, groups, access, shared, relate, who, collect, guest, search, upload, moving, outside, phoneWay, places } } as const;
 export type Messages = typeof catalogue.messages;

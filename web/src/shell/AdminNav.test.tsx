@@ -25,8 +25,8 @@ describe("administration's sidebar", () => {
   it("has the way back to the photos, then Overview and the pages under their headings", async () => {
     openAt("/admin/nothing?library=trips", {});
     const links = within(await nav()).getAllByRole("link");
-    expect(links.map((link) => link.textContent)).toEqual(["Photos", "Overview", "Libraries", "Imports", "Search", "Backup", "Checks and trash", "Address", "System"]);
-    expect(links.map((link) => link.getAttribute("href")?.split("?")[0])).toEqual(["/photos/trips", "/admin", "/admin/libraries", "/admin/imports", "/admin/search", "/admin/backup", "/admin/maintenance", "/admin/address", "/admin/system"]);
+    expect(links.map((link) => link.textContent)).toEqual(["Photos", "Overview", "Libraries", "Imports", "Search", "Place names", "Backup", "Checks and trash", "Address", "System"]);
+    expect(links.map((link) => link.getAttribute("href")?.split("?")[0])).toEqual(["/photos/trips", "/admin", "/admin/libraries", "/admin/imports", "/admin/search", "/admin/places", "/admin/backup", "/admin/maintenance", "/admin/address", "/admin/system"]);
     expect(links.slice(1).every((link) => link.getAttribute("href")!.endsWith("?library=trips"))).toBe(true);
     expect(within(await nav()).getAllByRole("heading").map((one) => one.textContent)).toEqual(["Photos", "Care", "Server"]);
   });

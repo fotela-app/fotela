@@ -69,6 +69,7 @@ import {
   signInStart,
   signInWaited,
   zoneNames,
+  placesState,
   searchModel,
   searchPage,
   searchState,
@@ -1523,6 +1524,44 @@ export const useRemoveSearchPack = () => useSearchChange<{ model: string }>("/ap
 export const useCancelSearchDownload = () => useSearchChange<Record<string, never>>("/api/admin/search/download/cancel");
 export type HelperPlace = { password: string; where: "this" } | { password: string; address: string; code: string };
 export const usePlaceSearchHelper = () => useSearchChange<HelperPlace>("/api/admin/search/helper");
+
+// ---- place names --------------------------------------------------------------
+
+/** The administrator's view of place names; read again while a download runs, photos wait or are not counted yet, or names are removed. */
+export function usePlaces({ enabled = true }: Options = {}) {
+  return useQuery({
+    queryKey: ["admin", "places"],
+    enabled,
+    queryFn: () => getJson("/api/admin/places", placesState),
+    refetchInterval: (query) => {
+      const state = query.state.data;
+      if (state === undefined) return false;
+      // Just turned on, nothing has counted the photos yet.
+      const counting = state.on && state.waiting === undefined && state.damaged === undefined;
+      if (state.download !== undefined || counting) return 1000;
+      return (state.waiting ?? 0) > 0 || state.removing ? 3000 : false;
+    },
+  });
+}
+
+/** A change to place names; each answers the administrator's view again. `details` where the photos' details change too. */
+function usePlacesChange(path: string, details: boolean) {
+  const client = useQueryClient();
+  return useMutation({
+    gcTime: 0,
+    mutationFn: () => sendJson("POST", path, {}, placesState),
+    onSuccess: (answer) => {
+      if (answer !== null) client.setQueryData(["admin", "places"], answer);
+      if (details) return client.invalidateQueries({ queryKey: ["asset"] });
+    },
+    // A refused change may still have changed things: a file that could not be deleted leaves them off.
+    onError: () => client.invalidateQueries({ queryKey: ["admin", "places"] }),
+  });
+}
+
+export const useTurnOnPlaces = () => usePlacesChange("/api/admin/places/on", true);
+export const useCancelPlaces = () => usePlacesChange("/api/admin/places/cancel", false);
+export const useTurnOffPlaces = () => usePlacesChange("/api/admin/places/off", true);
 
 export type MovingStart = { source: string; folder: string; library: string; apply: boolean };
 
