@@ -25,7 +25,9 @@ const errorOf = <F extends string>(problem: Problem<F>, field: F) => (problem?.f
 export function Welcome({ asked, of, way }: { asked: Step | undefined; of: number | undefined; way: string | undefined }) {
   const session = useSession().data;
   const libraries = useLibraries();
-  const library = useCurrentLibrary();
+  const current = useCurrentLibrary();
+  // An external library takes nothing in: the first that does stands in for it.
+  const library = current?.uploads === false ? (libraries.data?.find((one) => one.uploads) ?? current) : current;
   const navigate = useNavigate();
   const [plan, setPlan] = useState<readonly Step[]>();
   // The folder the photos step added, as the server answered: its list shows it only once the watcher has read it.

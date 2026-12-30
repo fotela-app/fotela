@@ -28,8 +28,8 @@ export function Root() {
   const atStart = startPage && session.data?.account?.role === "administrator" && !session.data.no_login && !photosLater();
   const libraries = useLibraries({ enabled: unclaimed || atStart });
   const noPhotos = libraries.data?.every((one) => one.dated + one.undated + one.trashed === 0) ?? false;
-  // With no library at all, `NoLibrary` leads to the wizard already.
-  const bare = atStart && noPhotos && (libraries.data?.length ?? 0) > 0 && !libraries.isError;
+  // One of them has to take photos in, as an external one does not. With none at all, `NoLibrary` leads to the wizard.
+  const bare = atStart && noPhotos && libraries.data?.some((one) => one.uploads) === true && !libraries.isError;
   // Photos that are on their way, from a watched folder or another service, are not asked for.
   const watch = useWatch({ enabled: bare });
   const moving = useMoving({ enabled: bare });

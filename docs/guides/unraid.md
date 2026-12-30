@@ -17,7 +17,7 @@ fotela runs on Unraid as a Docker app: a form with a folder, an address and a po
 pool. The link set the password, an iPhone logged in with the code from the web page and sent a photo. The form then updated the app
 from one version to the next: the photo and the phone's login were still there, and the next photo arrived. On an array disk: the same start,
 a photo and a restart, with commands instead of the form. A path to a pool that does not exist, and `/mnt/user`, are refused.
-Not tried: an Android phone, the mover, a second path for backups.
+Not tried: "The first photos" below on Unraid itself, an Android phone, the mover, a second path for backups.
 
 ## The form
 

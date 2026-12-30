@@ -94,7 +94,7 @@ describe("a server without photos", () => {
     expect(router.state.location.pathname).toBe("/photos/family");
     expect(link.getAttribute("href")).toBe("/welcome?step=photos&library=family");
     screen.getByRole("heading", { level: 2, name: t("timeline.noPhotosTitle") });
-    screen.getByText(t("timeline.noPhotosDrop"));
+    screen.getByText(t("timeline.noPhotos"));
     screen.getByRole("button", { name: t("upload.upload") });
     expect(screen.getByRole("status").textContent).toBe(t("timeline.noPhotosTitle"));
   });
@@ -105,9 +105,11 @@ describe("a server without photos", () => {
     expect(screen.queryByText(t("timeline.noPhotosTitle"))).toBeNull();
   });
 
-  it("speaks of no dropping where nothing can be uploaded", async () => {
-    open("/photos/family", { libraries: [lib("family", { uploads: false })] });
-    await screen.findByText(t("timeline.noPhotos"));
+  it("offers nothing in an empty library that takes nothing in, and does not lead from the start to the wizard for it", async () => {
+    const { router } = open("/", { libraries: [lib("family", { uploads: false })] });
+    await photos(router);
+    await screen.findByText(t("timeline.empty"));
+    expect(screen.queryByRole("link", { name: t("timeline.bringIn") })).toBeNull();
     expect(screen.queryByRole("button", { name: t("upload.upload") })).toBeNull();
     expect(screen.queryByTestId("upload-files")).toBeNull();
   });

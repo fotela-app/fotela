@@ -891,9 +891,9 @@ export function Dated({ slug }: { slug: string }) {
 
   const uploadTo = usePlace();
   // A library with nothing in it, not even a photo without a date or in the trash, shows whoever may set the server up
-  // how to bring photos in.
+  // how to bring photos in. Not an external one, which shows a folder and takes nothing in.
   const library = useLibraries().data?.find((one) => one.slug === slug);
-  const bare = library !== undefined && library.dated + library.undated + library.trashed === 0;
+  const bare = library !== undefined && library.uploads && library.dated + library.undated + library.trashed === 0;
   const invite = useAdministrator() && bare && list?.length === 0 && ranging === null;
   return (
     <main>
@@ -951,7 +951,7 @@ export function Dated({ slug }: { slug: string }) {
               <PhotosIcon size={44} />
             </span>
             <h2 className="m-0 text-2xl font-bold">{t("timeline.noPhotosTitle")}</h2>
-            <p className="m-0 text-muted">{t(uploadTo === null ? "timeline.noPhotos" : "timeline.noPhotosDrop")}</p>
+            <p className="m-0 text-muted">{t("timeline.noPhotos")}</p>
           </div>
         ) : null}
         <output

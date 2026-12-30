@@ -277,6 +277,14 @@ describe("the first-run wizard", () => {
     await waitFor(async () => expect((await row("From your phone")).textContent).toContain("2 phones and programs are logged in"));
   });
 
+  it("brings photos into a library that takes them where the address names an external one", async () => {
+    const server = fake({ account: anna, libraries: [{ slug: "nas", name: "NAS", uploads: false }, family] });
+    const router = open("/welcome?step=photos&library=nas", server);
+    await list();
+    press("Not now");
+    await waitFor(() => expect(router.state.location.pathname).toBe("/photos/family"));
+  });
+
   it("returns from a way to the list with the browser's Back", async () => {
     const server = fake({ account: anna, libraries: [family] });
     const router = open("/welcome?step=photos&library=family", server);
