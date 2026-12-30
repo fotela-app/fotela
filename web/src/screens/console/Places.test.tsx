@@ -13,8 +13,8 @@ afterEach(() => {
 
 const PATH = "/admin/places?library=family";
 
-const offered = { id: "2026-12-16.1", download: 82_253_176, size: 124_575_744 };
-const file = { id: "2026-12-16.1", release: "2026-12-16.0", size: 124_575_744 };
+const offered = { id: "2026-12-16.1", download: 82_247_010, size: 124_567_552 };
+const file = { id: "2026-12-16.1", release: "2026-12-16.0", size: 124_567_552 };
 const off = (more: Record<string, unknown> = {}) => ({ on: false, offered, update: false, removing: false, ...more });
 const on = (more: Record<string, unknown> = {}) => ({ on: true, file, offered, update: false, removing: false, waiting: 0, ...more });
 
@@ -38,7 +38,7 @@ describe("the place names section", () => {
       },
     });
     expect(await screen.findByText("Place names are off")).toBeTruthy();
-    expect(screen.getByText("Turning them on downloads a file of 82.3 MB from fotela's releases on GitHub. It takes 124.6 MB on the disk.")).toBeTruthy();
+    expect(screen.getByText("Turning them on downloads a file of 82.2 MB from fotela's releases on GitHub. It takes 124.6 MB on the disk.")).toBeTruthy();
     expect(screen.queryByRole("link", { name: "Overture Maps Foundation" })).toBeNull();
     expect(sent).toEqual([]);
     fireEvent.click(main().getByRole("button", { name: "Turn on" }));
@@ -159,11 +159,11 @@ describe("the place names section", () => {
     const { sent } = openAt(PATH, {
       ...routes(() => now),
       "POST /api/admin/places/on": () => {
-        now = on({ update: true, download: { done: 0, total: 82_253_176 } });
+        now = on({ update: true, download: { done: 0, total: 82_247_010 } });
         return { body: now };
       },
     });
-    expect(await screen.findByText("Newer borders are available (82.3 MB).")).toBeTruthy();
+    expect(await screen.findByText("Newer borders are available (82.2 MB).")).toBeTruthy();
     expect(sent).toEqual([]);
     fireEvent.click(main().getByRole("button", { name: "Update" }));
     await waitFor(() => expect(sent).toEqual([{ url: "/api/admin/places/on", method: "POST", body: {} }]));
