@@ -279,12 +279,12 @@ fn is_name(text: &str) -> bool {
 }
 
 /// The certificates this computer trusts.
-fn system_roots() -> std::result::Result<Vec<Certificate<'static>>, String> {
+pub(crate) fn system_roots(whose: &str) -> std::result::Result<Vec<Certificate<'static>>, String> {
     let found = rustls_native_certs::load_native_certs();
     if found.certs.is_empty() {
         let why = found.errors.first().map(|e| format!(": {e}")).unwrap_or_default();
         return Err(format!(
-            "this computer has no certificates to check the storage's address with{why}; install its CA certificates (ca-certificates on Linux)"
+            "this computer has no certificates to check {whose} address with{why}; install its CA certificates (ca-certificates on Linux)"
         ));
     }
     Ok(found
@@ -341,7 +341,7 @@ impl Client {
             .provider(TlsProvider::Rustls)
             .unversioned_rustls_crypto_provider(Arc::new(provider));
         if scheme == "https" {
-            tls = tls.root_certs(RootCerts::Specific(Arc::new(system_roots()?)));
+            tls = tls.root_certs(RootCerts::Specific(Arc::new(system_roots("the storage's")?)));
         }
         let config = Agent::config_builder()
             .tls_config(tls.build())
