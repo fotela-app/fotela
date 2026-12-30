@@ -3,7 +3,7 @@
 // file gone and the numbers back. Nothing is downloaded: the walk never goes out to the network.
 import { copyFileSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { mismatch, placesState, type PlacesState } from "../../src/api/shapes.ts";
+import { asset, mismatch, placesState, type PlacesState } from "../../src/api/shapes.ts";
 import { places as words } from "../../src/i18n/en/places.ts";
 import { viewer as viewerWords } from "../../src/i18n/en/viewer.ts";
 import type { Report } from "../report.ts";
@@ -78,6 +78,9 @@ export async function placeNames(report: Report, ctx: Ctx): Promise<void> {
           try {
             const anna = await setUpAdministrator(server.url, "anna", WHO);
             await until("every photo to have been looked up", async () => ((await state(anna)).waiting === 0 ? true : undefined));
+            const { item } = await itemNamed(anna, "family", "turned.jpg");
+            const wrong = mismatch(asset, succeeded(await anna.get(`/api/v1/assets/${item.id}`), "the photo's detail"));
+            if (wrong !== null) throw new Error(`the detail of a photo with a place is not as the page expects it: ${wrong}`);
             const page = await pageOf(browser, server.url, "the administrator, place names on");
             await withSessionOf(page, server.url, anna);
             const photo = `${server.url}${addressOf("family", await itemNamed(anna, "family", "turned.jpg"))}`;
