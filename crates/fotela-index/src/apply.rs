@@ -774,6 +774,8 @@ fn apply_op(conn: &Connection, lib: &LibraryId, record: &Record, op: &Op, out: &
             each_asset(std::slice::from_ref(asset), out, &mut |id| {
                 conn.prepare_cached("DELETE FROM asset_alias WHERE asset_id = ?1")?
                     .execute([id])?;
+                conn.prepare_cached("DELETE FROM asset_place WHERE asset_id = ?1")?
+                    .execute([id])?;
                 conn.prepare_cached("DELETE FROM asset WHERE asset_id = ?1")?.execute([id])?;
                 Ok(())
             })?;

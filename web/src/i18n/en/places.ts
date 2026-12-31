@@ -1,0 +1,26 @@
+export const places = {
+  // Administration → Place names.
+  title: "Place names",
+  lead: "A photo with a position can say where it was taken in words: the town, the region and the country. fotela looks it up on this server, in a file of the world's borders. No position is sent anywhere.",
+  offTitle: "Place names are off",
+  offDetail: "Turning them on downloads a file of {download} from fotela's releases on GitHub. It takes {size} on the disk.",
+  turnOn: "Turn on",
+  downloading: "Downloading: {done} of {total}",
+  onTitle: "Place names are on",
+  waiting: { one: "1 photo is still to be looked up.", other: "{count} photos are still to be looked up." },
+  allDone: "Every photo with a position has been looked up.",
+  borders: "Borders of {release}",
+  onDisk: "{size} on the disk",
+  turnOff: "Turn off",
+  turnOffTitle: "Turn place names off?",
+  turnOffAsk: "The file and the names are deleted, which frees {size}. Your photos and their positions stay as they are.",
+  newer: "Newer borders are available ({download}).",
+  update: "Update",
+  damaged: "The file of borders is damaged:",
+  downloadAgain: "Download again",
+  removing: "The names are still being removed.",
+  // The two names are links.
+  credit: "Borders: © {osm}, {overture}. Open Database Licence.",
+  creditOsm: "OpenStreetMap contributors",
+  creditOverture: "Overture Maps Foundation",
+} as const;

@@ -35,6 +35,7 @@ mod origin;
 mod originals_cli;
 mod outside;
 mod passphrase;
+mod places;
 mod quiet;
 mod range;
 mod resources;

@@ -35,6 +35,7 @@ export const NEVER_SEEN_HERE: Record<string, string> = {
   "asset.title": "no sample has a title",
   "asset.description": "the Takeout sidecars of the samples have an empty description, which is not stored",
   "asset.name": "every sample is imported from a file, which gives it a name",
+  "asset.place": "place names are off in the contract, as nothing is downloaded there; the places walk checks them",
   "asset.faces": "faces are not turned on in the contract's libraries; the faces walk checks them",
   "asset.files.name": "every sample file was imported with a name",
   "migrateState.last.failed": "only a library that cannot be written ends so; the Rust tests do",

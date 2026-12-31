@@ -15,6 +15,7 @@ mod detail;
 mod dump;
 mod feed;
 mod file;
+mod place;
 mod query;
 
 pub use apply::{Applied, apply_record, missing_assets, parse_field_value, prune_ops, validate_op};
@@ -22,7 +23,8 @@ pub use brought::{Brought, brings, brought_album, brought_on};
 pub use detail::{DetailFile, DetailRow, asset_detail};
 pub use dump::dump;
 pub use feed::{Change, ChangeKind, album, can_continue, changes_after, feed_head, newest_open, open_feed};
-pub use file::IndexFile;
+pub use file::{IndexFile, for_sqlite};
+pub use place::{Placed, Position, clear_places, positions_to_place, positions_to_place_count, put_places};
 pub use query::{
     AlbumRow, ArrivedPhoto, AssetValues, CollectRow, Collection, CollectionCursor, Expired, FaceCandidate, FaceDecision,
     FaceDecisions, FaceSettings, Filters, GuestAsset, MonthCount, MonthCursor, NamedBlob, NamedFile, PersonRow, PrimaryBlob,
@@ -43,7 +45,7 @@ use std::path::Path;
 /// Bump on any schema change, and on any change to what a journal record does to the index:
 /// a build that skips a record must not keep an index made by one that applied it. A mismatch
 /// means "rebuild", never "migrate".
-pub const SCHEMA_VERSION: i32 = 19;
+pub const SCHEMA_VERSION: i32 = 20;
 
 /// `asset_field.source` / `asset_tag.source`.
 pub mod source {
@@ -114,7 +116,7 @@ mod replace_tests {
             .unwrap()
             .collect::<rusqlite::Result<_>>()
             .unwrap();
-        let stay = ["external_seen", "watch_seen", "watch_baseline"];
+        let stay = ["asset_place", "external_seen", "watch_seen", "watch_baseline"];
         let mut named: Vec<&str> = REBUILT.iter().chain(FED).chain(&stay).copied().collect();
         named.sort_unstable();
         assert_eq!(there, named);
@@ -240,7 +242,7 @@ impl Index {
     /// Take every row a rebuild makes from `fresh`, an index just built (under
     /// this one's key) and closed, in one transaction: a reader beside this connection sees the
     /// rows of before or those of after. What a rebuild leaves empty
-    /// (`external_seen`, the watched folders) stays. `opens` are the new opens
+    /// (`external_seen`, the watched folders, the places) stays. `opens` are the new opens
     /// of the feeds: no position given before can be continued.
     pub fn replace_from(&self, fresh: &Path, opens: &[(LibraryId, String)]) -> Result<()> {
         self.file.attach(&self.conn, fresh)?;

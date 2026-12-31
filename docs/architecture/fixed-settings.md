@@ -1,7 +1,7 @@
 ---
 title: Settings an administrator cannot change
 status: current
-last_reviewed: 2026-12-24
+last_reviewed: 2026-12-30
 applies_to: [crates/fotela-core/src/config.rs, crates/fotela/src/auth.rs, crates/fotela/src/serve.rs, crates/fotela/src/resources.rs, crates/fotela/tests/fixed.rs, web/src/screens/console/]
 ---
 
@@ -27,6 +27,7 @@ Without the table nothing is fixed, as on a computer of one's own, except that
 | `listen` | `POST /api/admin/listen`, `/api/admin/listen/confirm` |
 | `backup` | `POST /api/backup/folder`. A backup to the folder that is set still starts |
 | `search` | `POST /api/admin/search/model`, `/packs/remove`, `/download/cancel`, `/helper`. The indexing speed can still be chosen |
+| `places` | `POST /api/admin/places/on`, `/cancel`, `/off`. The state (`GET /api/admin/places`) is still answered, and a file that is there goes on being used ([place names](place-names.md)) |
 | `folders` | Everything that names a folder of the server: `GET /api/admin/folders`, `POST /api/admin/folder-dialog`, `/api/admin/watch`, `/watch/change`, `/watch/remove`, `/api/admin/migrate`, `/api/backup/copy`, and `POST /api/admin/libraries` with `external_root` |
 | `libraries` | `POST /api/admin/libraries`, and `POST /api/v1/invitations` with `own_library`, or inviting would be the way around it |
 | `computer` | Nothing. It hides the computer, see below |

@@ -79,7 +79,7 @@ fn with_everything_fixed_each_of_those_routes_refuses_and_nothing_changes() {
     std::fs::create_dir(&outside).unwrap();
 
     let routes = fixed_routes(&cli);
-    for setting in ["listen", "backup", "search", "folders", "libraries"] {
+    for setting in ["listen", "backup", "search", "places", "folders", "libraries"] {
         assert!(
             routes.iter().any(|(_, _, by)| by == setting),
             "no route is fixed by {setting}"
@@ -102,7 +102,7 @@ fn with_everything_fixed_each_of_those_routes_refuses_and_nothing_changes() {
     let told = server.request("/api/admin/server", &[("Cookie", &anna)]).json();
     assert_eq!(
         told["fixed"],
-        json!(["listen", "backup", "search", "folders", "libraries", "computer"])
+        json!(["listen", "backup", "search", "places", "folders", "libraries", "computer"])
     );
 }
 

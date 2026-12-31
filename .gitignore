@@ -32,3 +32,6 @@ node_modules/
 /mockups/
 /.impeccable/
 .DS_Store
+
+# What Python leaves beside the scripts
+__pycache__/

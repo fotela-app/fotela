@@ -121,7 +121,7 @@ static HAS_CIPHER: LazyLock<bool> = LazyLock::new(|| {
 /// its `\\?\` form, which has no limit and which SQLite passes on as written.
 /// The folder must exist, as it does wherever an index is opened or created;
 /// if it cannot be resolved the path is used as given and SQLite reports it.
-fn for_sqlite(path: &Path) -> PathBuf {
+pub fn for_sqlite(path: &Path) -> PathBuf {
     #[cfg(windows)]
     if let (Some(dir), Some(name)) = (path.parent(), path.file_name())
         && let Ok(dir) = std::fs::canonicalize(dir)

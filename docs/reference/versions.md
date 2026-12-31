@@ -1,7 +1,7 @@
 ---
 title: Version numbers
 status: current
-last_reviewed: 2026-12-19
+last_reviewed: 2026-12-30
 applies_to: [Cargo.toml, .github/workflows/release.yml, scripts/build-mac-app.sh, apps/mac/tauri.conf.json, crates/fotela-protocol/src/lib.rs, crates/fotela-protocol/src/instance.rs, crates/fotela-index/src/lib.rs]
 ---
 
@@ -112,7 +112,7 @@ notes. None of them goes down.
 | --- | --- | --- | --- |
 | `format_version` | `instance.json`, `fotela_protocol::FORMAT_VERSION` (1) | The whole on-disk format | A build that finds a newer one refuses to start. MAJOR |
 | `v` | Each sidecar, journal record, segment header, `accounts.json`, `backup.json` | That document's format | A change to the meaning of a field it already has. A new field does not raise it. Frozen at 1 ([what must never change](what-must-never-change.md)) |
-| `SCHEMA_VERSION` | `fotela_index::SCHEMA_VERSION` (19) | The index's tables | Each build rebuilds an index made by another. Free to change |
+| `SCHEMA_VERSION` | `fotela_index::SCHEMA_VERSION` (20) | The index's tables | Each build rebuilds an index made by another. Free to change |
 | `EXTRACTOR_VERSION` | `fotela_protocol::EXTRACTOR_VERSION` (5) | What `import` reads from a file | `reextract` rewrites the `exif` of older sidecars ([reextract](../architecture/reextract.md)) |
 | Interface version | `/api/v<n>`, listed by `GET /api/v1` | The routes the phone apps use | Within a version, things are only added. The server answers the current version and the one before it ([the app contract](app-contract.md)) |
 | Feature words | `features` in `GET /api/v1` | Which routes exist | Words are only added |

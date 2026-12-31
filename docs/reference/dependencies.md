@@ -1,7 +1,7 @@
 ---
 title: Dependencies
 status: current
-last_reviewed: 2026-12-26
+last_reviewed: 2026-12-30
 applies_to: [Cargo.toml, deny.toml, third_party/libsqlite3-sys/]
 ---
 
@@ -48,6 +48,7 @@ dependency against it with `cargo deny check`. P0's dependencies were first chec
 | The key and self-signed certificate of the remote search helper and of the photo worker | `rcgen` | media, `fotela`, `fotela-search`, `fotela-worker` | MIT OR Apache-2.0 |
 | SHA-256: a search pack's files, the certificates' fingerprints and the households' tokens | `sha2` | media, `fotela-search`, `fotela-worker` | MIT OR Apache-2.0 |
 | The pairing token compared in constant time | `subtle` | `fotela-search`, `fotela-worker` | BSD-3-Clause |
+| The border file of place names, unpacked as it is downloaded, see [place names](../architecture/place-names.md) (linked in already, under `image`; direct since 2026-12-30) | `flate2` (`rust_backend`) | store | MIT OR Apache-2.0 |
 | The search model's download over HTTPS, and the system's certificates it is checked against | `ureq` (`rustls-no-provider`), `rustls-native-certs` | `fotela-search` | MIT OR Apache-2.0; Apache-2.0 OR ISC OR MIT |
 
 With the indirect dependencies, everything falls within the allow-list (MIT, Apache-2.0

@@ -1,7 +1,7 @@
 //! One asset with everything the index holds about it ([`Viewer::asset`]).
 
 use crate::view::version_of;
-use crate::{Result, Viewer};
+use crate::{Borders, Place, Result, Viewer};
 use fotela_index as index;
 use fotela_protocol::Exposure;
 use fotela_protocol::sidecar::role;
@@ -46,6 +46,9 @@ pub struct AssetDetail {
     pub orientation: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gps: Option<Gps>,
+    /// The names of where it was taken, while place names are on and it was looked up.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub place: Option<Place>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub camera_make: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -82,7 +85,9 @@ pub struct AssetDetail {
 }
 
 /// The one shape of an asset's detail, for the route and for the changes feed.
-pub(crate) fn detail_of(row: index::DetailRow) -> AssetDetail {
+pub(crate) fn detail_of(row: index::DetailRow, borders: Option<&Borders>) -> AssetDetail {
+    // A file that cannot be read shows the photo without a name.
+    let place = row.place.as_ref().zip(borders).and_then(|(p, b)| b.place(p).ok().flatten());
     let files: Vec<AssetFile> = row
         .files
         .into_iter()
@@ -116,6 +121,7 @@ pub(crate) fn detail_of(row: index::DetailRow) -> AssetDetail {
         height: row.height,
         orientation: row.orientation,
         gps: row.lat.zip(row.lon).map(|(lat, lon)| Gps { lat, lon }),
+        place,
         camera_make: row.camera_make,
         camera_model: row.camera_model,
         exposure: row.exposure,
@@ -135,6 +141,7 @@ impl Viewer {
     /// answers with the asset it was merged into. Any string is accepted and, when it names
     /// nothing, not found.
     pub fn asset(&self, asset_id: &str) -> Result<Option<AssetDetail>> {
+        let borders = self.places();
         let ix = self.index.lock().unwrap();
         let conn = ix.conn();
         let Some(lib) = index::asset_library(conn, asset_id)? else {
@@ -144,7 +151,7 @@ impl Viewer {
         // A guest's file a writer has not let in is no one's to see yet.
         Ok(index::asset_detail(conn, &lib, &id)?
             .filter(|row| !row.waiting)
-            .map(detail_of))
+            .map(|row| detail_of(row, borders.as_deref())))
     }
 
     /// The asset's detail as an account it is shown to sees it: `None` unless it is shown;
@@ -155,6 +162,7 @@ impl Viewer {
 
     /// As [`Viewer::asset_as_shown`], for an account in `groups`.
     pub fn asset_as_shown_to(&self, asset_id: &str, account_id: &str, groups: &[String]) -> Result<Option<AssetDetail>> {
+        let borders = self.places();
         let ix = self.index.lock().unwrap();
         let conn = ix.conn();
         let Some(lib) = index::asset_library(conn, asset_id)? else {
@@ -166,7 +174,7 @@ impl Viewer {
             return Ok(None);
         }
         Ok(index::asset_detail(conn, &lib, &id)?.map(|row| {
-            let mut d = detail_of(row);
+            let mut d = detail_of(row, borders.as_deref());
             d.albums = albums;
             d.tags = Vec::new();
             d.favorite = false;

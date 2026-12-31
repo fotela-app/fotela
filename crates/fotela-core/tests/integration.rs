@@ -40,6 +40,7 @@ mod merge;
 mod mover;
 mod moving_from_takeout;
 mod pair;
+mod places;
 mod reextract;
 mod rescan;
 mod restore_to_storage;

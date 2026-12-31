@@ -20,6 +20,7 @@ conformance = []
 fotela-protocol.workspace = true
 fotela-seal.workspace = true
 blake3.workspace = true
+flate2.workspace = true
 # Originals in S3-compatible storage (`src/s3/`): the connection and its signatures. Nothing is
 # connected to unless such a storage is set up.
 ring.workspace = true
@@ -35,6 +36,8 @@ zeroize.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
+# An HTTPS server of the tests' own, for the download of the border file.
+rcgen.workspace = true
 tempfile.workspace = true
 # Turns the conformance suite on for this crate's own integration tests.
 fotela-store = { path = ".", features = ["conformance"] }

@@ -1,7 +1,7 @@
 //! Everything the index holds about one asset, for showing it alone. Nothing here writes, and
 //! nothing here selects where a file is stored.
 
-use crate::Result;
+use crate::{Placed, Result};
 use fotela_protocol::{Exposure, LibraryId, sidecar::role};
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -30,6 +30,8 @@ pub struct DetailRow {
     pub rotation: Option<u32>,
     pub lat: Option<f64>,
     pub lon: Option<f64>,
+    /// What was found for this very position, in the border file `file` names.
+    pub place: Option<Placed>,
     pub camera_make: Option<String>,
     pub camera_model: Option<String>,
     pub exposure: Exposure,
@@ -62,8 +64,10 @@ pub fn asset_detail(conn: &Connection, lib: &LibraryId, asset_id: &str) -> Resul
                     a.title, a.description, a.favorite, a.trashed_at, a.rotation,
                     a.rating,
                     a.lens_model, a.focal_length_mm, a.focal_length_35mm, a.f_number, a.exposure_time, a.iso,
-                    a.exposure_bias_ev, a.waiting, a.guest_name
+                    a.exposure_bias_ev, a.waiting, a.guest_name,
+                    p.file, p.town, p.region, p.country
              FROM asset a
+             LEFT JOIN asset_place p ON p.asset_id = a.asset_id AND p.lat = a.lat AND p.lon = a.lon
              WHERE a.asset_id = ?1 AND a.library_id = ?2
                AND EXISTS (SELECT 1 FROM blob b WHERE b.asset_id = a.asset_id AND b.role = ?3)",
         )?
@@ -83,6 +87,15 @@ pub fn asset_detail(conn: &Connection, lib: &LibraryId, asset_id: &str) -> Resul
                 orientation: u32_of(8)?,
                 lat: r.get(9)?,
                 lon: r.get(10)?,
+                place: match r.get::<_, Option<String>>(28)? {
+                    None => None,
+                    Some(file) => Some(Placed {
+                        file,
+                        town: r.get(29)?,
+                        region: r.get(30)?,
+                        country: r.get(31)?,
+                    }),
+                },
                 camera_make: r.get(11)?,
                 camera_model: r.get(12)?,
                 exposure: Exposure {

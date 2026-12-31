@@ -1954,6 +1954,10 @@ fn what_each_route_needs_is_exactly_this() {
         "POST /api/admin/search/download/cancel administrator from page body json fixed by search",
         "POST /api/admin/search/helper administrator from page body json fixed by search",
         "POST /api/admin/search/indexing administrator from page body json",
+        "GET /api/admin/places administrator from page body empty",
+        "POST /api/admin/places/on administrator from page body json fixed by places",
+        "POST /api/admin/places/cancel administrator from page body json fixed by places",
+        "POST /api/admin/places/off administrator from page body json fixed by places",
         "POST /api/admin/listen administrator from page body json fixed by listen",
         "POST /api/admin/listen/confirm administrator from page body json fixed by listen",
         "GET /api/admin/trash administrator from page body empty",
@@ -2146,6 +2150,8 @@ fn body_for(method: &str, pattern: &str, asset: &str) -> String {
         ("POST", "/api/v1/accounts/{account_id}/reset") => json!({ "walk": 0 }).to_string(),
         // A start answers a new code each time, so the walk sends one that is refused alike.
         ("POST", "/api/v1/sign-in") => json!({ "walk": 0 }).to_string(),
+        // Turning place names on downloads a file from the network: refused before it begins.
+        ("POST", "/api/admin/places/on") => json!({ "walk": 0 }).to_string(),
         // Leaving would take the walker's own access away from the routes after it.
         ("POST", "/api/v1/libraries/{slug}/leave" | "/api/v1/albums/{album_id}/leave") => json!({ "walk": 0 }).to_string(),
         _ => "{}".to_owned(),

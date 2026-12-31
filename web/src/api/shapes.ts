@@ -268,6 +268,13 @@ export type FaceQueue = Infer<typeof faceQueue>;
 export const assetFace = object({ box: list(num), state: str, "person_id?": str, "name?": str });
 export type AssetFace = Infer<typeof assetFace>;
 
+/** A place's name: the local one, and English and Chinese where the border file has them. */
+export const placeName = object({ name: str, "en?": str, "zh?": str });
+export type PlaceName = Infer<typeof placeName>;
+/** From the town out; a part called as one before it is left out by the server. */
+export const place = object({ "town?": placeName, "region?": placeName, "country?": placeName });
+export type Place = Infer<typeof place>;
+
 export const asset = object({
   ...assetItemFields,
   "faces?": list(assetFace),
@@ -282,6 +289,7 @@ export const asset = object({
   "height?": num,
   "orientation?": num,
   "gps?": object({ lat: num, lon: num }),
+  "place?": place,
   "camera_make?": str,
   "camera_model?": str,
   "lens_model?": str,
@@ -841,3 +849,17 @@ export const searchModel = object({
   helper: object({ where: str, "address?": str, "version?": str, "outdated?": bool, "memory?": num, "slow_cpu?": bool, "shared?": bool, "operator?": bool }),
 });
 export type SearchModel = Infer<typeof searchModel>;
+
+/** `GET /api/admin/places`: whether place names are on, the border file, and a download as it goes. Sizes in bytes. */
+export const placesState = object({
+  on: bool,
+  "file?": object({ id: str, release: str, size: num }),
+  offered: object({ id: str, download: num, size: num }),
+  update: bool,
+  "download?": object({ done: num, total: num }),
+  "failed?": str,
+  "damaged?": str,
+  "waiting?": num,
+  removing: bool,
+});
+export type PlacesState = Infer<typeof placesState>;

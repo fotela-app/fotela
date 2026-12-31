@@ -3,12 +3,13 @@ import { Link } from "@tanstack/react-router";
 import { type KeyboardEvent, type ReactNode, useId, useState } from "react";
 import { useAlbums, useAsset, useLibraries, useOp, useTags } from "../../api/queries";
 import type { Asset, AssetFace } from "../../api/shapes";
-import { formatBytes, formatCoordinate, formatDuration, formatMoment, formatOffset, t } from "../../i18n";
+import { formatBytes, formatCoordinate, formatDuration, formatMoment, formatOffset, language, t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
-import { Button, CloseIcon, FileIcon, StarIcon } from "../../ui";
+import { Button, CloseIcon, Disclosure, FileIcon, StarIcon } from "../../ui";
 import { EditDetails, type EditFocus } from "./EditDetails";
 import { exposureCells, formatName, lens, sizeParts } from "./facts";
 import { chip, chipList, chipTarget, NamedPeople } from "./Faces";
+import { placeParts } from "./place";
 
 const Text = ({ children }: { children: ReactNode }) => <span translate="no">{children}</span>;
 
@@ -358,6 +359,8 @@ function Lines({ asset, library, slug, writer, faces, onEdit }: { asset: Asset; 
     const title = albums.data?.find((one) => one.album_id === id)?.title;
     return title === undefined ? [] : [{ id, title }];
   });
+  const placeNames = asset.place === undefined ? [] : placeParts(asset.place, language);
+  const numbers = asset.gps === undefined ? null : t("viewer.placeValue", { lat: formatCoordinate(asset.gps.lat), lon: formatCoordinate(asset.gps.lon) });
   return (
     <>
       <Caption asset={asset} writer={writer} onEdit={() => onEdit("title")} />
@@ -366,9 +369,18 @@ function Lines({ asset, library, slug, writer, faces, onEdit }: { asset: Asset; 
       {asset.gps !== undefined ? (
         <dl className={`${FIELD} m-0 flex flex-col gap-0.5 px-2.5 py-2`}>
           <dt className={LABEL}>{t("viewer.place")}</dt>
-          <dd data-format className="m-0">
-            {t("viewer.placeValue", { lat: formatCoordinate(asset.gps.lat), lon: formatCoordinate(asset.gps.lon) })}
-          </dd>
+          {placeNames.length > 0 ? (
+            <dd className="m-0">
+              <span translate="no">{placeNames.join(t("viewer.placeJoin"))}</span>
+              <Disclosure summary={t("viewer.placeNumbers")}>
+                <span data-format>{numbers}</span>
+              </Disclosure>
+            </dd>
+          ) : (
+            <dd data-format className="m-0">
+              {numbers}
+            </dd>
+          )}
         </dl>
       ) : null}
       <NamedPeople slug={slug} asset={asset.id} faces={faces} />

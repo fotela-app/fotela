@@ -7,7 +7,7 @@
 //! thumbnails under `derived/`, which is a cache.
 
 use crate::scan::ORIGINAL_MISSING;
-use crate::{Env, Error, Instance, Result};
+use crate::{Borders, Env, Error, Instance, Position, Result};
 pub use fotela_index::Collection;
 use fotela_index::{self as index, Index, IndexFile, TimelineCursor};
 use fotela_media::{THUMB_VERSION, ThumbError};
@@ -15,7 +15,8 @@ use fotela_protocol::{ContentHash, LibraryDoc, LibraryId, Timestamp};
 use fotela_store::{BlobStore, DerivedStore, Stores};
 use std::io::{Seek, SeekFrom};
 use std::path::Path;
-use std::sync::{Mutex, RwLock, RwLockReadGuard};
+use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard};
+use std::time::{Duration, Instant};
 
 /// The largest page [`Viewer::timeline`] hands out.
 pub const MAX_PAGE: u32 = 500;
@@ -29,6 +30,8 @@ pub struct Viewer {
     libraries: RwLock<Vec<LibraryDoc>>,
     /// For [`Viewer::reader`].
     index_file: IndexFile,
+    /// The border file, while place names are on.
+    places: RwLock<Option<Arc<Borders>>>,
     /// `None` for a viewer beside a writer in the same process.
     _lock: Option<crate::dirlock::DirLock>,
 }
@@ -64,6 +67,22 @@ impl IndexReader {
     /// Every decision about the faces of a library's assets, those in the trash too.
     pub fn face_decisions(&self, lib: &LibraryId) -> Result<index::FaceDecisions> {
         Ok(index::face_decisions(self.index.conn(), lib)?)
+    }
+
+    /// At most `limit` positions to look up in the border file `file`, of the assets after `after`.
+    pub fn positions_to_place(&self, file: &str, after: &str, limit: u32) -> Result<Vec<Position>> {
+        Ok(index::positions_to_place(self.index.conn(), file, after, limit)?)
+    }
+
+    /// How many positions are still to be looked up in the border file `file`.
+    pub fn positions_to_place_count(&self, file: &str) -> Result<u64> {
+        Ok(index::positions_to_place_count(self.index.conn(), file)?)
+    }
+
+    /// Whether anything found by a border file is stored.
+    pub fn has_places(&self) -> Result<bool> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM asset_place)";
+        Ok(self.index.conn().query_row(sql, [], |r| r.get(0))?)
     }
 }
 
@@ -430,6 +449,7 @@ impl Viewer {
             index: Mutex::new(index.expect("checked by index_lag")),
             libraries: RwLock::new(libraries),
             index_file,
+            places: RwLock::new(None),
             _lock: Some(lock),
         })
     }
@@ -452,6 +472,7 @@ impl Viewer {
             index: Mutex::new(index),
             libraries: RwLock::new(instance.libraries.clone()),
             index_file: instance.index_file().clone(),
+            places: RwLock::new(None),
             _lock: None,
         })
     }
@@ -466,6 +487,31 @@ impl Viewer {
         if !libraries.iter().any(|l| l.library_id == doc.library_id) {
             libraries.push(doc.clone());
             libraries.sort_by(|a, b| a.slug.cmp(&b.slug));
+        }
+    }
+
+    /// The border file in use, if place names are on.
+    pub fn places(&self) -> Option<Arc<Borders>> {
+        self.places.read().unwrap().clone()
+    }
+
+    /// Uses `new` from now on, or none. Returns once nobody reads the one before any more and it
+    /// is closed (so that its file can be removed on Windows too), waiting 10 s at most: false
+    /// when it is still being read then.
+    pub fn replace_places(&self, new: Option<Borders>) -> bool {
+        // The lock is released before the wait, so that nobody waits with this.
+        let old = std::mem::replace(&mut *self.places.write().unwrap(), new.map(Arc::new));
+        let Some(mut old) = old else {
+            return true;
+        };
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            match Arc::try_unwrap(old) {
+                Ok(_closed) => return true,
+                Err(still) if Instant::now() < until => old = still,
+                Err(_) => return false,
+            }
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 
