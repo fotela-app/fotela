@@ -70,6 +70,7 @@ import {
   signInWaited,
   zoneNames,
   placesState,
+  faceModels,
   searchModel,
   searchPage,
   searchState,
@@ -600,9 +601,9 @@ export function useFaceQueue(slug: string, { enabled = true, finding = false }: 
   });
 }
 
-export type FacesChange = { slug: string; enabled?: boolean; model?: string };
+export type FacesChange = { slug: string; enabled: boolean };
 
-/** An administrator turns faces on or off for a library, or chooses its model. */
+/** An administrator turns faces on or off for a library. */
 export function useSetFaces() {
   const client = useQueryClient();
   return useMutation({
@@ -630,7 +631,7 @@ export function useServerState({ enabled = true, every }: Options & { every?: nu
 }
 
 /** A setting that whoever runs the server can fix (`[fixed]` in `config.toml`); `computer` hides the computer's figures. */
-export type Fixable = "listen" | "backup" | "search" | "places" | "folders" | "libraries" | "computer";
+export type Fixable = "listen" | "backup" | "search" | "faces" | "places" | "folders" | "libraries" | "computer";
 
 /** Whether `setting` is fixed: read when the server starts, so its state already read is enough. */
 export function useIsFixed(setting: Fixable, { enabled = true }: Options = {}): boolean {
@@ -1524,6 +1525,42 @@ export const useRemoveSearchPack = () => useSearchChange<{ model: string }>("/ap
 export const useCancelSearchDownload = () => useSearchChange<Record<string, never>>("/api/admin/search/download/cancel");
 export type HelperPlace = { password: string; where: "this" } | { password: string; address: string; code: string };
 export const usePlaceSearchHelper = () => useSearchChange<HelperPlace>("/api/admin/search/helper");
+
+// ---- the face model ------------------------------------------------------------
+
+/** The administrator's view of the face models; read again while a download or the check at start runs, or photos are looked at. */
+export function useFaceModels({ enabled = true }: Options = {}) {
+  return useQuery({
+    queryKey: ["admin", "faces"],
+    enabled,
+    queryFn: () => getJson("/api/admin/faces", faceModels),
+    refetchInterval: (query) => {
+      const state = query.state.data;
+      if (state === undefined) return false;
+      if (state.download !== undefined || state.checking) return 1000;
+      return state.libraries.some((one) => one.progress.running) ? 3000 : false;
+    },
+  });
+}
+
+/** A change of the face models; each answers the administrator's view again. */
+function useFaceModelChange<B>(path: string) {
+  const client = useQueryClient();
+  return useMutation({
+    gcTime: 0,
+    mutationFn: (body: B) => sendJson("POST", path, body, faceModels),
+    onSuccess: (answer) => {
+      if (answer !== null) client.setQueryData(["admin", "faces"], answer);
+      return client.invalidateQueries({ queryKey: ["faces"] });
+    },
+    // A choice that stopped half way has changed some libraries.
+    onError: () => client.invalidateQueries({ queryKey: ["admin", "faces"] }),
+  });
+}
+
+export const useChooseFaceModel = () => useFaceModelChange<{ model: string }>("/api/admin/faces/model");
+export const useCancelFaceModelDownload = () => useFaceModelChange<Record<string, never>>("/api/admin/faces/download/cancel");
+export const useRemoveFaceModel = () => useFaceModelChange<{ model: string }>("/api/admin/faces/models/remove");
 
 // ---- place names --------------------------------------------------------------
 

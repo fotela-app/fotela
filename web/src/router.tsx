@@ -23,6 +23,7 @@ import { Libraries } from "./screens/console/Libraries";
 import { LibraryPage } from "./screens/console/Library";
 import { Maintenance } from "./screens/console/Maintenance";
 import { Overview } from "./screens/console/Overview";
+import { FaceModels } from "./screens/console/FaceModels";
 import { Places } from "./screens/console/Places";
 import { Search } from "./screens/console/Search";
 import { System } from "./screens/console/System";
@@ -339,6 +340,7 @@ const adminSections = new Map([
   ["libraries", Libraries],
   ["imports", Imports],
   ["search", Search],
+  ["faces", FaceModels],
   ["places", Places],
   ["backup", Backup],
   ["maintenance", Maintenance],
