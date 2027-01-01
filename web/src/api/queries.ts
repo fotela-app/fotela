@@ -1654,7 +1654,7 @@ export function useSimilarKept(slug: string, { enabled = true }: Options = {}) {
 export function useClearKept(slug: string) {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: (what: { ids: string[] } | { all: true }) => sendJson("POST", `${similarPath(slug)}/kept/clear`, what, similarCleared),
+    mutationFn: (what: { ids: string[] } | { all: true }) => sendJson("POST", `${similarPath(slug)}/kept/clear`, what, similarCleared) as Promise<{ cleared: number }>,
     onSettled: () => client.invalidateQueries({ queryKey: ["similar", slug] }),
   });
 }

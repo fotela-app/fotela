@@ -587,6 +587,21 @@ describe("similar photos", () => {
     }
   });
 
+  it("say it once to a screen that does not ask to follow", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const calls = serve(() => json(looking));
+      const { wrapper } = setup();
+      const { result } = renderHook(() => useSimilarState("family"), { wrapper });
+      await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+      expect(result.current.data?.state).toBe("looking");
+      await act(() => vi.advanceTimersByTimeAsync(20_000));
+      expect(calls).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("are read 50 groups at a time from the place the last answer gave, and again after a change to the library", async () => {
     const none = { lined_up: 0, same_second: 0, kept_before: 0, raw_pair: 0 };
     const calls = serve((path) => json({ groups: [], total: 60, less_certain: none, external: false, ...(path.includes("after=") ? {} : { next: "n/1" }) }));

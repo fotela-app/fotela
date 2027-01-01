@@ -13,4 +13,15 @@ describe("the page of duplicates", () => {
     expect(await screen.findByRole("heading", { name: "There is nothing at this address." })).toBeTruthy();
     expect(Object.keys(reads).filter((url) => url.includes("/similar"))).toEqual([]);
   });
+
+  it.each([
+    ["?list=shots&only=lined_up", { list: "shots" }],
+    ["?list=other&only=raw_pair", { only: "raw_pair" }],
+    ["?only=bogus", {}],
+  ])("keeps of the address only what it can show: %s", async (query, kept) => {
+    const { router } = openAt(`/duplicates/family${query}`, {});
+    await vi.waitFor(() => expect(router.state.status).toBe("idle"));
+    const search = router.state.matches.at(-1)?.search;
+    expect(JSON.parse(JSON.stringify(search))).toEqual(kept);
+  });
 });

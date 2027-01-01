@@ -280,10 +280,11 @@ const tagAssetRoute = createRoute({
 const LESS_CERTAIN: readonly LessCertain[] = ["lined_up", "same_second", "kept_before", "raw_pair"];
 
 /** `?list=shots`: the similar shots; `?only=`: the copies of one kind. */
-function duplicatesSearch(search: Record<string, unknown>): { list?: "shots"; only?: LessCertain } {
-  if (search["list"] === "shots") return { list: "shots" };
-  const only = LESS_CERTAIN.find((one) => one === search["only"]);
-  return only === undefined ? {} : { only };
+// Both keys are always answered: the router keeps what the address said of a key that is left out.
+function duplicatesSearch(search: Record<string, unknown>): { list?: "shots" | undefined; only?: LessCertain | undefined } {
+  const list = search["list"] === "shots" ? "shots" : undefined;
+  const only = list === undefined ? LESS_CERTAIN.find((one) => one === search["only"]) : undefined;
+  return { list, only };
 }
 
 // Who may only look at a library decides nothing in it, and the server answers them none of this.
