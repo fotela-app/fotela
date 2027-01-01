@@ -1425,3 +1425,198 @@ fn a_server_killed_again_while_adopting_a_guests_file_still_leaves_it_waiting_af
         assert_clean(&cli, &context);
     }
 }
+
+// ---- settling a group of similar photos -------------------------------------
+
+const KEEP_OP_ID: &str = "01JDXK00000000000000000000";
+/// What keeping one of two photos and merging records: what the kept one gains, then the trashing.
+const KEEP_OPS: [&str; 4] = ["album.add", "tag.add", "favorite.set", "asset.trash"];
+const ONE_APPEND: u64 = 4096;
+
+/// Two photos; the second, which is to go, is in an album, tagged and a favourite. Returns the
+/// id of the one to keep and of the one to go.
+fn two_to_settle() -> (Cli, String, String) {
+    let cli = Cli::new();
+    cli.import().ok();
+    // Two that were taken at a known time, so that the kept one gains none from the other.
+    let mut dated = (cli.sidecars().into_iter())
+        .map(|(_, v)| v)
+        .filter(|v| v["blobs"].as_array().unwrap().len() == 1 && v["blobs"][0]["mime"] == "image/jpeg")
+        .map(|v| v["asset_id"].as_str().unwrap().to_owned());
+    let (kept, gone) = (dated.next().unwrap(), dated.next().unwrap());
+    for (op, args) in [
+        ("album.create", serde_json::json!({ "album_id": "walk", "title": "Walk" })),
+        ("album.add", serde_json::json!({ "album_id": "walk", "assets": [gone] })),
+        ("tag.add", serde_json::json!({ "assets": [gone], "tag": "sea" })),
+        ("favorite.set", serde_json::json!({ "assets": [gone], "value": true })),
+    ] {
+        cli.run(&["debug", "op", "--library", "family", op, &args.to_string()]).ok();
+    }
+    (cli, kept, gone)
+}
+
+/// A server whose journal segments hold `segment` records: a group that does not fit into the
+/// newest one is recorded with more than one append.
+fn keeping_server(cli: &Cli, segment: u64, failpoint: Option<&str>) -> Server {
+    let tuning = format!(
+        "batch_files=4,durable=0,segment_max_records={segment},password_memory_kib=64,password_passes=1,keyring_costs_nothing=1"
+    );
+    let mut env = vec![("FOTELA_DEBUG_TUNING", std::ffi::OsStr::new(&tuning))];
+    if let Some(point) = failpoint {
+        env.push(("FOTELA_FAILPOINT", std::ffi::OsStr::new(point)));
+    }
+    Server::start_plain(cli, &env).0
+}
+
+/// Ask to keep `kept` and trash `gone`, and return the answer if one came.
+fn post_keep(server: &Server, kept: &str, gone: &str) -> Option<Reply> {
+    let group = serde_json::json!({ "op_id": KEEP_OP_ID, "keep": [kept], "trash": [gone], "merge": true, "decided": 0 });
+    let body = serde_json::json!({ "groups": [group] }).to_string();
+    // A server that dies mid-request closes the connection without an answer.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        server.post("/api/v1/libraries/family/similar/keep", &body, &[])
+    }))
+    .ok()
+}
+
+/// Ask a server started with `segment` and `point`, which dies before it answers.
+fn killed_while_keeping(cli: &Cli, segment: u64, point: &str, kept: &str, gone: &str) {
+    let mut server = keeping_server(cli, segment, Some(point));
+    assert!(post_keep(&server, kept, gone).is_none(), "{point}: the server answered");
+    assert_eq!(server.child.wait().unwrap().code(), Some(EXIT_FAILPOINT), "{point}");
+}
+
+/// The operations recorded for the group: those after the four that set the two photos up.
+fn group_ops(cli: &Cli) -> Vec<String> {
+    (cli.journal_of("family").lines())
+        .filter_map(|line| {
+            serde_json::from_str::<serde_json::Value>(line).unwrap()["op"]
+                .as_str()
+                .map(str::to_owned)
+        })
+        .skip(4)
+        .collect()
+}
+
+/// A photo's albums, tags, whether it is a favourite and whether it is in the trash.
+fn held(server: &Server, id: &str) -> (serde_json::Value, serde_json::Value, bool, bool) {
+    let photo = server.get(&format!("/api/v1/assets/{id}")).json();
+    (
+        photo["albums"].clone(),
+        photo["tags"].clone(),
+        photo["favorite"].as_bool().unwrap(),
+        photo.get("trashed_at").is_some(),
+    )
+}
+
+/// What the photo to go had from the start, and what the kept one has once it gained it.
+fn everything(trashed: bool) -> (serde_json::Value, serde_json::Value, bool, bool) {
+    (serde_json::json!(["walk"]), serde_json::json!(["sea"]), true, trashed)
+}
+
+fn nothing() -> (serde_json::Value, serde_json::Value, bool, bool) {
+    (serde_json::json!([]), serde_json::json!([]), false, false)
+}
+
+/// No server is running: verify finds nothing, and the index is what a rebuild makes.
+fn assert_clean_and_as_rebuilt(cli: &Cli, context: &str) {
+    assert_clean(cli, context);
+    let dump = cli.run(&["debug", "dump"]).ok().stdout;
+    cli.run(&["rebuild"]).ok();
+    assert_eq!(cli.run(&["debug", "dump"]).ok().stdout, dump, "{context}");
+}
+
+/// The same request again finishes what is left, and records nothing a second time.
+fn assert_asked_again_everything_is_there_once(cli: &Cli, kept: &str, gone: &str, context: &str) {
+    let server = keeping_server(cli, ONE_APPEND, None);
+    let answer = post_keep(&server, kept, gone).expect("an answer").json();
+    assert_eq!(
+        answer,
+        serde_json::json!({ "groups": [{ "op_id": KEEP_OP_ID, "kept": true }] }),
+        "{context}"
+    );
+    assert_eq!(held(&server, kept), everything(false), "{context}");
+    assert_eq!(held(&server, gone), everything(true), "{context}");
+    drop(server);
+    assert_eq!(group_ops(cli), KEEP_OPS, "{context}");
+    assert_clean_and_as_rebuilt(cli, context);
+}
+
+#[test]
+fn a_kill_before_the_append_records_nothing_of_a_group() {
+    let (cli, kept, gone) = two_to_settle();
+    killed_while_keeping(&cli, ONE_APPEND, "op.validated", &kept, &gone);
+
+    let server = keeping_server(&cli, ONE_APPEND, None);
+    assert_eq!(held(&server, &kept), nothing());
+    assert_eq!(held(&server, &gone), everything(false));
+    drop(server);
+    assert!(group_ops(&cli).is_empty());
+    assert_clean_and_as_rebuilt(&cli, "op.validated");
+    assert_asked_again_everything_is_there_once(&cli, &kept, &gone, "op.validated");
+}
+
+#[test]
+fn a_kill_after_the_append_leaves_the_whole_group_recorded() {
+    let (cli, kept, gone) = two_to_settle();
+    killed_while_keeping(&cli, ONE_APPEND, "op.appended", &kept, &gone);
+
+    let server = keeping_server(&cli, ONE_APPEND, None);
+    assert_eq!(held(&server, &kept), everything(false));
+    assert_eq!(held(&server, &gone), everything(true));
+    drop(server);
+    assert_eq!(group_ops(&cli), KEEP_OPS);
+    assert_clean_and_as_rebuilt(&cli, "op.appended");
+    assert_asked_again_everything_is_there_once(&cli, &kept, &gone, "op.appended");
+}
+
+#[test]
+fn a_kill_between_two_appends_of_a_group_leaves_the_gains_and_no_trashing() {
+    // The first with the first append not yet in the index, the second with it there and the
+    // segment closed.
+    for point in ["op.appended@1", "op.validated@2"] {
+        let (cli, kept, gone) = two_to_settle();
+        // The newest segment holds one record of the four that set the photos up, so segments of
+        // four have room for the three gains and not for the trashing.
+        killed_while_keeping(&cli, 4, point, &kept, &gone);
+        assert_eq!(group_ops(&cli), KEEP_OPS[..3], "{point}: the group spans two appends");
+
+        let server = keeping_server(&cli, ONE_APPEND, None);
+        assert_eq!(held(&server, &kept), everything(false), "{point}");
+        assert_eq!(held(&server, &gone), everything(false), "{point}");
+        drop(server);
+        assert_eq!(group_ops(&cli), KEEP_OPS[..3], "{point}");
+        assert_clean_and_as_rebuilt(&cli, point);
+        assert_asked_again_everything_is_there_once(&cli, &kept, &gone, point);
+    }
+}
+
+#[test]
+fn a_torn_line_never_trashes_a_photo_whose_gains_were_lost() {
+    // The torn line is the trashing of a group recorded in one append, then the last gain of a
+    // group that was to go in two.
+    for (segment, point, left) in [(ONE_APPEND, "op.appended", 3), (4, "op.appended@1", 2)] {
+        let (cli, kept, gone) = two_to_settle();
+        killed_while_keeping(&cli, segment, point, &kept, &gone);
+        let journal = cli.data().join("meta").join(cli.family_folder()).join("journal");
+        let newest = journal.join(list(&journal).pop().unwrap());
+        let length = std::fs::metadata(&newest).unwrap().len();
+        // Into the last record and not beyond its start: a record is far longer, sealed or not.
+        let file = std::fs::File::options().write(true).open(&newest).unwrap();
+        file.set_len(length - 20).unwrap();
+        drop(file);
+
+        let server = keeping_server(&cli, ONE_APPEND, None);
+        let favorite = left == 3;
+        assert_eq!(
+            held(&server, &kept),
+            (serde_json::json!(["walk"]), serde_json::json!(["sea"]), favorite, false),
+            "{point}"
+        );
+        assert_eq!(held(&server, &gone), everything(false), "{point}: not in the trash");
+        drop(server);
+        assert_eq!(group_ops(&cli), KEEP_OPS[..left], "{point}");
+        assert_clean_and_as_rebuilt(&cli, point);
+        assert_asked_again_everything_is_there_once(&cli, &kept, &gone, point);
+    }
+}
