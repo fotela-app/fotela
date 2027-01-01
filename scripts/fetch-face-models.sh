@@ -15,21 +15,22 @@
 # The face helper, fotela-faces (built by cargo next to fotela), runs these
 # models as a separate program; nothing of them is linked into fotela.
 # YuNet and SFace come from OpenCV's model zoo at a pinned commit. EdgeFace
-# has no ONNX file upstream: the maintainer converts it once
-# (scripts/convert-edgeface.sh) and attaches it to a fotela release, which
-# this script fetches. Every file is checked against its SHA-256 in
+# has no ONNX file upstream: the maintainer converted it once
+# (scripts/convert-edgeface.sh) and published it, gzipped, as a release of its
+# own, which this script fetches. Every file is checked against its SHA-256 in
 # scripts/face-models/pins.sh; one that does not match is not installed, and
 # the script fails.
 #
-# While that release does not exist, EdgeFace is left out with a message and
-# the script still exits 0: fotela recognises faces with SFace without it.
+# Should that release be gone, EdgeFace is left out with a message and the
+# script still exits 0: fotela recognises faces with SFace without it.
 # scripts/convert-edgeface.sh makes the file here and runs this script again.
 #
 # With --no-edgeface EdgeFace is never fetched, and one already in
 # <output-dir>/fotela-face-models/ is removed: the release archives ship
-# YuNet and SFace only (scripts/package-release.sh).
+# YuNet and SFace only (scripts/package-release.sh), and an administrator
+# downloads EdgeFace on the page.
 #
-# Needs: curl, and sha256sum or shasum. Downloads are kept in
+# Needs: curl, gzip, and sha256sum or shasum. Downloads are kept in
 # $FOTELA_FACE_MODELS_WORK when that is set, or else in
 # <output-dir>/.face-models/, and are not downloaded again. Tried on macOS 27
 # (arm64).
@@ -106,7 +107,11 @@ if [ $NO_EDGEFACE = yes ]; then
   EDGEFACE=no
   rm -f "$OUT/$EDGEFACE_FILE"
 elif ! matches "$OUT/$EDGEFACE_FILE" "$EDGEFACE_SHA256"; then
-  if fetch "$EDGEFACE_FILE" "$EDGEFACE_URL" "$EDGEFACE_SHA256"; then
+  # One made here by convert-edgeface.sh is used as it is.
+  if matches "$WORK/$EDGEFACE_FILE" "$EDGEFACE_SHA256"; then
+    put "$EDGEFACE_FILE" "$EDGEFACE_SHA256"
+  elif fetch "$EDGEFACE_FILE.gz" "$EDGEFACE_URL" "$EDGEFACE_GZ_SHA256"; then
+    gzip -dc "$WORK/$EDGEFACE_FILE.gz" >"$WORK/$EDGEFACE_FILE"
     put "$EDGEFACE_FILE" "$EDGEFACE_SHA256"
   else
     EDGEFACE=no
@@ -124,7 +129,7 @@ else
   EDGEFACE_LINE="  EdgeFace-base is not included: fotela recognises faces with SFace."
   if [ $NO_EDGEFACE = no ]; then
     {
-      echo "EdgeFace-base was not fetched: $EDGEFACE_URL is not published yet."
+      echo "EdgeFace-base was not fetched: $EDGEFACE_URL is not there."
       echo "Make it with: scripts/convert-edgeface.sh $DEST"
     } >&2
   fi
@@ -132,7 +137,8 @@ fi
 
 cat >"$OUT/MANIFEST.txt" <<MANIFEST
 fotela-face-models: the models fotela-faces runs, as a separate program, to
-find faces and tell people apart. Nothing is downloaded when fotela runs.
+find faces and tell people apart. fotela downloads no model by itself: only
+EdgeFace-base, and only when an administrator chooses it.
 
   $YUNET_FILE   YuNet, MIT (licenses/LICENSE-YuNet)
     $YUNET_URL

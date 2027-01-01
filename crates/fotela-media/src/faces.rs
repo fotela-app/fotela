@@ -186,6 +186,8 @@ pub struct FaceHelper {
     /// Arguments before the helper's own (stand-ins in tests only).
     prefix: Vec<OsString>,
     models: PathBuf,
+    /// Where a model that does not ship with the helper may be.
+    more: Option<PathBuf>,
     timeout: Duration,
 }
 
@@ -198,6 +200,7 @@ impl FaceHelper {
             program: dir.join(executable("fotela-faces")),
             prefix: Vec::new(),
             models: dir.join(MODELS_DIR),
+            more: None,
             timeout: TIMEOUT,
         }
     }
@@ -206,6 +209,16 @@ impl FaceHelper {
     pub fn with_models(self, dir: &Path) -> FaceHelper {
         FaceHelper {
             models: dir.to_path_buf(),
+            ..self
+        }
+    }
+
+    /// The same helper, which looks in `dir` for a model that is not beside it. The detector
+    /// and SFace are only taken from beside it. Whether `dir` exists is not checked: a file may
+    /// come later, and is then found.
+    pub fn with_more_models(self, dir: &Path) -> FaceHelper {
+        FaceHelper {
+            more: Some(dir.to_path_buf()),
             ..self
         }
     }
@@ -227,9 +240,19 @@ impl FaceHelper {
         "fotela-faces (included)".to_owned()
     }
 
-    /// Whether the files `model` needs are in the models folder.
+    /// Whether the files `model` needs are there.
     pub fn has(&self, model: FaceModel) -> bool {
-        [DETECTOR_FILE, model.file()].iter().all(|f| self.models.join(f).is_file())
+        let further = || {
+            let more = self.more.as_ref().filter(|_| model != FaceModel::SFace);
+            more.is_some_and(|dir| dir.join(model.file()).is_file())
+        };
+        self.models.join(DETECTOR_FILE).is_file() && (self.ships(model) || further())
+    }
+
+    /// Whether `model`'s file is beside the helper, where it came with fotela or was put by hand.
+    /// It is then used before one of the same name further on.
+    pub fn ships(&self, model: FaceModel) -> bool {
+        self.models.join(model.file()).is_file()
     }
 
     /// The faces in `picture`, described by `model`, by a helper started for
@@ -307,6 +330,9 @@ impl FaceSession {
     pub fn new(helper: FaceHelper) -> FaceSession {
         let mut args = helper.prefix.clone();
         args.extend(["serve".into(), "--models".into(), helper.models.clone().into_os_string()]);
+        if let Some(more) = &helper.more {
+            args.extend(["--more-models".into(), more.clone().into_os_string()]);
+        }
         let process = HelperSession::new(HelperCommand {
             name: "fotela-faces",
             program: helper.program.clone(),
@@ -796,6 +822,34 @@ mod tests {
     }
 
     #[test]
+    fn a_model_in_the_second_folder_is_used_when_it_is_not_beside_the_helper() {
+        let Some((_, helper)) = passing().into_iter().find(|(m, _)| *m == FaceModel::EdgeFace) else {
+            eprintln!("EdgeFace does not pass here: NOT TESTED");
+            return;
+        };
+        let (beside, more) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let put = |file: &str, dir: &Path| {
+            let (from, to) = (helper.models().join(file), dir.join(file));
+            std::fs::hard_link(&from, &to)
+                .or_else(|_| std::fs::copy(&from, &to).map(|_| ()))
+                .unwrap();
+        };
+        put(DETECTOR_FILE, beside.path());
+        put(FaceModel::SFace.file(), beside.path());
+        let whole = helper.works().unwrap();
+        let split = helper.clone().with_models(beside.path()).with_more_models(more.path());
+        assert!(!split.has(FaceModel::EdgeFace));
+        // A helper that runs already finds the file that came since.
+        let mut session = FaceSession::new(split.clone());
+        session.check(FaceModel::SFace).unwrap();
+        put(FaceModel::EdgeFace.file(), more.path());
+        assert!(split.has(FaceModel::EdgeFace) && !split.ships(FaceModel::EdgeFace));
+        let checked = session.check(FaceModel::EdgeFace).unwrap();
+        assert_eq!(Some(checked.version.as_str()), whole.version(FaceModel::EdgeFace));
+        eprintln!("exercised with {}", checked.version);
+    }
+
+    #[test]
     fn the_known_photographs_are_small_and_each_is_in_the_readme() {
         let readme = include_str!("../assets/faces/README.md");
         for known in &KNOWN_FACES {
@@ -873,6 +927,7 @@ mod tests {
             program: "/bin/sh".into(),
             prefix: vec!["-c".into(), script.into(), "fotela-faces".into()],
             models: "/nonexistent".into(),
+            more: None,
             timeout,
         }
     }

@@ -742,8 +742,9 @@ not the ids.
 - The operations and their `args` are in the journal table of
   [the on-disk format](on-disk-format.md). `/ops` takes every one of them except `asset.purge`,
   which is refused (400): purging is done only on the server; and `faces.enable` and
-  `faces.model`, also refused (400): an administrator turns faces on and chooses the model, with
-  `POST /api/admin/libraries/{slug}/faces`. A new person and their first face are two requests,
+  `faces.model`, also refused (400): an administrator turns faces on with
+  `POST /api/admin/libraries/{slug}/faces` and chooses the model, one for the server, with
+  `POST /api/admin/faces/model`. A new person and their first face are two requests,
   `person.create` then `face.assign`.
 - `/ops` refuses an operation that names an asset the library does not have. `/batch` takes one
   list operation (`tag.add`, `tag.remove`, `favorite.set`, `album.add`, `album.remove`,

@@ -13,6 +13,7 @@ mod console;
 mod device_code;
 mod devices;
 mod embedded;
+mod face_models;
 mod faces;
 mod faces_cli;
 mod family;

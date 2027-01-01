@@ -25,7 +25,7 @@ A data directory is plaintext or encrypted as a whole. `Stores::sealed` holds a 
 
 The index, `db/index.db`, is not a sealed file but an encrypted database under the keyring's database key (`Keys::database_key`, `Stores::database_key`), see [the index](index.md#71-one-database-file).
 
-`Stores::sessions_file`, `Stores::moving_file` and `Stores::search_folder` give out `db/sessions.json`, `db/moving.json` and `db/models/settings.json`, sealed under the system key when the store is. The border file of [place names](place-names.md) in `db/places/` stays plain: it is the same for everybody, and what was found for each photo is in the encrypted index.
+`Stores::sessions_file`, `Stores::moving_file` and `Stores::search_folder` give out `db/sessions.json`, `db/moving.json` and `db/models/settings.json`, sealed under the system key when the store is. The border file of [place names](place-names.md) in `db/places/` stays plain: it is the same for everybody, and what was found for each photo is in the encrypted index. So does a downloaded face model in `db/face-models/` ([faces](faces.md#the-servers-model)).
 
 ## Opening one
 

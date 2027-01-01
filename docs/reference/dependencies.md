@@ -80,7 +80,8 @@ The programs that ship beside the executable are not Rust dependencies and are n
 [restic-licences.md](restic-licences.md)). Each is a separate program, never linked into fotela.
 Nor are the face models in `fotela-face-models/`: YuNet (MIT), SFace (Apache-2.0) and
 EdgeFace-base (CC BY-NC-SA 4.0, personal and non-commercial use only), data files that
-`fotela-faces` reads (see [faces](../architecture/faces.md)); nor the search model, EmbeddingGemma 2,
+`fotela-faces` reads (see [faces](../architecture/faces.md)), EdgeFace never in a release and only
+downloaded when an administrator chooses it; nor the search model, EmbeddingGemma 2,
 as published or with its weights in 8 bits (Apache-2.0, with the Gemma Prohibited Use Policy), installed or downloaded into the models folder
 and read by `fotela-search` (see [search](../architecture/search.md)).
 

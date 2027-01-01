@@ -19,6 +19,8 @@ EDGEFACE_COMMIT=ba955538e06a03249ce4f6a3217a1031b44b631f
 EDGEFACE_CHECKPOINT_SHA256=95861c09b22810136f43ec98845e7f09bfc3c43f5a804984a7bd2eac20abc30c
 EDGEFACE_FILE=edgeface_base.onnx
 EDGEFACE_SHA256=cfb52d643b184ac8be7da59974be61e733114452df28b7c03cc7e3a3f354b724
-# Where the maintainer publishes the converted file. Publishing it is the
-# maintainer's step; until then this address answers 404.
-EDGEFACE_URL=https://github.com/fotela-app/fotela/releases/download/face-models-1/$EDGEFACE_FILE
+# The converted file as fotela publishes it, gzipped. serve downloads the same
+# one when an administrator chooses it: crates/fotela-core/src/faces/mod.rs,
+# `published`, has the same address, size and checksum. Published 2027-01-01.
+EDGEFACE_GZ_SHA256=537aa22c9bf55b0d2fff8fd7db20f4962b986019f2f105b441e41586a2514f86
+EDGEFACE_URL=https://github.com/fotela-app/fotela/releases/download/face-edgeface-1/$EDGEFACE_FILE.gz

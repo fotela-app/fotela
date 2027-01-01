@@ -7,7 +7,7 @@ import { formatAgo, formatInstant, formatPercent, t } from "../i18n";
 import { Said } from "../screens/console/parts";
 import { useAdministrator } from "./SettingsFrame";
 
-export type AdminSection = "libraries" | "imports" | "search" | "duplicates" | "places" | "backup" | "maintenance" | "address" | "system";
+export type AdminSection = "libraries" | "imports" | "search" | "faces" | "duplicates" | "places" | "backup" | "maintenance" | "address" | "system";
 /** One thing wrong: the page it is put right on, its name, a few words for the foot of the sidebar, and a line more. */
 export type Trouble = { section: AdminSection; tone: "attention" | "bad"; title: string; short: string; detail?: ReactNode };
 /** What has been read of the server so far. */
