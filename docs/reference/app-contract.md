@@ -769,12 +769,16 @@ doc changed by hand.
 ## Not verified
 
 - Only the iOS backup prototype has used these routes from a phone (2026-12-02, iOS 27.2.1):
-  discovery, the device login, `libraries` and uploads. No app has read `changes`, the timeline
-  or the pictures, and the page that ships with the server does not read `changes`.
+  discovery, the device login, `libraries` and uploads. No app reads `changes`, and neither does
+  the page that ships with the server.
 - Apple's background upload was tried (2026-12-02): it sends `Upload-Draft-Interop-Version: 6`
   and `Upload-Complete: ?1`, so it gets the `104`; it keeps every header the app sets; and the
   `BackgroundUploadURLBase` the app is built with need not be the server's address. Not seen: a
   preflight (so whether a bare `Upload-Limit` is accepted is still open), a resumed upload, and
   what Apple does when the preflight answers `501`. Details in
   [uploads](../architecture/uploads.md) §30.10.
-- Android has not reached the server at all.
+- Android was tried on emulators only (Android 9, 14 and 16, 2026-12-20, over plain `http` on the
+  same computer): login, `has`, uploads byte for byte the same, also while the app is closed, a
+  server that stops and comes back, and a revoked device; and the timeline, pictures, albums, people,
+  accounts, invitations, sharing and collect links of the app's screens. Not seen: a real phone, and
+  a resumed upload from a phone.

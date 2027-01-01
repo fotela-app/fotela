@@ -32,9 +32,8 @@ FFMPEG_SHA256=1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433
 mkdir -p "$1"
 OUT=$(cd "$1" && pwd)/fotela-video
 WORK=${FOTELA_VIDEO_WORK:-$(mktemp -d)}
-PREFIX=$WORK/prefix
 JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
-mkdir -p "$WORK/src" "$PREFIX"
+mkdir -p "$WORK/src"
 
 sha256() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
@@ -65,7 +64,9 @@ case $(uname -m) in
   x86_64|amd64|i?86) command -v nasm >/dev/null 2>&1 || ASM=--disable-x86asm ;;
 esac
 
-CONFIGURE="--prefix=$PREFIX \
+# The program keeps its configure line and prefix, and ships: a prefix of its own, not the work
+# folder, which would name this computer's user.
+CONFIGURE="--prefix=/usr/local \
   --disable-everything --disable-autodetect --disable-network --disable-doc \
   --disable-debug --disable-shared --enable-static \
   --disable-programs --enable-ffmpeg \
@@ -89,14 +90,13 @@ grep -q '^License: LGPL version 2.1 or later' "$WORK/configure.log" || {
   exit 1
 }
 make -C "$SRC" -j "$JOBS" >"$WORK/build.log" 2>&1 || { tail -40 "$WORK/build.log" >&2; exit 1; }
-make -C "$SRC" install >/dev/null 2>&1
 
 # Start from an empty folder: files of an earlier build must not linger.
 if [ -d "$OUT" ]; then
   find "$OUT" -type f -exec rm -f {} +
 fi
 mkdir -p "$OUT/licenses"
-cp "$PREFIX/bin/ffmpeg" "$OUT/ffmpeg"
+cp "$SRC/ffmpeg" "$OUT/ffmpeg"
 strip "$OUT/ffmpeg" 2>/dev/null || true
 
 # The executable may need nothing beyond the operating system's C runtime:
