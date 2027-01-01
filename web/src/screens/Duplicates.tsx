@@ -130,6 +130,9 @@ function distinct(groups: readonly SimilarGroup[]): SimilarGroup[] {
 
 const NONE: ReadonlySet<string> = new Set();
 
+/** How often a list that lacks groups found since is read again, while more of them may come. */
+const READ_AGAIN_MS = 4000;
+
 function List({ slug, kind, only, state }: { slug: string; kind: SimilarKind; only: LessCertain | undefined; state: SimilarState }) {
   const query = useSimilarGroups(slug, kind, only);
   const { data, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage } = query;
@@ -176,18 +179,38 @@ function List({ slug, kind, only, state }: { slug: string; kind: SimilarKind; on
   const showKind = show?.kind ?? kind;
   const changed = useQuery({ queryKey: ["similar", slug, "show", showKind], enabled: show !== null, queryFn: () => readGroups(slug, showKind) });
 
+  // Groups found while the list is open come after those already there, so that nothing moves under a person's hands.
+  const [order, setOrder] = useState<{ list: string; ids: ReadonlyMap<string, number> }>({ list, ids: new Map() });
   const loaded = useMemo(() => distinct(data?.pages.flatMap((page) => page.groups) ?? []), [data]);
-  const all = show === null ? loaded : (changed.data ?? []).filter((group) => group.photos.some((photo) => show.assets.includes(photo.asset_id)));
+  const placed = order.list === list ? order.ids : new Map<string, number>();
+  const fresh = loaded.filter((group) => !placed.has(group.id));
+  if (fresh.length > 0) setOrder({ list, ids: new Map([...placed, ...fresh.map((group, i) => [group.id, placed.size + i] as const)]) });
+  const inOrder = useMemo(() => [...loaded].sort((a, b) => (order.ids.get(a.id) ?? 0) - (order.ids.get(b.id) ?? 0)), [loaded, order]);
+  const all = show === null ? inOrder : (changed.data ?? []).filter((group) => group.photos.some((photo) => show.assets.includes(photo.asset_id)));
   const groups = all.filter((group) => !gone.has(keyOf(group)));
   const ticked = groups.filter((group) => ticks.keys.has(keyOf(group)));
 
-  // A list with groups in it is left as it is under a person's hands; an empty one waits for the first ones.
+  // More were found than the list knows of. Of a narrowed list only the first ones can be told.
   const found = state.found?.[kind] ?? 0;
   const { refetch } = query;
-  const empty = first?.total === 0;
+  const behind = first !== undefined && !busy && found > (only === undefined ? first.total : 0) && (only === undefined || first.total === 0);
+  const nowFound = useRef(found);
+  const readFor = useRef<number>(undefined);
   useEffect(() => {
-    if (empty && found > 0) void refetch();
-  }, [empty, found, refetch]);
+    nowFound.current = found;
+  }, [found]);
+  useEffect(() => {
+    if (!behind) return;
+    // Once for each number found: the list may rightly hold fewer.
+    const readAgain = () => {
+      if (readFor.current === nowFound.current) return;
+      readFor.current = nowFound.current;
+      void refetch();
+    };
+    readAgain();
+    const timer = setInterval(readAgain, READ_AGAIN_MS);
+    return () => clearInterval(timer);
+  }, [behind, state.state, refetch]);
 
   const main = useRef<HTMLElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);

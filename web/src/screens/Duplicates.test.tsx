@@ -353,6 +353,29 @@ describe("the page of duplicates", () => {
     expect(await screen.findByRole("button", { name: "Look at a1.jpg large" })).toBeTruthy();
   });
 
+  it("groups found while the list is open come after those already there, and what was chosen stays", async () => {
+    const going = { state: "looking", step: "comparing" };
+    const found = (copies: number) => ({ copies, shots: 0, raw_pairs: 0, bytes: 0 });
+    const { client, world } = await start([pair("a")], { [STATE]: state({ ...going, found: found(1) }) });
+    fireEvent.click(screen.getByRole("checkbox", { name: /Tick/ }));
+    world.routes[COPIES] = page([pair("c"), pair("b"), pair("a")]);
+    world.routes[STATE] = state({ ...going, found: found(3) });
+    await act(() => client.invalidateQueries({ queryKey: ["similar", "family", "state"] }));
+    await screen.findByRole("button", { name: "Look at b1.jpg large" });
+    expect(screen.getAllByRole("button", { name: /^Look at .1\.jpg large$/ }).map((button) => button.getAttribute("aria-label"))).toEqual(["a1", "c1", "b1"].map((one) => `Look at ${one}.jpg large`));
+    expect(screen.getAllByRole<HTMLInputElement>("checkbox", { name: /Tick/ }).map((box) => box.checked)).toEqual([true, false, false]);
+    expect(screen.getByText(/^3 groups/)).toBeTruthy();
+  });
+
+  it("a list that rightly holds fewer than were found is read once for it, not for ever", async () => {
+    const { client, reads } = await start([pair("a")], { [STATE]: state({ found: { copies: 2, shots: 0, raw_pairs: 0, bytes: 0 } }) });
+    const copies = COPIES.replace("GET ", "");
+    await waitFor(() => expect(reads[copies]).toBe(2));
+    await act(() => client.invalidateQueries({ queryKey: ["similar", "family", "state"] }));
+    await new Promise((done) => setTimeout(done, 50));
+    expect(reads[copies]).toBe(2);
+  });
+
   it("the menu leads to the kept groups, and an administrator to the settings", async () => {
     await start([pair("a")], { [STATE]: state({ state: "paused" }) });
     press(within(document.body), "More actions");

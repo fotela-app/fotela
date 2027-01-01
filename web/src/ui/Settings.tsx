@@ -303,7 +303,7 @@ export function Segmented<V extends string>({
             className="peer absolute inset-0 m-0 cursor-pointer appearance-none bg-transparent outline-none disabled:cursor-default"
           />
           <span
-            className={`pointer-events-none flex min-h-11 w-full items-center justify-center rounded-full py-0.5 text-center text-base [overflow-wrap:anywhere] rail:px-3 rail:pointer-fine:min-h-6 text-muted peer-checked:bg-raised peer-checked:font-semibold peer-checked:text-ink peer-checked:shadow-raised peer-focus-visible:outline-2 peer-focus-visible:outline-offset-1 peer-focus-visible:outline-accent peer-disabled:opacity-45 ${uneven ? "px-1.5" : "px-3"}`}
+            className={`pointer-events-none flex min-h-11 w-full items-center justify-center rounded-full py-0.5 text-center text-base [overflow-wrap:anywhere] rail:px-3 rail:pointer-fine:min-h-6 text-muted in-[.glass]:text-ink peer-checked:bg-raised peer-checked:font-semibold peer-checked:text-ink peer-checked:shadow-raised peer-focus-visible:outline-2 peer-focus-visible:outline-offset-1 peer-focus-visible:outline-accent peer-disabled:opacity-45 ${uneven ? "px-1.5" : "px-3"}`}
           >
             {option.label}
           </span>
