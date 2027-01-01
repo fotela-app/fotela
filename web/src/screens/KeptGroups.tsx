@@ -4,6 +4,7 @@ import { useClearKept, useSimilarKept } from "../api/queries";
 import type { Library, SimilarKept } from "../api/shapes";
 import { formatInstant, t } from "../i18n";
 import { ErrorText } from "../shell/ErrorText";
+import { useWide } from "../shell/useWide";
 import { BackIcon, Button, circle, Dialog, PageBar, Rows, word } from "../ui";
 import { MARK, Sentence } from "./devices/AddPhone";
 
@@ -70,6 +71,8 @@ export function KeptGroups({ library }: { library: Library }) {
   const [asking, setAsking] = useState(false);
   const groups = useMemo(() => data?.pages.flatMap((page) => page.kept) ?? [], [data]);
   const total = data?.pages[0]?.total;
+  const count = total === undefined ? undefined : t("similar.groups", { count: total });
+  const wide = useWide();
 
   const sentinel = useRef<HTMLDivElement>(null);
   const loaded = groups.length;
@@ -123,11 +126,14 @@ export function KeptGroups({ library }: { library: Library }) {
         heading={{
           title: t("similar.keptGroups"),
           headingRef: heading,
-          subtitle: (
+          // On a phone the name has no room beside the button.
+          subtitle: wide ? (
             <>
               <span translate="no">{library.name}</span>
-              {total === undefined ? null : <span>{` · ${t("similar.groups", { count: total })}`}</span>}
+              {count === undefined ? null : <span>{` · ${count}`}</span>}
             </>
+          ) : (
+            count
           ),
           back: (
             <Link to="/duplicates/$slug" params={{ slug: library.slug }} aria-label={t("similar.title")} title={t("similar.title")} className={circle}>

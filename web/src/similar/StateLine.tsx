@@ -120,12 +120,12 @@ export function StateLine({ state, action }: { state: SimilarState; action?: Rea
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         {/* The numbers change every few seconds, so they stand outside what is announced. */}
         <output className="sr-only">{said}</output>
-        <p className="flex min-w-0 flex-wrap gap-x-2.5 break-words" data-format>
+        <p className="flex min-w-0 flex-wrap gap-x-2.5 wrap-anywhere" data-format>
           <span className="font-semibold">{bold}</span>
           {quiet === undefined || quiet === "" ? null : <span className="text-muted">{quiet}</span>}
         </p>
         {under === undefined ? null : (
-          <p className="text-xs text-muted" data-format>
+          <p className="text-xs wrap-anywhere text-muted" data-format>
             {under}
           </p>
         )}
