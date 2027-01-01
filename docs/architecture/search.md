@@ -1,7 +1,7 @@
 ---
 title: Search
 status: current
-last_reviewed: 2026-12-28
+last_reviewed: 2027-01-01
 applies_to: [crates/fotela-search/, crates/fotela-media/src/search.rs, crates/fotela-media/src/remote.rs, crates/fotela-media/assets/search/, crates/fotela-core/src/search/, crates/fotela-store/src/search_folder.rs, crates/fotela-store/src/vectors.rs, crates/fotela/src/search.rs, crates/fotela/src/search_cli.rs, crates/fotela/tests/search_serve.rs, crates/fotela/tests/search_cli.rs, crates/fotela-core/tests/search.rs, scripts/build-search-pack.sh, scripts/search-pack/]
 ---
 
@@ -143,9 +143,19 @@ helper. What follows from it (the speed, what is removed, whether a switch can g
   against the same vector. The text is never logged.
 
 The settings are `settings.json` in the models folder (`{"speed", "model"?, "serving"?,
-"helper"?}`, keys a later build wrote kept), read at start (a damaged file is read as the
+"helper"?, "similar"?}`, keys a later build wrote kept), read at start (a damaged file is read as the
 defaults) and written whole only through the writer thread, from an administrator's
-`POST /api/admin/search/indexing`, `/model` and `/helper`, and by the worker as a switch goes.
+`POST /api/admin/search/indexing`, `/model` and `/helper` and `POST /api/admin/similar`, and by
+the worker as a switch goes.
+
+### The settings file is shared
+
+The key `similar` (`{"on", "speed", "external"}`) holds what an administrator chose for
+[similar photos](similar-photos.md). It is in this file and not in one of its own, and search keeps
+the whole file in memory and writes it whole. So `similar` is read and changed only through search's
+settings (`Settings` and `save_for` in `search.rs`), from `POST /api/admin/similar`. A write by
+anything else would be lost at the next one. The key is rewritten only when it changes, keys inside
+it that this build does not know are kept, and a value it cannot read counts as off.
 
 ### The helper on another computer
 
