@@ -39,7 +39,7 @@ function Standing({ state, fixed, ask }: { state: State; fixed: boolean; ask: As
         ) : (
           <span data-format>
             {on.length === 0 ? t("faces.onNowhere") : t("faces.onIn", { on: on.length, total: state.libraries.length })}
-            {on.length === 0 || state.checking ? null : <> {running ? t("faces.photosLeft", { count: left }) : t("faces.photosDone")}</>}
+            {on.length === 0 || state.checking ? null : <> {running ? (left > 0 ? t("faces.photosLeft", { count: left }) : t("faces.working")) : t("faces.photosDone")}</>}
           </span>
         )
       }
@@ -161,7 +161,7 @@ function Libraries({ state }: { state: State }) {
               icon={<PhotosIcon />}
               label={one.name}
               hint={
-                one.enabled && one.progress.running ? (
+                one.enabled && one.progress.running && one.progress.total > 0 ? (
                   <span data-format>{t("faces.finding", { done: one.progress.done, total: one.progress.total })}</span>
                 ) : differ && one.enabled ? (
                   modelName(one.model)

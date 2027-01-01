@@ -296,13 +296,13 @@ jobs:
       # replaces cargo's default ones, so `--bins` names the programs).
       - run: cargo build -p fotela -p fotela-raw -p fotela-faces --bins --example large_library
       - name: fetch the face models
-        run: sh scripts/fetch-face-models.sh target/debug
+        run: sh scripts/fetch-face-models.sh target/debug --no-edgeface
       - if: matrix.page-tests && needs.changes.outputs.backend == 'false'
         run: cargo test -p fotela --bin fotela --test page --test embedding
       # The walk prints whether the browser plays H.264 and which branch it
       # tested. The faces walk needs the models fetched above (YuNet and SFace,
-      # pinned by checksum); EdgeFace has no release to fetch yet, and the walk
-      # does not use it.
+      # pinned by checksum), as in a release: EdgeFace is then offered as a
+      # download, which the walk does not make.
       - uses: actions/setup-node@v7
         with:
           node-version: 24

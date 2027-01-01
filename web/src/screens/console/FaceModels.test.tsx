@@ -151,6 +151,12 @@ describe("the face models page", () => {
     expect(sent.map((one) => one.url)).toEqual(["/api/admin/faces/model"]);
   });
 
+  it("gives no count while the photos are not counted yet", async () => {
+    openAt(PATH, routes(() => state({ libraries: [library("family", { progress: { done: 0, total: 0, running: true } })] })));
+    expect(await screen.findByText("On in 1 of 1 libraries. Faces are being looked for.")).toBeTruthy();
+    expect(screen.queryByText(/0 of 0/)).toBeNull();
+  });
+
   it("says when the chosen model is missing, and offers it again or the standard one", async () => {
     openAt(PATH, routes(() => state({ model: "edgeface", libraries: [library("family", { model: "edgeface", progress: { done: 0, total: 0, running: false } })] })));
     await heading("More accurate (EdgeFace) cannot be used");

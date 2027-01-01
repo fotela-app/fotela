@@ -691,6 +691,122 @@ fn the_command_line_finds_faces_says_how_far_it_came_and_clears_them() {
     assert_eq!(status["looked_at"], 0, "{status}");
 }
 
+/// A folder with the helper, the detector and SFace, as a release has them, and `EdgeFace`'s file
+/// where a download puts it in the data directory of `cli`. `None`: NOT TESTED, one is not here.
+fn released_with_a_download(cli: &Cli) -> Option<tempfile::TempDir> {
+    use fotela_media::faces::{DETECTOR_FILE, FaceModel};
+    let helper = working_helper()?;
+    if !helper.has(FaceModel::EdgeFace) {
+        let said = std::env::var("FOTELA_TEST_FACES").unwrap_or_default();
+        assert!(!said.contains("included=works"), "FOTELA_TEST_FACES says EdgeFace is here");
+        eprintln!("EdgeFace: NOT TESTED (its file is not here)");
+        return None;
+    }
+    let put = |from: PathBuf, to: PathBuf| {
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::hard_link(&from, &to)
+            .or_else(|_| std::fs::copy(&from, &to).map(|_| ()))
+            .unwrap();
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let program = helper.program();
+    put(program.to_owned(), dir.path().join(program.file_name().unwrap()));
+    let models = dir.path().join(helper.models().file_name().unwrap());
+    for file in [DETECTOR_FILE, FaceModel::SFace.file()] {
+        put(helper.models().join(file), models.join(file));
+    }
+    let file = FaceModel::EdgeFace.file();
+    put(helper.models().join(file), cli.data().join("db/face-models").join(file));
+    Some(dir)
+}
+
+#[test]
+fn a_downloaded_model_is_used_after_a_restart_by_the_server_and_the_command_line_and_deleting_it_keeps_names() {
+    let cli = world();
+    let Some(folder) = released_with_a_download(&cli) else {
+        return;
+    };
+    let env: [(&str, &OsStr); 1] = [(DIR_ENV, folder.path().as_os_str())];
+    // What a restart during another download left.
+    let part = cli.data().join("db/face-models/edgeface_base.onnx.part");
+    std::fs::write(&part, b"half").unwrap();
+    // The model was chosen before: recorded as the page's route records it.
+    cli.run(&["debug", "op", "--library", "family", "faces.model", r#"{"model":"edgeface"}"#])
+        .ok();
+    let status = cli.run_with(&["faces", "status", "--library", "family", "--json"], &env);
+    let status = status.ok().json();
+    assert!(
+        status["version"].as_str().is_some_and(|v| v.starts_with("edgeface-")),
+        "{status}"
+    );
+    let (server, log) = Server::start_captured(&cli, &[], &env);
+    let who = accounts(&server);
+    let started = Instant::now();
+    let state = loop {
+        let state = get_ok(&server, "/api/admin/faces", &who.admin);
+        if state["checking"] == false {
+            break state;
+        }
+        assert!(started.elapsed() < Duration::from_secs(120), "{state}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(!part.exists());
+    let edgeface = &state["models"][1];
+    assert_eq!(
+        (&edgeface["available"], &edgeface["ships"], &edgeface["removable"]),
+        (&json!(true), &json!(false), &json!(false)),
+        "{state}"
+    );
+    let choose = |model: &str| {
+        server.post(
+            "/api/admin/faces/model",
+            &json!({ "model": model }).to_string(),
+            &with(&who.admin),
+        )
+    };
+    let on = server.post("/api/admin/libraries/family/faces", r#"{"enabled": true}"#, &with(&who.admin));
+    assert_eq!(on.status, 200, "{}", text(&on));
+    wait_for_finding(&server, &who.owner, "edgeface");
+    let w2004 = named(&server, &who.owner, "williams-2004.jpg");
+    let person = "01JSUNITA0000000000000000";
+    let made = send_op(
+        &server,
+        &who.owner,
+        "person.create",
+        json!({ "person_id": person, "name": "Sunita" }),
+    );
+    assert_eq!(made.status, 200, "{}", text(&made));
+    let face = json!({ "asset": w2004, "box": faces_of(&server, &who.owner, &w2004)[0]["box"] });
+    let named_her = send_op(
+        &server,
+        &who.owner,
+        "face.assign",
+        json!({ "person_id": person, "faces": [face] }),
+    );
+    assert_eq!(named_her.status, 200, "{}", text(&named_her));
+
+    let refused = server.post("/api/admin/faces/models/remove", r#"{"model":"edgeface"}"#, &with(&who.admin));
+    assert_eq!(refused.status, 400, "in use: {}", text(&refused));
+    assert_eq!(choose("sface").status, 200);
+    let removed = server.post("/api/admin/faces/models/remove", r#"{"model":"edgeface"}"#, &with(&who.admin));
+    assert_eq!(removed.status, 200, "{}", text(&removed));
+    assert!(!cli.data().join("db/face-models/edgeface_base.onnx").exists());
+    wait_for_finding(&server, &who.owner, "sface");
+    let faces = faces_of(&server, &who.owner, &w2004);
+    assert_eq!(
+        (&faces[0]["state"], &faces[0]["person_id"]),
+        (&json!("assigned"), &json!(person))
+    );
+    let people = get_ok(&server, "/api/v1/libraries/family/people", &who.owner);
+    assert_eq!(
+        (&people["people"][0]["name"], &people["people"][0]["faces"]),
+        (&json!("Sunita"), &json!(1))
+    );
+    drop(server);
+    let said = String::from_utf8_lossy(&log.finish()).into_owned();
+    assert!(said.contains("faces: edgeface was deleted"), "{said}");
+}
+
 /// install.sh links `fotela` into a folder on `PATH`; macOS then reports the
 /// link as the executable, and the face helper and its models beside the real
 /// file must still be found, by `faces status` as by `serve`.

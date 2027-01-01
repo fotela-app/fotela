@@ -100,6 +100,8 @@ export const faces = {
   onIn: "On in {on} of {total} libraries.",
   onNowhere: "Finding faces is off in every library.",
   photosLeft: { one: "1 photo is still to be looked at.", other: "{count} photos are still to be looked at." },
+  // Not counted yet, or every photo looked at and the faces being compared.
+  working: "Faces are being looked for.",
   photosDone: "Every photo has been looked at.",
   models: "Models",
   modelsWorkers: "Photo workers look at the photos, with the models on their computers.",
