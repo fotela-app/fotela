@@ -1,8 +1,8 @@
 import { Link } from "@tanstack/react-router";
 import { useId } from "react";
-import { useFacesOn, useLibraries, useSession, useShared } from "../api/queries";
+import { useFacesOn, useLibraries, useSession, useShared, useSimilarState } from "../api/queries";
 import { formatNumber, t } from "../i18n";
-import { AlbumIcon, ClockIcon, FamilyIcon, HeartIcon, NoDateIcon, PageBar, PeopleIcon, Rows, TagIcon, TrashIcon } from "../ui";
+import { AlbumIcon, ClockIcon, DuplicatesIcon, FamilyIcon, HeartIcon, NoDateIcon, PageBar, PeopleIcon, Rows, TagIcon, TrashIcon } from "../ui";
 import { AdminBadge } from "./AdminNav";
 import { LibraryList } from "./LibraryPicker";
 import { RowLink } from "./RowLink";
@@ -27,6 +27,9 @@ export function More() {
   const freshId = useId();
   const fresh = sharedAnswer !== undefined && (sharedAnswer.albums.some((a) => a.new) || sharedAnswer.libraries.some((l) => l.new));
   const people = useFacesOn(current?.slug);
+  // The same number as in the side bar, asked for the same way.
+  const similar = useSimilarState(current?.slug ?? "", { enabled: current !== undefined && current.level !== "reader" }).data;
+  const copies = similar && similar.state !== "off" ? similar.found?.copies : undefined;
   const administrator = useAdministrator();
   const standing = useStanding();
   const wide = useWide();
@@ -106,6 +109,23 @@ export function More() {
               <span data-format className="text-muted">
                 {formatNumber(current.undated)}
               </span>
+            </Link>
+          ) : null}
+          {current && current.level !== "reader" ? (
+            <Link
+              to="/duplicates/$slug"
+              params={{ slug: current.slug }}
+              className={row}
+              activeProps={navActive}
+              inactiveProps={navInactive}
+            >
+              <DuplicatesIcon />
+              <span className="min-w-0 flex-1 break-words">{t("similar.title")}</span>
+              {copies ? (
+                <span data-format className="text-muted">
+                  {formatNumber(copies)}
+                </span>
+              ) : null}
             </Link>
           ) : null}
           {current ? (

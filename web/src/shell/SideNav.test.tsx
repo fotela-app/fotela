@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } 
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../api/queries";
+import { formatNumber } from "../i18n";
 import { createAppRouter } from "../router";
 import { setAlbumOrder, setFolded } from "./sections";
 
@@ -28,16 +29,19 @@ const ALBUMS = [
   album("A4", "Ireland", "2025-05-05T00:00:00Z"),
 ];
 
-type World = { level?: string; sharedNew?: boolean };
+type World = { level?: string; sharedNew?: boolean; similar?: unknown };
 
-function open(path: string, { level = "owner", sharedNew }: World = {}) {
+function open(path: string, { level = "owner", sharedNew, similar }: World = {}) {
+  const calls: string[] = [];
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string) => {
+      calls.push(url);
       const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
       if (url === "/api/v1/session") return json({ setup: false, no_login: false, account: { account_id: "A1", login: "anna", name: "Anna", role: "member" } });
       if (url === "/api/v1/libraries") return json({ libraries: [lib(level)] });
       if (url === "/api/v1/libraries/family/albums") return json({ albums: ALBUMS });
+      if (url === "/api/v1/libraries/family/similar/state" && similar !== undefined) return json(similar);
       if (url === "/api/v1/shared") return json({ albums: [], libraries: sharedNew === undefined ? [] : [{ slug: "aunt", name: "Aunt", level: "reader", new: sharedNew }] });
       return json({ error: "unknown" }, 404);
     }),
@@ -48,7 +52,7 @@ function open(path: string, { level = "owner", sharedNew }: World = {}) {
       <RouterProvider router={router} />
     </QueryClientProvider>,
   );
-  return { router };
+  return { router, calls };
 }
 
 const sidebar = async () => (await screen.findAllByRole("navigation", { name: "Views" }))[0]!;
@@ -225,5 +229,77 @@ describe("the albums in the sidebar", () => {
     fireEvent.keyDown(document.activeElement!, { key: "Tab" });
     expect(screen.queryByRole("menu")).toBeNull();
     expect(document.activeElement).toBe(second.button);
+  });
+});
+
+describe("Duplicates in the sidebar", () => {
+  const found = (copies: number, state = "done") => ({ state, kept: 0, found: { copies, shots: 0, raw_pairs: 0, bytes: 0 } });
+  const STATE = "/api/v1/libraries/family/similar/state";
+  /** Long enough for an answer to reach the screen, or for a request that should not be made to be made. */
+  const beat = () => act(() => new Promise<void>((done) => setTimeout(done, 20)));
+  const moreRows = async () => within((await screen.findByRole("heading", { name: "More" })).closest("main")!);
+
+  it("a writer has Duplicates with the number that waits", async () => {
+    open("/photos/family", { level: "writer", similar: found(3) });
+    const link = await within(await sidebar()).findByRole("link", { name: "Duplicates" });
+    expect(link.getAttribute("href")).toBe("/duplicates/family");
+    await waitFor(() => expect(link.textContent).toContain(formatNumber(3)));
+  });
+
+  it("a reader has no Duplicates and nothing is asked for them", async () => {
+    const { calls } = open("/photos/family", { level: "reader", similar: found(3) });
+    const nav = await sidebar();
+    await within(nav).findByRole("link", { name: "No date" });
+    await waitFor(() => expect(calls).toContain("/api/v1/libraries/family/albums"));
+    await beat();
+    expect(within(nav).queryByRole("link", { name: "Duplicates" })).toBeNull();
+    expect(calls.filter((url) => url.includes("/similar"))).toEqual([]);
+  });
+
+  it("without a number the row is there alone", async () => {
+    // Off, even with groups counted; none waiting; an error.
+    for (const similar of [found(3, "off"), found(0), undefined]) {
+      const { calls } = open("/photos/family", { level: "writer", similar });
+      const link = await within(await sidebar()).findByRole("link", { name: "Duplicates" });
+      await waitFor(() => expect(calls).toContain(STATE));
+      await beat();
+      expect(link.textContent).toBe("Duplicates");
+      cleanup();
+    }
+  });
+
+  it("the row is the current one on the kept groups too", async () => {
+    open("/duplicates/family/kept", { level: "writer", similar: found(3) });
+    const link = await within(await sidebar()).findByRole("link", { name: "Duplicates" });
+    expect(link.getAttribute("aria-current")).toBe("page");
+  });
+
+  it("More shows the same row, with the number, for a writer and not for a reader", async () => {
+    open("/more", { level: "writer", similar: found(3) });
+    const link = await (await moreRows()).findByRole("link", { name: /Duplicates/ });
+    expect(link.getAttribute("href")).toBe("/duplicates/family");
+    await waitFor(() => expect(link.textContent).toContain(formatNumber(3)));
+    const hrefs = (await moreRows()).getAllByRole("link").map((one) => one.getAttribute("href"));
+    const at = hrefs.indexOf("/duplicates/family");
+    expect(hrefs.slice(at - 1, at + 2)).toEqual(["/no-date/family", "/duplicates/family", "/trash/family"]);
+    cleanup();
+    const { calls } = open("/more", { level: "reader", similar: found(3) });
+    const reader = await moreRows();
+    await reader.findByRole("link", { name: /No date/ });
+    await waitFor(() => expect(calls).toContain("/api/v1/shared"));
+    await beat();
+    expect(reader.queryByRole("link", { name: /Duplicates/ })).toBeNull();
+    expect(calls.filter((url) => url.includes("/similar"))).toEqual([]);
+  });
+
+  it("More shows the row alone where there is no number", async () => {
+    for (const similar of [found(3, "off"), found(0), undefined]) {
+      const { calls } = open("/more", { level: "writer", similar });
+      const link = await (await moreRows()).findByRole("link", { name: /Duplicates/ });
+      await waitFor(() => expect(calls).toContain(STATE));
+      await beat();
+      expect(link.textContent).toBe("Duplicates");
+      cleanup();
+    }
   });
 });
