@@ -22,7 +22,6 @@ const COPIES: &[Reason] = &[
 const SHOTS: &[Reason] = &[Reason::Sharpest, Reason::OnlyDifferenceIsSize, Reason::ImportedFirst];
 
 /// Places are in `photos`. A photo without a size has no pixels.
-#[allow(dead_code, reason = "nothing calls it until the groups are put together")]
 pub fn choose(photos: &[SimilarPhoto], cluster: &Cluster, quality: &dyn Fn(usize) -> Option<Quality>) -> Choices {
     let size = |i: usize| {
         let pixels = photos[i].size.map_or(0, |(w, h)| u64::from(w) * u64::from(h));

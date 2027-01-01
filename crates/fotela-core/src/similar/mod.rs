@@ -10,4 +10,5 @@ mod rules;
 mod types;
 
 pub use fotela_index::{SimilarPhoto, Taken};
+pub use library::{Counts, Did, LibrarySimilar, near_limit};
 pub use types::{By, Choices, Cluster, Group, How, Kind, Match, Pair, Reason, Uncertain};

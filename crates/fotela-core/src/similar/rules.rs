@@ -1,5 +1,4 @@
 //! Which photos belong together, from pairs of pictures that came out the same.
-#![allow(dead_code, reason = "what gathers the groups of a library is not written yet")]
 
 use super::{By, Cluster, How, Kind, Match, Pair, Uncertain};
 use fotela_index::{Distinct, SimilarPhoto, Taken};
