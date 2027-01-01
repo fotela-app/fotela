@@ -233,7 +233,7 @@ interrupted goes on at the next start.
 While the server is [look only](operator-channel.md) it writes nothing.
 
 Measured on 2026-12-30 (release build, a Mac, `cargo run --release -p fotela-core --example bench
--- places <border file> <points> 100000`): 100,000 photos took 114 s on the background thread,
+-- places <border file> <points> 100000`; `landmarks` with the landmark file does the same for it): 100,000 photos took 114 s on the background thread,
 1.1 ms each. The writer thread was held 7.9 ms at most at a time. Removing them took 0.4 s in all.
 
 ## The routes
