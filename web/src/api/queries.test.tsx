@@ -603,7 +603,7 @@ describe("similar photos", () => {
   });
 
   it("are read 50 groups at a time from the place the last answer gave, and again after a change to the library", async () => {
-    const none = { lined_up: 0, same_second: 0, kept_before: 0, raw_pair: 0 };
+    const none = { lined_up: 0, same_second: 0, kept_before: 0, raw_pair: 0, not_measured: 0 };
     const calls = serve((path) => json({ groups: [], total: 60, less_certain: none, external: false, ...(path.includes("after=") ? {} : { next: "n/1" }) }));
     const { client, wrapper } = setup();
     const { result } = renderHook(() => useSimilarGroups("family", "copies", "lined_up"), { wrapper });

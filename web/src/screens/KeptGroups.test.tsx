@@ -45,7 +45,7 @@ function serve() {
       calls.push({ method: init?.method ?? "GET", url: path, ...(init?.body ? { body: String(init.body) } : {}) });
       if (path.startsWith("/api/v1/libraries/family/similar?")) {
         groupReads += 1;
-        return new Response(JSON.stringify({ groups: [], total: 0, less_certain: { lined_up: 0, same_second: 0, kept_before: 0, raw_pair: 0 }, external: false }), {
+        return new Response(JSON.stringify({ groups: [], total: 0, less_certain: { lined_up: 0, same_second: 0, kept_before: 0, raw_pair: 0, not_measured: 0 }, external: false }), {
           status: 200,
         });
       }

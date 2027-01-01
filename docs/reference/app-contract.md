@@ -656,10 +656,10 @@ later. Show it as nothing in particular, and do not fail on it.
 
 ### The list of groups
 
-`kind` is `copies` (the default) or `shots`. `only` is `raw_pair`, `lined_up`, `same_second` or
-`kept_before`, and shows the groups that are less certain for that reason. Leave it out for all.
+`kind` is `copies` (the default) or `shots`. `only` is `raw_pair`, `lined_up`, `same_second`,
+`kept_before` or `not_measured`, and shows the groups that are less certain for that reason. Leave it out for all.
 `total` counts the whole list as `kind` and `only` narrow it. `less_certain` counts, in the same
-list, the groups that are less certain for each of the four words. `external` is true for an
+list, the groups that are less certain for each of the five words. `external` is true for an
 external library. After a change, the list waits up to two seconds for its groups to be made
 again before it answers.
 
@@ -670,7 +670,9 @@ Each group has:
 - `choices`: the ids of the `recommended`, `largest`, `smallest` and `best` photos.
 - `reason`, why that photo is recommended: `most_detail`, `raw`, `has_details`, `has_video`,
   `whole_picture`, `sharpest`, `only_difference_is_size` or `imported_first`.
-- `less_certain`: the words of `only` that apply to the group, often none.
+- `less_certain`: the words of `only` that apply to the group, often none. `not_measured` is for
+  `shots` alone: the sharpness of one or more of them cannot be measured (a RAW), so `best` is only
+  the largest, or the first imported. Do not call that photo the sharpest.
 - `decided`: a number to send back when the group is settled.
 
 Each photo has `asset_id`, `v`, `bytes`, `mime`, `position`, `video` and `named_faces`, and

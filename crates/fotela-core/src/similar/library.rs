@@ -1032,7 +1032,7 @@ impl LibrarySimilar {
             groups.push(Group {
                 id: ids.iter().min().cloned().unwrap_or_default(),
                 choices: choose(photos, &cluster, &quality),
-                uncertain: rules::uncertain(&cluster, &kept_with),
+                uncertain: rules::uncertain(&cluster, &kept_with, cluster.photos.iter().all(|&i| quality(i).is_some())),
                 kept_with,
                 decided: index::distinct_about(reader.conn(), &self.library_id, &ids)?,
                 cluster,

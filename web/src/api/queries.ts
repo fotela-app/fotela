@@ -1592,7 +1592,7 @@ export function useStopMoving() {
 // ---- similar photos -----------------------------------------------------------
 
 export type SimilarKind = "copies" | "shots";
-export type LessCertain = "lined_up" | "same_second" | "kept_before" | "raw_pair";
+export type LessCertain = "lined_up" | "same_second" | "kept_before" | "raw_pair" | "not_measured";
 
 const similarPath = (slug: string) => `/api/v1/libraries/${enc(slug)}/similar`;
 

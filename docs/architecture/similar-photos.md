@@ -107,7 +107,10 @@ A group in which every two photos are held by a decision is not listed. A group'
 smallest asset id in it, and the list starts with the newest import. A group is listed once its
 photos are measured. It is marked less certain (`uncertain`) when a decision already holds some of
 its photos (`kept_before`), and for copies also when it has a RAW pair (`raw_pair`), a pair of one
-second (`same_second`), or only lining up holds it together (`lined_up`).
+second (`same_second`), or only lining up holds it together (`lined_up`). Shots are marked
+`not_measured` when one of them has no quality, as a DNG never has: the page then calls none the
+sharpest, and "Keep sharpest" for many groups leaves the group out unless a person includes it. The
+other choices do not ask about it.
 
 ## The four choices
 
@@ -283,8 +286,8 @@ group alone. Whether a person agrees with those groups was not checked.
 - **Two different pages of text** can be taken for one.
 - Crops and borders of a photo that has no vector, and mirrored crops.
 - A RAW whose JPEG has another name, or that records no camera or time.
-- **Which of several RAW shots is the sharpest.** A DNG is not measured, so "Sharpest" is then the
-  largest, and of equal sizes the first imported. In the run above that was so in 53 of the 149 groups.
+- **Which of several RAW shots is the sharpest.** A DNG is not measured, and the group says so. In
+  the run above that was so in 53 of the 149 groups.
 - A photo that comes back while the looking is off, or before the worker first reads the library,
   is not compared with photos looked at while it was away.
 - Videos, and copies in two libraries.

@@ -8,7 +8,7 @@ import { ErrorText } from "../shell/ErrorText";
 import { LibraryPill } from "../shell/LibraryPicker";
 import { useAdministrator } from "../shell/SettingsFrame";
 import { useWide } from "../shell/useWide";
-import { keyOf, pickBy, type Pick } from "../similar/choice";
+import { firstRule, keyOf, pickBy, type Pick } from "../similar/choice";
 import { GroupCard } from "../similar/GroupCard";
 import { ManyBar } from "../similar/ManyBar";
 import { Questions } from "../similar/Questions";
@@ -161,7 +161,7 @@ function List({ slug, kind, only, state }: { slug: string; kind: SimilarKind; on
   const [numbers, setNumbers] = useState<SimilarPage["less_certain"]>();
   if (kind === "copies" && only === undefined && first !== undefined && numbers !== first.less_certain) setNumbers(first.less_certain);
   // Opened narrowed, only the number of that kind is known.
-  const offered = numbers ?? (first === undefined || only === undefined ? undefined : { lined_up: 0, same_second: 0, kept_before: 0, raw_pair: 0, [only]: first.less_certain[only] });
+  const offered = numbers ?? (first === undefined || only === undefined ? undefined : { lined_up: 0, same_second: 0, kept_before: 0, raw_pair: 0, not_measured: 0, [only]: first.less_certain[only] });
 
   const [seen, setSeen] = useState(run);
   if (run !== seen) {
@@ -278,7 +278,7 @@ function List({ slug, kind, only, state }: { slug: string; kind: SimilarKind; on
         key={key}
         slug={slug}
         group={group}
-        pick={hand.get(key) ?? pickBy(group, group.kind === "shots" ? "best" : "recommended")!}
+        pick={hand.get(key) ?? pickBy(group, firstRule(group))!}
         external={first?.external === true}
         ticked={ticks.keys.has(key)}
         merge={merge}

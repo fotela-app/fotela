@@ -679,6 +679,31 @@ fn five_alike_shots_are_one_group_and_the_sharpest_is_recommended() {
     assert_eq!(groups[0].cluster.kind, Kind::Shots);
     assert_eq!(at.asset_at(groups[0].choices.recommended), ids[2]);
     assert_eq!(groups[0].choices.reason, Reason::Sharpest);
+    assert!(groups[0].uncertain.is_empty());
+}
+
+#[test]
+fn of_raw_shots_it_is_said_that_the_sharpest_is_not_known() {
+    let mut at = Looking::new();
+    let ids: Vec<String> = ["2024:06:02 12:00:00", "2024:06:02 12:00:03"]
+        .iter()
+        .enumerate()
+        .map(|(n, date)| {
+            let spec = JpegSpec {
+                date_time_original: Some(date),
+                ..JpegSpec::default()
+            };
+            at.import(&format!("{n}.dng"), &raw_dng(&spec))
+        })
+        .collect();
+    for id in &ids {
+        at.vector(id);
+    }
+    at.look();
+    let groups = at.groups_with(Some(0.92));
+    assert_eq!(at.members(&groups), [sorted(&ids.iter().collect::<Vec<_>>())]);
+    assert_eq!(groups[0].cluster.kind, Kind::Shots);
+    assert_eq!(groups[0].uncertain, [Uncertain::NotMeasured]);
 }
 
 #[cfg(not(windows))]

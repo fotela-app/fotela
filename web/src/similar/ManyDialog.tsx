@@ -25,6 +25,7 @@ const LESS_CERTAIN = [
   ["same_second", "similar.askSameSecond"],
   ["kept_before", "similar.askKeptBefore"],
   ["raw_pair", "similar.askRawPair"],
+  ["not_measured", "similar.askNotMeasured"],
 ] as const;
 
 function sizeOf(photo: SimilarPhoto): string {
@@ -235,6 +236,7 @@ export function ManyDialog({
                       {t(words, { count: plan.asked[one]! })}
                     </span>
                     {one === "same_second" ? <span className="text-xs text-muted">{t("similar.sameSecondHint")}</span> : null}
+                    {one === "not_measured" ? <span className="text-xs text-muted">{t("similar.notMeasuredHint")}</span> : null}
                   </span>
                 </label>
               ))}

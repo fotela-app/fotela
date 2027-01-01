@@ -48,7 +48,8 @@ impl Asked {
             Some("lined_up") => Some(Uncertain::LinedUp),
             Some("same_second") => Some(Uncertain::SameSecond),
             Some("kept_before") => Some(Uncertain::KeptBefore),
-            Some(_) => return Err("only is raw_pair, lined_up, same_second or kept_before".into()),
+            Some("not_measured") => Some(Uncertain::NotMeasured),
+            Some(_) => return Err("only is raw_pair, lined_up, same_second, kept_before or not_measured".into()),
         };
         let after = query
             .after
@@ -126,6 +127,7 @@ struct LessCertain {
     same_second: u64,
     kept_before: u64,
     raw_pair: u64,
+    not_measured: u64,
 }
 
 impl LessCertain {
@@ -136,6 +138,7 @@ impl LessCertain {
                 Uncertain::SameSecond => &mut self.same_second,
                 Uncertain::KeptBefore => &mut self.kept_before,
                 Uncertain::RawPair => &mut self.raw_pair,
+                Uncertain::NotMeasured => &mut self.not_measured,
             } += 1;
         }
     }

@@ -169,7 +169,7 @@ fn two_kept_of_five_are_not_asked_about_again() {
     assert_eq!((page["total"].as_u64(), page["external"].as_bool()), (Some(1), Some(false)));
     assert_eq!(
         page["less_certain"],
-        json!({ "lined_up": 0, "same_second": 0, "kept_before": 0, "raw_pair": 0 })
+        json!({ "lined_up": 0, "same_second": 0, "kept_before": 0, "raw_pair": 0, "not_measured": 0 })
     );
     assert!(page.get("next").is_none(), "{page}");
     let group = &groups(&page)[0];

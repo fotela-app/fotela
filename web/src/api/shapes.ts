@@ -881,7 +881,7 @@ export const similarGroup = object({
   less_certain: list(str), decided: num,
 });
 export const similarPage = object({ groups: list(similarGroup), total: num,
-  less_certain: object({ lined_up: num, same_second: num, kept_before: num, raw_pair: num }), external: bool, "next?": str });
+  less_certain: object({ lined_up: num, same_second: num, kept_before: num, raw_pair: num, not_measured: num }), external: bool, "next?": str });
 export const similarState = object({
   state: str,                                                   // off, paused, looking, waiting, done
   "speed?": str, "step?": str,                                  // step: fingerprints, comparing

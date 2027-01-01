@@ -252,9 +252,13 @@ pub fn kept_with(ids: &[&str], sets: &[Distinct]) -> Vec<(usize, usize)> {
     held.into_iter().collect()
 }
 
-/// Why the group is not to be settled with many others unless a person includes it.
-pub fn uncertain(cluster: &Cluster, kept_with: &[(usize, usize)]) -> Vec<Uncertain> {
+/// Why the group is not to be settled with many others unless a person includes it. `measured`:
+/// whether every photo of it has a quality. Of copies the size says enough without.
+pub fn uncertain(cluster: &Cluster, kept_with: &[(usize, usize)], measured: bool) -> Vec<Uncertain> {
     let mut out = Vec::new();
+    if cluster.kind == Kind::Shots && !measured {
+        out.push(Uncertain::NotMeasured);
+    }
     if !kept_with.is_empty() {
         out.push(Uncertain::KeptBefore);
     }
@@ -397,7 +401,7 @@ mod tests {
         assert_eq!(times(&photos[0], &photos[1]), Times::SameSecond);
         let found = copies(&photos, &[fingerprint(0, 1)], &[]);
         assert_eq!(hows(&found[0]), [(0, 1, How::SameSecond)]);
-        assert_eq!(uncertain(&found[0], &[]), [Uncertain::SameSecond]);
+        assert_eq!(uncertain(&found[0], &[], true), [Uncertain::SameSecond]);
     }
 
     #[test]
@@ -406,7 +410,7 @@ mod tests {
         assert_eq!(times(&photos[0], &photos[1]), Times::Open);
         let found = copies(&photos, &[fingerprint(0, 1)], &[]);
         assert_eq!(hows(&found[0]), [(0, 1, How::Fingerprint)]);
-        assert!(uncertain(&found[0], &[]).is_empty());
+        assert!(uncertain(&found[0], &[], true).is_empty());
     }
 
     #[test]
@@ -459,7 +463,7 @@ mod tests {
         let found = copies(&photos, &[], &raws);
         assert_eq!(members(&found), [[0, 4], [1, 5], [2, 3]]);
         assert_eq!(found[0].raw_pairs, [(4, 0)]);
-        assert_eq!(uncertain(&found[0], &[]), [Uncertain::RawPair]);
+        assert_eq!(uncertain(&found[0], &[], true), [Uncertain::RawPair]);
     }
 
     #[test]
@@ -522,9 +526,9 @@ mod tests {
         let raws = raw_pairs(&photos);
         let crop = copies(&photos, &[lined_up(1, 2)], &raws);
         assert_eq!(hows(&crop[0]), [(0, 1, How::Raw), (0, 2, How::Raw), (1, 2, How::LinedUp)]);
-        assert_eq!(uncertain(&crop[0], &[]), [Uncertain::LinedUp, Uncertain::RawPair]);
+        assert_eq!(uncertain(&crop[0], &[], true), [Uncertain::LinedUp, Uncertain::RawPair]);
         let copy = copies(&photos, &[fingerprint(1, 2)], &raws);
-        assert_eq!(uncertain(&copy[0], &[]), [Uncertain::RawPair]);
+        assert_eq!(uncertain(&copy[0], &[], true), [Uncertain::RawPair]);
     }
 
     #[test]
@@ -544,9 +548,9 @@ mod tests {
         assert_eq!(hows(&found[0]), [(0, 1, How::Fingerprint), (1, 2, How::LinedUp)]);
         assert_eq!(found[0].matches[1].whole, Whole::First);
         // The third hangs on by lining up alone.
-        assert_eq!(uncertain(&found[0], &[]), [Uncertain::LinedUp]);
+        assert_eq!(uncertain(&found[0], &[], true), [Uncertain::LinedUp]);
         let surer = copies(&photos, &[fingerprint(0, 1), fingerprint(1, 2), lined_up(0, 2)], &[]);
-        assert!(uncertain(&surer[0], &[]).is_empty());
+        assert!(uncertain(&surer[0], &[], true).is_empty());
     }
 
     #[test]
@@ -608,7 +612,7 @@ mod tests {
         let photos = [photo("A"), photo("B"), photo("C")];
         let found = copies(&photos, &[fingerprint(0, 1), fingerprint(1, 2)], &[]);
         let kept = kept_with(&["A", "B", "C"], &sets);
-        assert_eq!(uncertain(&found[0], &kept), [Uncertain::KeptBefore]);
+        assert_eq!(uncertain(&found[0], &kept, true), [Uncertain::KeptBefore]);
     }
 
     #[test]

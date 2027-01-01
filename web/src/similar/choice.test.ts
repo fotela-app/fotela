@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { LessCertain } from "../api/queries";
 import type { SimilarGroup, SimilarPhoto } from "../api/shapes";
-import { countsOf, keepOf, keyOf, pickBy, pickOne, planMany, pressed, type Rule } from "./choice";
+import { countsOf, firstRule, keepOf, keyOf, pickBy, pickOne, planMany, pressed, type Rule } from "./choice";
 
 const photo = (id: string, matches: string[] = [], more: Partial<SimilarPhoto> = {}): SimilarPhoto => ({
   asset_id: id,
@@ -94,6 +94,19 @@ describe("a choice for many groups", () => {
     expect(taken(second)).toEqual(["a1", "b1"]);
     expect(second.asked).toEqual(first.asked);
     expect(second).toMatchObject({ leftOut: 1, counts: { keep: 2, trash: 2, bytes: 20 } });
+  });
+
+  it("only the sharpest asks about shots that could not be measured", () => {
+    const groups = [pair("a"), pair("b", ["not_measured"])].map((g) => ({ ...g, kind: "shots" as const }));
+    expect(groups.map(firstRule)).toEqual(["best", "largest"]);
+    const sharpest = plan(groups, { rule: "best" });
+    expect(taken(sharpest)).toEqual(["a1"]);
+    expect(sharpest).toMatchObject({ asked: { not_measured: 1 }, leftOut: 1 });
+    expect(taken(plan(groups, { rule: "best", include: new Set<LessCertain>(["not_measured"]) }))).toEqual(["a1", "b1"]);
+    expect(taken(plan(groups, { rule: "best", meant: "all" }))).toEqual(["a1", "b1"]);
+    for (const rule of ["largest", "smallest", "all"] as const) {
+      expect(plan(groups, { rule })).toMatchObject({ asked: {}, leftOut: 0 });
+    }
   });
 
   it("ticked groups are all meant", () => {

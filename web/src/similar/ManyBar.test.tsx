@@ -79,7 +79,7 @@ const raw = (n: number) => groupOf([photo(`a${n}`, [`b${n}`]), photo(`b${n}`, []
 
 function pageOf(groups: SimilarGroup[], more: Partial<SimilarPage> = {}): SimilarPage {
   const raws = groups.filter((g) => g.less_certain.includes("raw_pair")).length;
-  return { groups: groups.slice(0, 2), total: groups.length, less_certain: { lined_up: 0, same_second: 0, kept_before: 0, raw_pair: raws }, external: false, ...more };
+  return { groups: groups.slice(0, 2), total: groups.length, less_certain: { lined_up: 0, same_second: 0, kept_before: 0, raw_pair: raws, not_measured: 0 }, external: false, ...more };
 }
 
 function Harness({ kind, ticks, page }: { kind: SimilarKind; ticks: SimilarGroup[]; page: SimilarPage }) {
@@ -323,6 +323,16 @@ describe("the buttons for many groups", () => {
     await ask("Keep sharpest");
     expect(screen.getByRole("dialog", { name: "Keep the sharpest photo in 1 group?" })).toBeTruthy();
     expect(said()).toContain("These are different photos, not copies.");
+  });
+
+  it("shots whose sharpness was not measured are left out of Keep sharpest until they are ticked", async () => {
+    open([pair(1, { kind: "shots" }), pair(2, { kind: "shots", less_certain: ["not_measured"] })], { kind: "shots" });
+    await ask("Keep sharpest");
+    expect(screen.getByRole("dialog", { name: "Keep the sharpest photo in 1 group?" })).toBeTruthy();
+    expect(said()).toContain("1 group left out");
+    expect(said()).toContain("The largest photo is kept, or the first one imported");
+    fireEvent.click(screen.getByRole("checkbox", { name: /^1 group where sharpness could not be measured/ }));
+    expect(screen.getByRole("dialog", { name: "Keep the sharpest photo in 2 groups?" })).toBeTruthy();
   });
 
   it("on a phone the buttons are one menu", async () => {

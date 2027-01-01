@@ -3,7 +3,7 @@ import type { SimilarGroup, SimilarPhoto } from "../api/shapes";
 import { formatBytes, formatMeasure, formatMoment, t, wallClock } from "../i18n";
 import { useWide } from "../shell/useWide";
 import { Button, CheckIcon, EllipsisIcon, Segmented, TrashIcon } from "../ui";
-import { countsOf, isRaw, keyOf, matchesDirectly, pickBy, pickOne, pressed, type Fate, type Pick, type Rule } from "./choice";
+import { countsOf, isRaw, keyOf, knowsSharpest, matchesDirectly, pickBy, pickOne, pressed, type Fate, type Pick, type Rule } from "./choice";
 import { Compare } from "./Compare";
 
 type Choice = Extract<Rule, "recommended" | "largest" | "smallest" | "best">;
@@ -15,8 +15,9 @@ const CHOICES = [
   ["best", "similar.ruleBest"],
 ] as const;
 // Of similar shots the recommended one is the sharpest, so it has one button.
+const SHARPEST = ["best", "similar.ruleSharpest"] as const;
 const SHOT_CHOICES = [
-  ["best", "similar.ruleSharpest"],
+  SHARPEST,
   ["largest", "similar.ruleLargest"],
   ["smallest", "similar.ruleSmallest"],
 ] as const;
@@ -37,6 +38,7 @@ const KINDS = {
   same_second: "similar.sameSecond",
   kept_before: "similar.keptBefore",
   raw_pair: "similar.rawPair",
+  not_measured: "similar.notMeasured",
 } as const;
 
 const FATES = { keep: "similar.keep", trash: "similar.toTrash", stay: "similar.stays" } as const;
@@ -81,7 +83,7 @@ function PhotoCard({ group, pick, photo, narrow, onLook, onFate }: PhotoProps) {
   const FateIcon = FATE_ICONS[fate];
   const name = photo.name ?? t("similar.noName");
   const shots = group.kind === "shots";
-  const chips = (shots ? SHOT_CHOICES.slice(0, 1) : CHOICES).filter(([rule]) => group.choices[rule] === photo.asset_id);
+  const chips = (!shots ? CHOICES : knowsSharpest(group) ? [SHARPEST] : []).filter(([rule]) => group.choices[rule] === photo.asset_id);
   const moment = photo.captured === undefined ? null : formatMoment(photo.captured);
   const size = formatBytes(photo.bytes);
   return (
@@ -229,7 +231,7 @@ export function GroupCard({
     loses,
     external ? t("similar.externalStay") : null,
   ].filter((note) => note !== null);
-  const choices = shots ? SHOT_CHOICES : CHOICES;
+  const choices = !shots ? CHOICES : knowsSharpest(group) ? SHOT_CHOICES : SHOT_CHOICES.filter((choice) => choice !== SHARPEST);
 
   return (
     <section data-group={keyOf(group)} aria-labelledby={`${id}-count ${id}-name`} className="min-w-0 border-t border-line py-4.5 first:border-t-0">

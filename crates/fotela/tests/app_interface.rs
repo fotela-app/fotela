@@ -841,7 +841,7 @@ fn similar_answers() -> Vec<(&'static str, Value, String)> {
             "a list of similar photos",
             list,
             "total: number; less_certain.lined_up: number; less_certain.same_second: number; \
-             less_certain.kept_before: number; less_certain.raw_pair: number; external: bool; \
+             less_certain.kept_before: number; less_certain.raw_pair: number; less_certain.not_measured: number; external: bool; \
              groups: array; groups[].id: string; groups[].kind: string; groups[].photos: array; \
              groups[].photos[].asset_id: string; groups[].photos[].v: string; groups[].photos[].width: number; \
              groups[].photos[].height: number; groups[].photos[].bytes: number; groups[].photos[].mime: string; \

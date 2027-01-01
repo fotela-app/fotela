@@ -10,7 +10,7 @@ export type Counts = { keep: number; trash: number; stay: number; faces: number;
 export type Take = { group: SimilarGroup; pick: Pick };
 export type Plan = { takes: Take[]; asked: Partial<Record<LessCertain, number>>; leftOut: number; withoutRaw: number; counts: Counts };
 
-const LESS_CERTAIN: readonly LessCertain[] = ["lined_up", "same_second", "kept_before", "raw_pair"];
+const LESS_CERTAIN: readonly LessCertain[] = ["lined_up", "same_second", "kept_before", "raw_pair", "not_measured"];
 
 /** A group with other photos is another group. */
 export function keyOf(group: SimilarGroup): string {
@@ -36,6 +36,17 @@ function keeping(group: SimilarGroup, kept: readonly string[]): Record<string, F
       return [asset_id, kept.some((id) => matchesDirectly(group, id, asset_id)) ? "trash" : "stay"];
     }),
   );
+}
+
+/** Whether the sharpest of similar shots is known. It is not where a photo cannot be measured, as a RAW cannot. */
+export function knowsSharpest(group: SimilarGroup): boolean {
+  return !group.less_certain.includes("not_measured");
+}
+
+/** The choice a group begins with. Where the sharpest is not known, the server's best is the largest. */
+export function firstRule(group: SimilarGroup): Rule {
+  if (group.kind !== "shots") return "recommended";
+  return knowsSharpest(group) ? "best" : "largest";
 }
 
 export function pickBy(group: SimilarGroup, rule: Rule): Pick | null {
@@ -88,7 +99,7 @@ export function planMany(
   o: { rule: Rule; meant: "all" | LessCertain | undefined; include: ReadonlySet<LessCertain>; hand: ReadonlyMap<string, string> },
 ): Plan {
   const plan: Plan = { takes: [], asked: {}, leftOut: 0, withoutRaw: 0, counts: { keep: 0, trash: 0, stay: 0, faces: 0, videos: 0, bytes: 0 } };
-  const asks = (kind: LessCertain) => o.meant !== "all" && o.meant !== kind && !(kind === "raw_pair" && o.rule === "raw");
+  const asks = (kind: LessCertain) => o.meant !== "all" && o.meant !== kind && !(kind === "raw_pair" && o.rule === "raw") && !(kind === "not_measured" && o.rule !== "best");
   for (const group of groups) {
     const byHand = o.hand.get(keyOf(group));
     const pick = byHand === undefined ? pickBy(group, o.rule) : pickOne(group, byHand);

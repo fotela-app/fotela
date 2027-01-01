@@ -89,7 +89,7 @@ const group = (photos: SimilarPhoto[], more: Partial<SimilarGroup> = {}): Simila
 /** Two copies, `<name>1` and `<name>2`, the first recommended. */
 const pair = (name: string, more: Partial<SimilarGroup> = {}) => group([photo(`${name}1`, [`${name}2`]), photo(`${name}2`)], more);
 
-const NUMBERS = { lined_up: 0, same_second: 0, kept_before: 0, raw_pair: 0 };
+const NUMBERS = { lined_up: 0, same_second: 0, kept_before: 0, raw_pair: 0, not_measured: 0 };
 const page = (groups: SimilarGroup[], more: Record<string, unknown> = {}) => ({ body: { groups, total: groups.length, less_certain: NUMBERS, external: false, ...more } });
 const state = (more: Record<string, unknown> = {}) => ({ body: { state: "done", kept: 0, found: { copies: 1, shots: 0, raw_pairs: 0, bytes: 662_000_000 }, ...more } });
 
@@ -306,6 +306,16 @@ describe("the page of duplicates", () => {
     expect(first().queryByText(/^Recommended/)).toBeNull();
     expect(first().getByText("Taken within 12 seconds")).toBeTruthy();
     expect(screen.getByText(/These are not copies/)).toBeTruthy();
+  });
+
+  it("no shot is called the sharpest where sharpness was not measured", async () => {
+    const shots = group([photo("s1"), photo("s2")], { kind: "shots", reason: "imported_first", less_certain: ["not_measured"] });
+    await start([], { [SHOTS]: page([shots]) }, {}, "/duplicates/family?list=shots");
+    await screen.findByRole("button", { name: "Look at s1.jpg large" });
+    expect(first().getByText("Sharpness not measured")).toBeTruthy();
+    expect(first().queryByText("Sharpest")).toBeNull();
+    expect(first().queryByRole("radio", { name: "Sharpest" })).toBeNull();
+    expect(first().getByRole<HTMLInputElement>("radio", { name: "Largest" }).checked).toBe(true);
   });
 
   it("narrowing the list asks the server for that kind", async () => {

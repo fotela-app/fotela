@@ -48,6 +48,9 @@ pub enum Uncertain {
     SameSecond,
     KeptBefore,
     RawPair,
+    /// Of shots: which one is the sharpest is not known, as the detail of one or more of them
+    /// cannot be measured (a RAW is not).
+    NotMeasured,
 }
 
 /// Two pictures that came out as the same one, before their times are looked at. `a` < `b`.
