@@ -10,43 +10,103 @@ export type Counts = { keep: number; trash: number; stay: number; faces: number;
 export type Take = { group: SimilarGroup; pick: Pick };
 export type Plan = { takes: Take[]; asked: Partial<Record<LessCertain, number>>; leftOut: number; withoutRaw: number; counts: Counts };
 
-const missing = () => new Error("not written yet");
+const LESS_CERTAIN: readonly LessCertain[] = ["lined_up", "same_second", "kept_before", "raw_pair"];
 
-export function keyOf(_group: SimilarGroup): string {
-  throw missing();
+/** A group with other photos is another group. */
+export function keyOf(group: SimilarGroup): string {
+  return group.photos.map((photo) => photo.asset_id).sort().join(" ");
 }
 
-export function isRaw(_photo: SimilarPhoto): boolean {
-  throw missing();
+export function isRaw(photo: SimilarPhoto): boolean {
+  return photo.mime === "image/x-adobe-dng";
 }
 
-export function matchesDirectly(_group: SimilarGroup, _a: string, _b: string): boolean {
-  throw missing();
+export function matchesDirectly(group: SimilarGroup, a: string, b: string): boolean {
+  // Similar shots were all compared with the first shot.
+  if (a === b || group.kind === "shots") return true;
+  const names = (from: string, to: string) => group.photos.some((photo) => photo.asset_id === from && photo.matches?.some((match) => match.asset_id === to) === true);
+  return names(a, b) || names(b, a);
 }
 
-export function pickBy(_group: SimilarGroup, _rule: Rule): Pick | null {
-  throw missing();
+/** The photos named stay; what matches one of them directly goes. */
+function keeping(group: SimilarGroup, kept: readonly string[]): Record<string, Fate> {
+  return Object.fromEntries(
+    group.photos.map(({ asset_id }): [string, Fate] => {
+      if (kept.includes(asset_id)) return [asset_id, "keep"];
+      return [asset_id, kept.some((id) => matchesDirectly(group, id, asset_id)) ? "trash" : "stay"];
+    }),
+  );
 }
 
-export function pickOne(_group: SimilarGroup, _assetId: string): Pick {
-  throw missing();
+export function pickBy(group: SimilarGroup, rule: Rule): Pick | null {
+  if (rule === "all") return { rule, fate: Object.fromEntries(group.photos.map((photo): [string, Fate] => [photo.asset_id, "keep"])) };
+  if (rule === "raw") {
+    const raws = group.photos.filter(isRaw).map((photo) => photo.asset_id);
+    return raws.length === 0 ? null : { rule, fate: keeping(group, raws) };
+  }
+  return { rule, fate: keeping(group, [group.choices[rule]]) };
 }
 
-export function pressed(_group: SimilarGroup, _pick: Pick, _assetId: string): Pick | null {
-  throw missing();
+export function pickOne(group: SimilarGroup, assetId: string): Pick {
+  return { fate: keeping(group, [assetId]) };
 }
 
-export function countsOf(_group: SimilarGroup, _pick: Pick): Counts {
-  throw missing();
+const AFTER_PRESS: Record<Fate, Fate> = { trash: "keep", keep: "stay", stay: "trash" };
+
+/** `null` when no photo would be kept. */
+export function pressed(_group: SimilarGroup, pick: Pick, assetId: string): Pick | null {
+  const was = pick.fate[assetId];
+  if (was === undefined) return null;
+  const fate = { ...pick.fate, [assetId]: AFTER_PRESS[was] };
+  return Object.values(fate).includes("keep") ? { fate } : null;
 }
 
-export function keepOf(_group: SimilarGroup, _pick: Pick, _merge: boolean, _opId: string): KeepGroup {
-  throw missing();
+export function countsOf(group: SimilarGroup, pick: Pick): Counts {
+  const counts: Counts = { keep: 0, trash: 0, stay: 0, faces: 0, videos: 0, bytes: 0 };
+  const keptVideo = group.photos.some((photo) => photo.video && pick.fate[photo.asset_id] === "keep");
+  for (const photo of group.photos) {
+    const fate = pick.fate[photo.asset_id] ?? "stay";
+    counts[fate] += 1;
+    if (fate !== "trash") continue;
+    if (photo.named_faces > 0) counts.faces += 1;
+    if (photo.video && !keptVideo) counts.videos += 1;
+    counts.bytes += photo.bytes;
+  }
+  return counts;
+}
+
+export function keepOf(group: SimilarGroup, pick: Pick, merge: boolean, opId: string): KeepGroup {
+  const those = (fate: Fate) => group.photos.map((photo) => photo.asset_id).filter((id) => pick.fate[id] === fate);
+  const keep = those("keep");
+  const trash = those("trash");
+  // With several kept, which of them should gain what the others had would be a guess.
+  return { op_id: opId, keep, trash, merge: merge && keep.length === 1 && trash.length > 0, decided: group.decided };
 }
 
 export function planMany(
-  _groups: readonly SimilarGroup[],
-  _o: { rule: Rule; meant: "all" | LessCertain | undefined; include: ReadonlySet<LessCertain>; hand: ReadonlyMap<string, string> },
+  groups: readonly SimilarGroup[],
+  o: { rule: Rule; meant: "all" | LessCertain | undefined; include: ReadonlySet<LessCertain>; hand: ReadonlyMap<string, string> },
 ): Plan {
-  throw missing();
+  const plan: Plan = { takes: [], asked: {}, leftOut: 0, withoutRaw: 0, counts: { keep: 0, trash: 0, stay: 0, faces: 0, videos: 0, bytes: 0 } };
+  const asks = (kind: LessCertain) => o.meant !== "all" && o.meant !== kind && !(kind === "raw_pair" && o.rule === "raw");
+  for (const group of groups) {
+    const byHand = o.hand.get(keyOf(group));
+    const pick = byHand === undefined ? pickBy(group, o.rule) : pickOne(group, byHand);
+    if (pick === null) {
+      plan.withoutRaw += 1;
+      continue;
+    }
+    const counts = countsOf(group, pick);
+    // Before the kinds are counted: including one could not bring such a group in.
+    if (counts.trash === 0 && o.rule !== "all") continue;
+    const asked = LESS_CERTAIN.filter((kind) => group.less_certain.includes(kind) && asks(kind));
+    for (const kind of asked) plan.asked[kind] = (plan.asked[kind] ?? 0) + 1;
+    if (asked.some((kind) => !o.include.has(kind))) {
+      plan.leftOut += 1;
+      continue;
+    }
+    plan.takes.push({ group, pick });
+    for (const key of Object.keys(counts) as (keyof Counts)[]) plan.counts[key] += counts[key];
+  }
+  return plan;
 }
