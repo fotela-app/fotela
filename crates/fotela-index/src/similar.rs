@@ -118,9 +118,11 @@ pub fn distinct_sets(conn: &Connection, lib: &LibraryId) -> Result<Vec<Distinct>
 /// shown these photos knows by it whether someone decided about them since.
 pub fn distinct_about(conn: &Connection, lib: &LibraryId, assets: &[String]) -> Result<u64> {
     let mut held: HashMap<(i64, String), usize> = HashMap::new();
+    // The `+` keeps SQLite on the index by asset: by library it would read every decision there is,
+    // once for each photo.
     let mut stmt = conn.prepare_cached(
         "SELECT s.seq, s.distinct_id FROM distinct_asset a JOIN distinct_set s USING (library_id, distinct_id)
-         WHERE a.library_id = ?1 AND a.asset_id = ?2",
+         WHERE +a.library_id = ?1 AND a.asset_id = ?2",
     )?;
     for asset in assets.iter().collect::<HashSet<_>>() {
         for row in stmt.query_map(params![lib.as_str(), asset], |r| Ok((r.get(0)?, r.get(1)?)))? {
@@ -323,6 +325,52 @@ mod tests {
         assert_eq!(kept(&live), [set(D1, 1, &["P1", "P2"]), set(D2, 7, &["P1", "P2"])]);
         let tables = |ix: &Index| dump(ix.conn()).unwrap().split_once("# distinct_set").unwrap().1.to_string();
         assert_eq!(tables(&live), tables(&rebuilt));
+    }
+
+    #[test]
+    fn a_decision_of_one_library_is_left_alone_by_another() {
+        let ix = library(&["P1", "P2", "P3"]);
+        let other = LibraryId::from_u128(8);
+        let c = ix.conn();
+        c.execute(
+            "INSERT INTO library (library_id, slug, name) VALUES (?1, 'other', 'Other')",
+            [other.as_str()],
+        )
+        .unwrap();
+        for id in ["Q1", "Q2"] {
+            c.execute(
+                "INSERT INTO asset (asset_id, library_id, sidecar_key, imported_at, sort_ts, captured_local)
+                 VALUES (?1, ?2, ?1 || '.json', '2026-01-01T00:00:00Z', 1000, '2020-01-01T00:00:00')",
+                params![id, other.as_str()],
+            )
+            .unwrap();
+        }
+        let there = |op: &Op| {
+            let record = Record {
+                v: 1,
+                seq: 1,
+                ts: Timestamp::from_unix_seconds(1_800_000_000),
+                actor: "user:a".into(),
+                op_id: "01JDXN00000000000000000000".into(),
+                op: op.name().into(),
+                args: op.args(),
+            };
+            apply_record(ix.conn(), &other, &record).unwrap()
+        };
+        let theirs = || distinct_sets(ix.conn(), &other).unwrap();
+        // The same id in both.
+        there(&keep(D1, &["Q1", "Q2"]));
+        let first = theirs();
+        apply(&ix, 1, &keep(D1, &["P1", "P2", "P3"]));
+        apply(&ix, 2, &keep(D1, &["P1", "P2"]));
+        apply(&ix, 3, &purge("P2"));
+        assert!(kept(&ix).is_empty());
+        assert_eq!(theirs(), first);
+        apply(&ix, 4, &keep(D1, &["P1", "P3"]));
+        there(&clear(D1));
+        assert!(theirs().is_empty());
+        assert_eq!(kept(&ix), [set(D1, 4, &["P1", "P3"])]);
+        assert_eq!(distinct_about(ix.conn(), &other, &["P1".into(), "P3".into()]).unwrap(), 0);
     }
 
     #[test]
