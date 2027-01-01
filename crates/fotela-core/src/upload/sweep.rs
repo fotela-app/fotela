@@ -160,7 +160,10 @@ impl Instance {
                         let repeat = super::earlier((id, state), (&o.id, theirs));
                         taken.insert(repeat.clone());
                         match area.remove(&lib, repeat) {
-                            Ok(()) => report.removed += 1,
+                            Ok(()) => {
+                                report.removed += 1;
+                                self.settled_uploads.borrow_mut().put(repeat, UploadOutcome::Held);
+                            }
                             Err(e) => report.problems.push(format!("upload {repeat}: cannot be removed: {e}")),
                         }
                         if repeat == id {
