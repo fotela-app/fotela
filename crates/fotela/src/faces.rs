@@ -17,7 +17,7 @@
 //! nothing the worker holds is shared.
 
 use crate::auth::Identity;
-use crate::serve::{App, Failure, Path, Query, blocking, fail_stop, only_keys};
+use crate::serve::{App, Failure, Path, Query, blocking, only_keys};
 use crate::workers::{Came, Desk, Key, Thing};
 use axum::body::Bytes;
 use axum::extract::State;
@@ -29,7 +29,7 @@ use fotela_core::faces::{
     Person, Proposal, Verdict, face_jpeg, shown_faces, this_helper,
 };
 use fotela_core::family::{Actor, member_views, readable};
-use fotela_core::{Error, IndexReader, ThumbSize, Viewer};
+use fotela_core::{IndexReader, ThumbSize, Viewer};
 use fotela_protocol::journal::{FaceBox, FaceRef};
 use fotela_protocol::{LibraryId, MemberId, Op};
 use serde::Deserialize;
@@ -112,6 +112,8 @@ pub(crate) struct Published {
 pub(crate) struct FaceDesk {
     helper: Option<FaceHelper>,
     engine: RwLock<Engine>,
+    /// Held by whoever checks the helper, or puts a model there or takes one away.
+    changing: Mutex<()>,
     published: RwLock<HashMap<LibraryId, Arc<Published>>>,
     /// Set by [`FaceDesk::changed`]; the worker takes it.
     woken: Mutex<bool>,
@@ -119,12 +121,17 @@ pub(crate) struct FaceDesk {
 }
 
 impl FaceDesk {
-    /// The helper beside the executable (or in `FOTELA_FACES_DIR`); it is
-    /// checked by [`start`], not here.
-    pub(crate) fn new() -> FaceDesk {
+    /// The helper beside the executable (or in `FOTELA_FACES_DIR`), which finds downloaded
+    /// models in `more`; it is checked by [`start`], not here.
+    pub(crate) fn new(more: &std::path::Path) -> FaceDesk {
+        FaceDesk::with(this_helper().map(|helper| helper.with_more_models(more)))
+    }
+
+    pub(crate) fn with(helper: Option<FaceHelper>) -> FaceDesk {
         FaceDesk {
-            helper: this_helper(),
+            helper,
             engine: RwLock::new(Engine::Checking),
+            changing: Mutex::new(()),
             published: RwLock::new(HashMap::new()),
             woken: Mutex::new(false),
             wake: Condvar::new(),
@@ -142,7 +149,56 @@ impl FaceDesk {
     }
 
     fn set_engine(&self, engine: Engine) {
-        *self.engine.write().unwrap_or_else(|p| p.into_inner()) = engine;
+        let before = std::mem::replace(&mut *self.engine.write().unwrap_or_else(|p| p.into_inner()), engine);
+        // Its helper holds the plans of models that may not be used any more: the memory goes now.
+        if let Engine::Ready(before) = before {
+            before.rest();
+        }
+    }
+
+    pub(crate) fn changing(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.changing.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Whether the check at the start has not ended yet.
+    pub(crate) fn is_checking(&self) -> bool {
+        matches!(self.engine(), Engine::Checking)
+    }
+
+    /// Whether `model`'s file is beside the helper, so that nothing here put it there.
+    pub(crate) fn ships(&self, model: FaceModel) -> bool {
+        self.helper.as_ref().is_some_and(|h| h.ships(model))
+    }
+
+    /// Whether the helper could use another model if its file were there.
+    pub(crate) fn takes_models(&self) -> bool {
+        self.helper.as_ref().is_some_and(|h| h.program().is_file())
+            && matches!(self.engine(), Engine::Checking | Engine::Ready(_))
+    }
+
+    /// Checks the models there are now while the ones in use go on, and uses those that pass;
+    /// says whether `model` did. The caller holds [`FaceDesk::changing`].
+    pub(crate) fn take_up(&self, model: FaceModel) -> Result<(), String> {
+        let helper = self.helper.as_ref().ok_or("there is no folder to look for fotela-faces in")?;
+        let engine = helper.works()?;
+        if engine.version(model).is_none() {
+            return Err(helper
+                .check(model)
+                .err()
+                .unwrap_or_else(|| "it passed only when asked again".into()));
+        }
+        self.set_engine(Engine::Ready(Arc::new(engine)));
+        self.changed();
+        Ok(())
+    }
+
+    /// Stops using `model`, whose file is gone. The caller holds [`FaceDesk::changing`].
+    pub(crate) fn give_up(&self, model: FaceModel) {
+        if let Engine::Ready(engine) = self.engine() {
+            let others = engine.models().iter().filter(|(m, _)| *m != model).cloned().collect();
+            self.set_engine(Engine::Ready(Arc::new(engine.helper().checked_before(others))));
+        }
+        self.changed();
     }
 
     /// Why the helper beside fotela cannot use `model`, for people; `None` when it can: it passed its
@@ -154,14 +210,12 @@ impl FaceDesk {
             Engine::Ready(engine) if engine.version(model).is_some() => None,
             Engine::Off(Off::NoHelper) => Some("The face helper that comes with fotela is not beside it."),
             _ if no_helper => Some("The face helper that comes with fotela is not beside it."),
-            _ if missing() => Some("Its model file is not beside the face helper."),
+            _ if missing() => Some("Its model file is not on this server."),
             Engine::Checking => None,
             Engine::Off(Off::Check) if model != FaceModel::SFace => {
-                Some("Faces are off: sface, which every model needs, did not pass its check at start-up.")
+                Some("Faces are off: sface, which every model needs, did not pass its check.")
             }
-            Engine::Ready(_) | Engine::Off(Off::Check) => {
-                Some("It did not find the known faces correctly when it was checked at start-up.")
-            }
+            Engine::Ready(_) | Engine::Off(Off::Check) => Some("It did not find the known faces correctly when it was checked."),
             Engine::Off(Off::Failing) => {
                 Some("The face helper failed on photo after photo; it is checked again within ten minutes.")
             }
@@ -170,6 +224,12 @@ impl FaceDesk {
 
     fn published(&self, lib: &LibraryId) -> Option<Arc<Published>> {
         self.published.read().unwrap_or_else(|p| p.into_inner()).get(lib).cloned()
+    }
+
+    /// Photos looked at under `model`, of how many, and whether more are; `usable`: it can look.
+    pub(crate) fn progress(&self, lib: &LibraryId, model: &str, usable: bool) -> (u64, u64, bool) {
+        let published = self.published(lib).filter(|p| usable && p.model.name() == model);
+        published.map_or((0, 0, usable), |p| (p.done, p.total, p.running))
     }
 
     fn publish(&self, lib: &LibraryId, published: Option<Published>) {
@@ -200,7 +260,7 @@ impl FaceDesk {
 
 /// Why `model` cannot be used, for people; `None` when it can. With photo workers it is theirs, and
 /// while none was reached yet it is taken to be there.
-fn unavailable(app: &App, model: FaceModel) -> Option<&'static str> {
+pub(crate) fn unavailable(app: &App, model: FaceModel) -> Option<&'static str> {
     if !app.workers.are_set_up() {
         return app.faces.unavailable(model);
     }
@@ -210,7 +270,7 @@ fn unavailable(app: &App, model: FaceModel) -> Option<&'static str> {
 
 /// The model a library's record names; `sface` when none does, `None` for
 /// one this build does not know.
-fn model_of(recorded: Option<&str>) -> Option<FaceModel> {
+pub(crate) fn model_of(recorded: Option<&str>) -> Option<FaceModel> {
     let name = recorded.unwrap_or(FaceModel::SFace.name());
     FaceModel::ALL.into_iter().find(|m| m.name() == name)
 }
@@ -218,6 +278,7 @@ fn model_of(recorded: Option<&str>) -> Option<FaceModel> {
 /// Starts the worker: the helper's check first, then the libraries.
 pub(crate) fn start(app: Arc<App>) {
     let spawned = std::thread::Builder::new().name("faces".into()).spawn(move || {
+        app.face_models.open();
         let mut worker = Worker::default();
         loop {
             worker.turn(&app);
@@ -595,6 +656,7 @@ impl Library {
 
 /// Runs the helper's check, and says what it found.
 fn check(desk: &FaceDesk) {
+    let _changing = desk.changing();
     let checked = match &desk.helper {
         None => Err((Off::NoHelper, "there is no folder to look for fotela-faces in".to_owned())),
         Some(helper) => helper.works().map_err(|why| (Off::Check, why)),
@@ -1229,9 +1291,10 @@ async fn cut_face(
     Ok((common, [(header::CONTENT_TYPE, "image/jpeg")], jpeg).into_response())
 }
 
-/// `POST /api/admin/libraries/{slug}/faces` `{"enabled"?, "model"?}`: turn faces on or off and
-/// choose the model, by recording `faces.enable` and `faces.model` where they change. A model this
-/// server cannot use is refused, and so is turning faces on with one.
+/// `POST /api/admin/libraries/{slug}/faces` `{"enabled"}`: turn faces on or off, by recording
+/// `faces.enable` where it changes. A library turned on uses the server's model
+/// ([`crate::face_models`]), recorded with it where its own is another; with one this server cannot
+/// use, turning on is refused.
 pub(crate) async fn set(
     State(app): State<Arc<App>>,
     Extension(identity): Extension<Identity>,
@@ -1241,58 +1304,40 @@ pub(crate) async fn set(
     let bad = |m: String| Failure(StatusCode::BAD_REQUEST, m.into());
     let value: serde_json::Value = serde_json::from_slice(&body).map_err(|e| bad(format!("the body is not JSON: {e}")))?;
     let object = value.as_object().ok_or_else(|| bad("the body is not a JSON object".into()))?;
-    only_keys(object, &["enabled", "model"]).map_err(bad)?;
-    let enabled = match object.get("enabled") {
-        None => None,
-        Some(serde_json::Value::Bool(b)) => Some(*b),
-        Some(_) => return Err(bad("\"enabled\" is not true or false".into())),
-    };
-    let model = match object.get("model") {
-        None => None,
-        Some(serde_json::Value::String(name)) => Some(
-            FaceModel::ALL
-                .into_iter()
-                .find(|m| m.name() == name)
-                .ok_or_else(|| bad(format!("{name:?} is not a face model: sface or edgeface")))?,
-        ),
-        Some(_) => return Err(bad("\"model\" is not a string".into())),
+    only_keys(object, &["enabled"]).map_err(bad)?;
+    let Some(enabled) = object.get("enabled").and_then(|v| v.as_bool()) else {
+        return Err(bad("\"enabled\" is not true or false".into()));
     };
     let lib = library_of(&app, &slug)?;
-    let s = slug.clone();
-    let settings = blocking(&app, move |v| v.face_settings(&s)).await?;
-    let will_be_on = enabled.unwrap_or(settings.enabled);
-    let will_use = model.or_else(|| model_of(settings.model.as_deref()));
-    if let Some(m) = model
-        && let Some(why) = unavailable(&app, m)
-    {
-        return Err(bad(format!("{} cannot be used on this server: {}", m.name(), clause(why))));
-    }
-    if will_be_on {
-        let why = match will_use {
-            None => Some("This server does not know the library's face model."),
-            Some(m) => unavailable(&app, m),
-        };
-        if let Some(why) = why {
-            return Err(bad(format!("faces cannot be turned on: {}", clause(why))));
+    let turned = app.clone();
+    let (s, actor) = (slug.clone(), identity.actor());
+    let done = tokio::task::spawn_blocking(move || {
+        // No model is chosen for the server, and none deleted, between reading which and using it.
+        let _changing = turned.faces.changing();
+        let settings = turned.viewer.face_settings(&s)?;
+        if settings.enabled == enabled {
+            return Ok(());
         }
-    }
-    let mut ops = Vec::new();
-    if let Some(m) = model.filter(|m| settings.model.as_deref().unwrap_or(FaceModel::SFace.name()) != m.name()) {
-        ops.push(Op::FacesModel { model: m.name().into() });
-    }
-    if enabled.is_some_and(|e| e != settings.enabled) {
-        ops.push(Op::FacesEnable { value: will_be_on });
-    }
-    let actor = identity.actor();
-    for op in ops {
-        let writer = app.writer.clone();
-        let (slug, actor) = (slug.clone(), actor.clone());
-        match tokio::task::spawn_blocking(move || writer.submit(&slug, op, None, &actor)).await {
-            Ok(Ok(_)) => {}
-            Ok(Err(Error::Rejected(message))) => return Err(bad(message)),
-            Ok(Err(e)) => return Err(fail_stop(&app, &e)),
-            Err(_) => return Err(Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into())),
+        if enabled {
+            let own = settings.model.as_deref().unwrap_or(FaceModel::SFace.name());
+            let of_server = crate::face_models::of_server(&turned)?.unwrap_or_else(|| own.to_owned());
+            let why = match model_of(Some(&of_server)) {
+                None => Some("This server does not know the library's face model."),
+                Some(m) => unavailable(&turned, m),
+            };
+            if let Some(why) = why {
+                let why = format!("faces cannot be turned on: {}", clause(why));
+                return Err(Failure(StatusCode::BAD_REQUEST, why.into()));
+            }
+            if own != of_server {
+                crate::face_models::record(&turned, &s, Op::FacesModel { model: of_server }, &actor)?;
+            }
         }
+        crate::face_models::record(&turned, &s, Op::FacesEnable { value: enabled }, &actor)
+    });
+    match done.await {
+        Ok(changed) => changed?,
+        Err(_) => return Err(Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into())),
     }
     app.faces.changed();
     let now = Now::read(&app, &slug, &lib).await?;
@@ -1300,7 +1345,7 @@ pub(crate) async fn set(
 }
 
 /// A sentence as the end of an error message: lower case first, no full stop.
-fn clause(sentence: &str) -> String {
+pub(crate) fn clause(sentence: &str) -> String {
     let mut chars = sentence.trim_end_matches('.').chars();
     chars
         .next()

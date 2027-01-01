@@ -143,6 +143,8 @@ pub enum Fixable {
     Backup,
     /// The search model, its packs and a paired helper.
     Search,
+    /// The face model: which one, and its download and deletion.
+    Faces,
     /// Place names: whether the border file is there.
     Places,
     /// Everything that names a folder of the server: watched folders,
@@ -156,10 +158,11 @@ pub enum Fixable {
 }
 
 impl Fixable {
-    pub const ALL: [Fixable; 7] = [
+    pub const ALL: [Fixable; 8] = [
         Fixable::Listen,
         Fixable::Backup,
         Fixable::Search,
+        Fixable::Faces,
         Fixable::Places,
         Fixable::Folders,
         Fixable::Libraries,
@@ -172,6 +175,7 @@ impl Fixable {
             Fixable::Listen => "listen",
             Fixable::Backup => "backup",
             Fixable::Search => "search",
+            Fixable::Faces => "faces",
             Fixable::Places => "places",
             Fixable::Folders => "folders",
             Fixable::Libraries => "libraries",
@@ -994,7 +998,16 @@ mod tests {
         let all = read("[fixed]\nsettings = [\"all\"]\n").unwrap();
         assert_eq!(
             all.names(),
-            ["listen", "backup", "search", "places", "folders", "libraries", "computer"]
+            [
+                "listen",
+                "backup",
+                "search",
+                "faces",
+                "places",
+                "folders",
+                "libraries",
+                "computer"
+            ]
         );
         // A flag of `serve` is the way past a file that cannot be read, when it fixes nothing.
         assert_eq!(read("[serve\n").unwrap(), FixedSettings::default());

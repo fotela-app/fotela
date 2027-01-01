@@ -311,7 +311,13 @@ fn a_reader_cannot_change_faces_and_only_an_administrator_turns_them_on() {
         "{}",
         text(&reply)
     );
-    for bad in [r#"{"enabled": "yes"}"#, r#"{"model": "arcface"}"#, r#"{"enable": true}"#] {
+    for bad in [
+        r#"{"enabled": "yes"}"#,
+        // The model is the server's, not a library's.
+        r#"{"enabled": false, "model": "sface"}"#,
+        r#"{"enable": true}"#,
+        "{}",
+    ] {
         let reply = server.post("/api/admin/libraries/family/faces", bad, &with(&who.admin));
         assert_eq!(reply.status, 400, "{bad}: {}", text(&reply));
     }
@@ -554,12 +560,9 @@ fn faces_are_found_in_the_background_and_one_answer_suggests_the_same_person_on_
         .version(fotela_media::faces::FaceModel::EdgeFace)
         .is_some();
     if edgeface {
-        let changed = server.post(
-            "/api/admin/libraries/family/faces",
-            r#"{"model": "edgeface"}"#,
-            &with(&who.admin),
-        );
+        let changed = server.post("/api/admin/faces/model", r#"{"model": "edgeface"}"#, &with(&who.admin));
         assert_eq!(changed.status, 200, "{}", text(&changed));
+        assert_eq!(changed.json()["model"], "edgeface", "{}", text(&changed));
         wait_for_finding(&server, &who.owner, "edgeface");
         for asset in [&w2004, &w2018] {
             let faces = faces_of(&server, &who.owner, asset);
