@@ -75,11 +75,20 @@ impl PlaceName {
             .unwrap_or(&self.name)
             .to_lowercase()
     }
+
+    /// Everything it is called. A sight is often listed under one name only, in any language.
+    fn all(&self) -> impl Iterator<Item = String> {
+        [Some(&self.name), self.en.as_ref(), self.zh.as_ref()]
+            .into_iter()
+            .flatten()
+            .filter(|name| !name.is_empty())
+            .map(|name| name.to_lowercase())
+    }
 }
 
 /// From the nearest thing out. Of the town, the region and the country, one that is called as one
-/// before it is left out; a landmark called as any of them is left out, and so is a sight called
-/// as any of the rest, so that an app that knows neither still has the town.
+/// before it is left out; a landmark called as any of them in any language is left out, and so is a
+/// sight called as any of the rest, so that an app that knows neither still has the town.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct Place {
     /// A sight within 30 m: the photo was taken near it.
@@ -103,10 +112,15 @@ impl Place {
         let mut said: HashSet<String> = [&place.town, &place.region, &place.country]
             .into_iter()
             .flatten()
-            .map(PlaceName::called)
+            .flat_map(PlaceName::all)
             .collect();
-        place.landmark = landmark.filter(|n| said.insert(n.called()));
-        place.near = near.filter(|n| said.insert(n.called()));
+        let mut says_more = |n: &PlaceName| {
+            let new = n.all().all(|name| !said.contains(&name));
+            said.extend(n.all());
+            new
+        };
+        place.landmark = landmark.filter(&mut says_more);
+        place.near = near.filter(&mut says_more);
         (place != Place::default()).then_some(place)
     }
 }
@@ -382,5 +396,29 @@ impl Borders {
             ..Place::default()
         };
         Ok((place != Place::default()).then_some(place))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn name(name: &str, en: Option<&str>, zh: Option<&str>) -> PlaceName {
+        PlaceName {
+            name: name.to_owned(),
+            en: en.map(str::to_owned),
+            zh: zh.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn a_sight_called_as_the_landmark_in_another_language_is_left_out() {
+        let taj = || Some(name("ताज महल", Some("Taj Mahal"), Some("泰姬陵")));
+        for listed in ["泰姬陵", "ताज महल", "TAJ MAHAL"] {
+            let place = Place::with(None, taj(), Some(name(listed, None, None))).unwrap();
+            assert_eq!((place.near, place.landmark), (None, taj()), "{listed}");
+        }
+        let gate = || Some(name("Great Gate", None, None));
+        assert_eq!(Place::with(None, taj(), gate()).unwrap().near, gate());
     }
 }

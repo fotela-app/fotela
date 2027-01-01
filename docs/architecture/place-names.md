@@ -184,7 +184,8 @@ picks Hyde Park and not the flower bed in it.
 off by that much.
 
 What is shown leaves out a landmark called as the town, region or country, and a sight called as
-any of the rest. The town always stays, so that an app that does not know landmarks loses nothing.
+any of the rest, in any language: a sight is often listed under one name only. The town always stays,
+so that an app that does not know landmarks loses nothing.
 
 ### What is in it
 
