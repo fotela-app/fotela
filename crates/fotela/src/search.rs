@@ -1954,7 +1954,6 @@ fn standing(app: &App) -> serde_json::Value {
 }
 
 /// What can be had of a library's vectors now.
-#[allow(dead_code, reason = "similar-photos 10 asks it")]
 pub(crate) struct VectorsNow {
     /// The vectors searches are answered with; none while search cannot be used.
     pub(crate) space: Option<VectorSpace>,
@@ -1964,7 +1963,6 @@ pub(crate) struct VectorsNow {
     pub(crate) limited: Option<Limited>,
 }
 
-#[allow(dead_code, reason = "similar-photos 10 asks it")]
 pub(crate) fn vectors_now(app: &App, lib: &LibraryId) -> VectorsNow {
     let desk = &app.search;
     let none = |limited| VectorsNow {

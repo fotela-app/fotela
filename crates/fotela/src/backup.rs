@@ -197,7 +197,6 @@ impl BackupDesk {
     }
 
     /// Whether a backup runs: other work on the originals waits for it.
-    #[allow(dead_code, reason = "similar-photos 10 asks it")]
     pub(crate) fn is_running(&self) -> bool {
         self.now().running.is_some()
     }
