@@ -8,7 +8,7 @@ import {
   type RouterHistory,
 } from "@tanstack/react-router";
 import type { ReactNode } from "react";
-import { useLibraries, useShared } from "./api/queries";
+import { type LessCertain, useLibraries, useShared } from "./api/queries";
 import type { Library } from "./api/shapes";
 import { Account } from "./screens/Account";
 import { Family } from "./screens/family/Family";
@@ -17,6 +17,7 @@ import { Join } from "./screens/join/Join";
 import { Reset } from "./screens/join/Reset";
 import { Backup } from "./screens/Backup";
 import { Address } from "./screens/console/Address";
+import { Duplicates as DuplicatesSettings } from "./screens/console/Duplicates";
 import { Imports } from "./screens/console/Imports";
 import { LastImport } from "./screens/console/LastImport";
 import { Libraries } from "./screens/console/Libraries";
@@ -33,6 +34,8 @@ import { Person } from "./screens/Person";
 import { Review } from "./screens/Review";
 import { Shared } from "./screens/Shared";
 import { SharedAlbum } from "./screens/SharedAlbum";
+import { Duplicates } from "./screens/Duplicates";
+import { KeptGroups } from "./screens/KeptGroups";
 import { Favourites } from "./screens/Favourites";
 import { Tag, tagSearch } from "./screens/Tag";
 import { Tags } from "./screens/Tags";
@@ -274,6 +277,39 @@ const tagAssetRoute = createRoute({
   },
 });
 
+const LESS_CERTAIN: readonly LessCertain[] = ["lined_up", "same_second", "kept_before", "raw_pair"];
+
+/** `?list=shots`: the similar shots; `?only=`: the copies of one kind. */
+function duplicatesSearch(search: Record<string, unknown>): { list?: "shots"; only?: LessCertain } {
+  if (search["list"] === "shots") return { list: "shots" };
+  const only = LESS_CERTAIN.find((one) => one === search["only"]);
+  return only === undefined ? {} : { only };
+}
+
+// Who may only look at a library decides nothing in it, and the server answers them none of this.
+const duplicatesRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/duplicates/$slug",
+  validateSearch: duplicatesSearch,
+  component: function DuplicatesPage() {
+    const { slug } = duplicatesRoute.useParams();
+    const { list, only } = duplicatesRoute.useSearch();
+    return (
+      <LibraryGate slug={slug}>
+        {(library) => (library.level === "reader" ? <NotFound /> : <Duplicates library={library} kind={list ?? "copies"} only={only} />)}
+      </LibraryGate>
+    );
+  },
+});
+const keptGroupsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/duplicates/$slug/kept",
+  component: function KeptGroupsPage() {
+    const { slug } = keptGroupsRoute.useParams();
+    return <LibraryGate slug={slug}>{(library) => (library.level === "reader" ? <NotFound /> : <KeptGroups library={library} />)}</LibraryGate>;
+  },
+});
+
 const trashRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/trash/$slug",
@@ -339,6 +375,7 @@ const adminSections = new Map([
   ["libraries", Libraries],
   ["imports", Imports],
   ["search", Search],
+  ["duplicates", DuplicatesSettings],
   ["places", Places],
   ["backup", Backup],
   ["maintenance", Maintenance],
@@ -406,6 +443,8 @@ const routeTree = rootRoute.addChildren([
   tagsRoute,
   tagRoute.addChildren([tagAssetRoute]),
   noDateRoute.addChildren([noDateAssetRoute]),
+  duplicatesRoute,
+  keptGroupsRoute,
   trashRoute.addChildren([trashAssetRoute]),
   settingsRoute,
   adminRoute,

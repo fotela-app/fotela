@@ -51,7 +51,7 @@ use tokio::sync::Semaphore;
 
 /// The page's own addresses: its router decides in the browser what each of
 /// them shows, so all are answered with the one document.
-pub(crate) const PAGE_PATHS: [&str; 34] = [
+pub(crate) const PAGE_PATHS: [&str; 36] = [
     "/",
     "/welcome",
     "/login",
@@ -72,6 +72,8 @@ pub(crate) const PAGE_PATHS: [&str; 34] = [
     "/faces/{slug}",
     "/no-date/{slug}",
     "/no-date/{slug}/{asset_id}",
+    "/duplicates/{slug}",
+    "/duplicates/{slug}/kept",
     "/trash/{slug}",
     "/trash/{slug}/{asset_id}",
     "/settings/{section}",

@@ -5,7 +5,7 @@ import { ErrorText } from "../shell/ErrorText";
 import { Button, Dialog } from "../ui";
 
 // Every address of the page that names a library second (`/{area}/{slug}…`, as in `paths.json`).
-export const libraryAreas = new Set(["photos", "favorites", "no-date", "albums", "people", "faces", "tags", "tag", "trash"]);
+export const libraryAreas = new Set(["photos", "favorites", "no-date", "albums", "people", "faces", "tags", "tag", "duplicates", "trash"]);
 
 type Props =
   | { kind: "library"; slug: string; name: string; onClose: () => void }

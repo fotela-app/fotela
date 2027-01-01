@@ -73,9 +73,15 @@ import {
   searchModel,
   searchPage,
   searchState,
+  similarAnswer,
+  similarCleared,
+  similarKept,
+  similarPage,
+  similarSettings,
+  similarState,
   type CollectAnswer,
 } from "./shapes.ts";
-import type { DeviceCode, SignInStart, SignInWaited, Item, JobKind, Jobs, Months, Session, Submitted, TimelinePage, TrashPage, WatchState } from "./shapes.ts";
+import type { DeviceCode, SignInStart, SignInWaited, Item, JobKind, Jobs, Months, Session, SimilarAnswer, SimilarPage, SimilarState, Submitted, TimelinePage, TrashPage, WatchState } from "./shapes.ts";
 
 export function createQueryClient(): QueryClient {
   const client: QueryClient = new QueryClient({
@@ -1255,10 +1261,10 @@ export function useRestore(slug: string) {
 }
 
 /** After a change to `slug`: what a reload would show. Invalidates ["timeline", slug], ["collection", slug],
- *  ["albums", slug], ["tags", slug], ["trash", slug], ["faces", slug], ["libraries"] and every ["asset", …]. */
+ *  ["albums", slug], ["tags", slug], ["trash", slug], ["faces", slug], ["similar", slug], ["libraries"] and every ["asset", …]. */
 export async function refreshAfterChange(client: QueryClient, slug: string): Promise<void> {
   await Promise.all(
-    [["timeline", slug], ["collection", slug], ["albums", slug], ["tags", slug], ["trash", slug], ["faces", slug], ["libraries"], ["asset"]].map(
+    [["timeline", slug], ["collection", slug], ["albums", slug], ["tags", slug], ["trash", slug], ["faces", slug], ["similar", slug], ["libraries"], ["asset"]].map(
       (queryKey) => client.invalidateQueries({ queryKey }),
     ),
   );
@@ -1580,5 +1586,96 @@ export function useStopMoving() {
     gcTime: 0,
     mutationFn: () => sendJson("POST", "/api/admin/migrate/stop", {}, null),
     onSettled: () => client.invalidateQueries({ queryKey: ["admin", "migrate"] }),
+  });
+}
+
+// ---- similar photos -----------------------------------------------------------
+
+export type SimilarKind = "copies" | "shots";
+export type LessCertain = "lined_up" | "same_second" | "kept_before" | "raw_pair";
+
+const similarPath = (slug: string) => `/api/v1/libraries/${enc(slug)}/similar`;
+
+/** Whether what it says may be other in a moment. */
+const isGoingOn = (state: SimilarState) => state.state === "looking" || state.state === "waiting";
+
+/** How far a library is; with `poll` read again while photos are looked at or wait. */
+export function useSimilarState(slug: string, { enabled = true, poll = false }: Options & { poll?: boolean } = {}) {
+  return useQuery({
+    queryKey: ["similar", slug, "state"],
+    enabled,
+    queryFn: () => getJson(`${similarPath(slug)}/state`, similarState),
+    refetchInterval: ({ state: { data } }) => (poll && data !== undefined && isGoingOn(data) ? 3000 : false),
+  });
+}
+
+/** Up to `limit` groups after the place `after`. */
+export function readSimilarPage(slug: string, kind: SimilarKind, only: LessCertain | undefined, after: string | undefined, limit: number): Promise<SimilarPage> {
+  const query = new URLSearchParams({ kind, limit: String(limit) });
+  if (only !== undefined) query.set("only", only);
+  if (after !== undefined) query.set("after", after);
+  return getJson(`${similarPath(slug)}?${query.toString()}`, similarPage);
+}
+
+/** The groups there is something to decide about, 50 at a time, the newest import first. */
+export function useSimilarGroups(slug: string, kind: SimilarKind, only?: LessCertain, { enabled = true }: Options = {}) {
+  return useInfiniteQuery({
+    queryKey: ["similar", slug, "groups", kind, only ?? ""],
+    enabled,
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) => readSimilarPage(slug, kind, only, pageParam, 50),
+    getNextPageParam: (page) => page.next,
+  });
+}
+
+/** One group settled. `decided` is the group's own: the server refuses one that was decided about since. */
+export type KeepGroup = { op_id: string; keep: string[]; trash: string[]; merge: boolean; decided: number };
+
+/** Settles 1 to 200 groups. Sent again with the same `op_id`s, it does nothing twice. */
+export function keepSimilar(slug: string, groups: KeepGroup[]): Promise<SimilarAnswer> {
+  return sendJson("POST", `${similarPath(slug)}/keep`, { groups }, similarAnswer) as Promise<SimilarAnswer>;
+}
+
+/** The groups of which every photo was kept, the newest decision first. */
+export function useSimilarKept(slug: string, { enabled = true }: Options = {}) {
+  return useInfiniteQuery({
+    queryKey: ["similar", slug, "kept"],
+    enabled,
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) => {
+      const after = pageParam === undefined ? "" : `&after=${enc(pageParam)}`;
+      return getJson(`${similarPath(slug)}/kept?limit=50${after}`, similarKept);
+    },
+    getNextPageParam: (page) => page.next,
+  });
+}
+
+/** Takes decisions back, so that their groups are asked about again. */
+export function useClearKept(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (what: { ids: string[] } | { all: true }) => sendJson("POST", `${similarPath(slug)}/kept/clear`, what, similarCleared),
+    onSettled: () => client.invalidateQueries({ queryKey: ["similar", slug] }),
+  });
+}
+
+/** The administrator's view; with `follow` read again while a library is looked at or waits. */
+export function useSimilarSettings({ enabled = true, follow = false }: Options & { follow?: boolean } = {}) {
+  return useQuery({
+    queryKey: ["admin", "similar"],
+    enabled,
+    queryFn: () => getJson("/api/admin/similar", similarSettings),
+    refetchInterval: ({ state: { data } }) => (follow && data?.libraries.some((one) => isGoingOn(one.state)) === true ? 5000 : false),
+  });
+}
+
+export function useSetSimilar() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (change: { on?: boolean; speed?: string; external?: boolean }) => sendJson("POST", "/api/admin/similar", change, similarSettings),
+    onSuccess: (answer) => {
+      if (answer !== null) client.setQueryData(["admin", "similar"], answer);
+      return client.invalidateQueries({ queryKey: ["similar"] });
+    },
   });
 }

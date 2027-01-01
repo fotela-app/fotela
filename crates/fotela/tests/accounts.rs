@@ -1892,6 +1892,8 @@ fn what_each_route_needs_is_exactly_this() {
         "GET /faces/{slug} nothing from page body empty",
         "GET /no-date/{slug} nothing from page body empty",
         "GET /no-date/{slug}/{asset_id} nothing from page body empty",
+        "GET /duplicates/{slug} nothing from page body empty",
+        "GET /duplicates/{slug}/kept nothing from page body empty",
         "GET /trash/{slug} nothing from page body empty",
         "GET /trash/{slug}/{asset_id} nothing from page body empty",
         "GET /settings/{section} nothing from page body empty",

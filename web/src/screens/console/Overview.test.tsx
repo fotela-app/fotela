@@ -163,6 +163,7 @@ describe("the rest of the page", () => {
       "/admin/libraries",
       "/admin/imports",
       "/admin/search",
+      "/admin/duplicates",
       "/admin/places",
       "/admin/backup",
       "/admin/maintenance",

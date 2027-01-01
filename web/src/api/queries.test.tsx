@@ -8,6 +8,7 @@ import {
   createQueryClient,
   filterQuery,
   listenForFocus,
+  refreshAfterChange,
   jobEnded,
   useApplyZone,
   useChangeWatch,
@@ -24,6 +25,8 @@ import {
   useRestore,
   useSession,
   useSetUp,
+  useSimilarGroups,
+  useSimilarState,
   useTimeline,
 } from "./queries.ts";
 
@@ -549,5 +552,54 @@ describe("a change to the watched folders", () => {
       ["/api/admin/watch/change", { dir: "/d", delete_after_import: false }],
       ["/api/admin/watch/remove", { dir: "/d" }],
     ]);
+  });
+});
+
+describe("similar photos", () => {
+  const looking = { state: "looking", step: "comparing", progress: { done: 1, total: 4, passed_over: 0 }, kept: 0 };
+
+  it("say how far they are again while they are looked at or wait, and no more once all were", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      let now: unknown = looking;
+      const calls = serve(() => json(now));
+      const { wrapper } = setup();
+      const { result } = renderHook(() => useSimilarState("family", { poll: true }), { wrapper });
+      // Intervals are fake, and waitFor checks on one: the answers are let in by a real timeout.
+      const pass = (ms: number) =>
+        act(async () => {
+          await vi.advanceTimersByTimeAsync(ms);
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        });
+      await pass(0);
+      expect(calls).toEqual(["GET /api/v1/libraries/family/similar/state"]);
+      now = { state: "waiting", waiting: { reason: "backup" }, kept: 0 };
+      await pass(3100);
+      expect(result.current.data?.state).toBe("waiting");
+      now = { state: "done", kept: 2, last_looked: "2026-12-31T14:05:00Z" };
+      await pass(3100);
+      expect(result.current.data?.state).toBe("done");
+      expect(calls).toHaveLength(3);
+      await pass(20_000);
+      expect(calls).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("are read 50 groups at a time from the place the last answer gave, and again after a change to the library", async () => {
+    const none = { lined_up: 0, same_second: 0, kept_before: 0, raw_pair: 0 };
+    const calls = serve((path) => json({ groups: [], total: 60, less_certain: none, external: false, ...(path.includes("after=") ? {} : { next: "n/1" }) }));
+    const { client, wrapper } = setup();
+    const { result } = renderHook(() => useSimilarGroups("family", "copies", "lined_up"), { wrapper });
+    await waitFor(() => expect(result.current.hasNextPage).toBe(true));
+    await act(async () => {
+      await result.current.fetchNextPage();
+    });
+    const pages = ["GET /api/v1/libraries/family/similar?kind=copies&limit=50&only=lined_up", "GET /api/v1/libraries/family/similar?kind=copies&limit=50&only=lined_up&after=n%2F1"];
+    await waitFor(() => expect(result.current.hasNextPage).toBe(false));
+    expect(calls).toEqual(pages);
+    await act(() => refreshAfterChange(client, "family"));
+    expect(calls).toEqual([...pages, ...pages]);
   });
 });
