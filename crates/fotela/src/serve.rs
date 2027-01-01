@@ -212,6 +212,8 @@ pub(crate) struct App {
     pub(crate) search: crate::search::SearchDesk,
     /// Place names: the border files, the download as it goes, and what the worker has left.
     pub(crate) places: crate::places::PlacesDesk,
+    /// Landmarks: the same of the landmark files.
+    pub(crate) landmarks: crate::places::PlacesDesk,
     /// Similar photos: what the worker last found in each library.
     pub(crate) similar: crate::similar::SimilarDesk,
     /// The photo workers of `config.toml`, and what the photos lack.
@@ -229,6 +231,14 @@ pub(crate) struct App {
 }
 
 impl App {
+    /// The desk of place names, or of landmarks.
+    pub(crate) fn desk(&self, looked: fotela_core::Looked) -> &crate::places::PlacesDesk {
+        match looked {
+            fotela_core::Looked::Places => &self.places,
+            fotela_core::Looked::Landmarks => &self.landmarks,
+        }
+    }
+
     /// Whether the log must name no library, file, person or search: the data directory is
     /// encrypted, and the log is not.
     pub(crate) fn names_nothing(&self) -> bool {
@@ -1821,6 +1831,33 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
             entry("POST", "/api/admin/places/off", Administrator, post(crate::places::off)),
         ),
         fixed_by(
+            Fixable::Places,
+            entry(
+                "POST",
+                "/api/admin/places/landmarks/on",
+                Administrator,
+                post(crate::places::landmarks_on),
+            ),
+        ),
+        fixed_by(
+            Fixable::Places,
+            entry(
+                "POST",
+                "/api/admin/places/landmarks/cancel",
+                Administrator,
+                post(crate::places::landmarks_cancel),
+            ),
+        ),
+        fixed_by(
+            Fixable::Places,
+            entry(
+                "POST",
+                "/api/admin/places/landmarks/off",
+                Administrator,
+                post(crate::places::landmarks_off),
+            ),
+        ),
+        fixed_by(
             Fixable::Listen,
             entry("POST", "/api/admin/listen", Administrator, post(crate::listening::change)),
         ),
@@ -2413,7 +2450,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
         )))
     };
     let search_folder = instance.search_folder();
-    let places_folder = instance.places_folder();
+    let (places_folder, landmarks_folder) = (instance.places_folder(), instance.landmarks_folder());
     let face_models_folder = instance.face_models_folder();
     let search_helper = instance.search_helper_settings().map_err(std::io::Error::other)?;
     let workers = crate::workers::Workers::new(instance.worker_settings().map_err(std::io::Error::other)?, instance.tuning());
@@ -2533,7 +2570,8 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             faces: crate::faces::FaceDesk::new(face_models_folder.for_helper()),
             face_models: crate::face_models::ModelsDesk::new(face_models_folder),
             search: crate::search::SearchDesk::new(search_folder, search_helper).beside_workers(workers.are_set_up()),
-            places: crate::places::PlacesDesk::new(places_folder),
+            places: crate::places::PlacesDesk::new(fotela_core::Looked::Places, places_folder),
+            landmarks: crate::places::PlacesDesk::new(fotela_core::Looked::Landmarks, landmarks_folder),
             similar: Default::default(),
             workers,
             folder_dialog: Default::default(),
@@ -2544,6 +2582,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
         let _ = app_later.set(Arc::downgrade(&app));
         // Before anything is served: no answer says place names are off while they are on.
         app.places.open(&app.viewer);
+        app.landmarks.open(&app.viewer);
         upload::sweep_every(app.writer.clone(), sweep_every_ms);
         invitations::tidy_every(app.clone(), sweep_every_ms);
         crate::resources::sample_every(app.clone());
@@ -2571,7 +2610,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
         // After the server answers: the helper's check takes about a second.
         crate::faces::start(app.clone());
         crate::search::start(app.clone());
-        crate::places::start(app.clone());
+        crate::places::start(&app);
         crate::similar::start(app.clone());
         crate::workers::start(&app);
         crate::moving::go_on(app.clone());
@@ -2863,10 +2902,10 @@ pub(crate) mod tests {
             Library::built(accounts, false, None, Some(search), None, None)
         }
 
-        /// As [`Library::new`], knowing the border file `known`, which `fetch` downloads. The
-        /// worker of place names is not started.
-        pub(crate) fn placing(accounts: Vec<Person>, known: fotela_core::PlacesFile, fetch: crate::places::Fetch) -> Self {
-            Library::built(accounts, false, None, None, Some((known, fetch)), None)
+        /// As [`Library::new`], knowing the border file and the landmark file `known`, each with
+        /// what downloads it. The workers of place names are not started.
+        pub(crate) fn placing(accounts: Vec<Person>, known: [(fotela_core::PlacesFile, crate::places::Fetch); 2]) -> Self {
+            Library::built(accounts, false, None, None, Some(known), None)
         }
 
         /// As [`Library::new`], with this face helper and download. The face worker is not started.
@@ -2881,7 +2920,7 @@ pub(crate) mod tests {
             no_login: bool,
             backup_tool: Option<PathBuf>,
             mut search: Option<Searching>,
-            places: Option<(fotela_core::PlacesFile, crate::places::Fetch)>,
+            places: Option<[(fotela_core::PlacesFile, crate::places::Fetch); 2]>,
             facing: Option<Facing>,
         ) -> Self {
             let left = search.as_mut().and_then(|s| s.left.take());
@@ -2937,7 +2976,7 @@ pub(crate) mod tests {
             let tool = fotela_core::backup::included(backup_tool.as_deref());
             let (backup, _) = crate::backup::BackupDesk::new(&inst, libraries.clone(), jobs.clone(), tool, backup_tool);
             let search_folder = inst.search_folder();
-            let places_folder = inst.places_folder();
+            let (places_folder, landmarks_folder) = (inst.places_folder(), inst.landmarks_folder());
             let face_models_folder = inst.face_models_folder();
             let more = face_models_folder.for_helper().to_owned();
             let (faces, face_models) = match facing {
@@ -2955,10 +2994,12 @@ pub(crate) mod tests {
                 }
             };
             // Nothing is downloaded by a test that does not bring its own download.
-            let (known, fetch) = places.unwrap_or_else(|| {
-                let none: crate::places::Fetch =
-                    Box::new(|_, _, _| Err(fotela_core::InstallError::Failed("no download in this test".into())));
-                (fotela_core::known_places(), none)
+            let [borders, landmarks] = places.unwrap_or_else(|| {
+                [fotela_core::known_places(), fotela_core::known_landmarks()].map(|known| {
+                    let none: crate::places::Fetch =
+                        Box::new(|_, _, _| Err(fotela_core::InstallError::Failed("no download in this test".into())));
+                    (known, none)
+                })
             });
             let writer = Writer::start(inst);
             let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -3037,7 +3078,13 @@ pub(crate) mod tests {
                         .beside_workers(!searching.workers.is_empty())
                     }
                 },
-                places: crate::places::PlacesDesk::with(places_folder, known, fetch),
+                places: crate::places::PlacesDesk::with(fotela_core::Looked::Places, places_folder, borders.0, borders.1),
+                landmarks: crate::places::PlacesDesk::with(
+                    fotela_core::Looked::Landmarks,
+                    landmarks_folder,
+                    landmarks.0,
+                    landmarks.1,
+                ),
                 similar: Default::default(),
                 workers: crate::workers::Workers::new(
                     search.as_ref().map(|s| s.workers.clone()).unwrap_or_default(),
@@ -3698,7 +3745,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 192 * 4 + 192 * 3);
+        assert_eq!(cases, 195 * 4 + 195 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -3812,7 +3859,7 @@ pub(crate) mod tests {
                 changes += 1;
             }
         }
-        assert_eq!((changes, for_devices), (85, 2));
+        assert_eq!((changes, for_devices), (88, 2));
         assert_eq!(lib.journal(), before);
     }
 
@@ -3940,7 +3987,7 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 192);
+        assert_eq!(listed.len(), 195);
     }
 
     #[test]

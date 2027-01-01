@@ -13,7 +13,7 @@ use std::sync::{Mutex, MutexGuard};
 const FORMAT: i64 = 1;
 /// Outlines are whole numbers of 1/SCALE degree, about 11 m.
 const SCALE: f64 = 10_000.0;
-const KM_PER_DEGREE: f64 = 111.2;
+pub(crate) const KM_PER_DEGREE: f64 = 111.2;
 /// A point in no area at all takes a town this near, one inside a region or a country only this near.
 const AWAY_KM: f64 = 1.0;
 const INSIDE_KM: f64 = 0.5;
@@ -57,9 +57,37 @@ pub struct PlaceName {
     pub zh: Option<String>,
 }
 
-/// From the town out. A part that is called as one before it is left out.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+impl PlaceName {
+    /// Of a row (name, en, zh).
+    pub(crate) fn of_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<PlaceName> {
+        Ok(PlaceName {
+            name: r.get(0)?,
+            en: r.get(1)?,
+            zh: r.get(2)?,
+        })
+    }
+
+    /// What tells two names apart: the English one where there is one.
+    fn called(&self) -> String {
+        self.en
+            .as_deref()
+            .filter(|en| !en.is_empty())
+            .unwrap_or(&self.name)
+            .to_lowercase()
+    }
+}
+
+/// From the nearest thing out. Of the town, the region and the country, one that is called as one
+/// before it is left out; a landmark called as any of them is left out, and so is a sight called
+/// as any of the rest, so that an app that knows neither still has the town.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct Place {
+    /// A sight within 30 m: the photo was taken near it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub near: Option<PlaceName>,
+    /// What it was taken in or at: a park, a campus, a famous building.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub landmark: Option<PlaceName>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub town: Option<PlaceName>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -68,8 +96,23 @@ pub struct Place {
     pub country: Option<PlaceName>,
 }
 
+impl Place {
+    /// With the landmark and the sight, those that say something more. `None` when nothing is named.
+    pub(crate) fn with(place: Option<Place>, landmark: Option<PlaceName>, near: Option<PlaceName>) -> Option<Place> {
+        let mut place = place.unwrap_or_default();
+        let mut said: HashSet<String> = [&place.town, &place.region, &place.country]
+            .into_iter()
+            .flatten()
+            .map(PlaceName::called)
+            .collect();
+        place.landmark = landmark.filter(|n| said.insert(n.called()));
+        place.near = near.filter(|n| said.insert(n.called()));
+        (place != Place::default()).then_some(place)
+    }
+}
+
 /// Rings of points (longitude, latitude), each closed.
-type Rings = Vec<Vec<(f64, f64)>>;
+pub(crate) type Rings = Vec<Vec<(f64, f64)>>;
 
 /// An area as far as choosing needs it, its outline unpacked.
 struct Area {
@@ -107,7 +150,8 @@ fn unzigzag(n: u64) -> i64 {
     (n >> 1) as i64 ^ -((n & 1) as i64)
 }
 
-fn unpack(blob: &[u8]) -> rusqlite::Result<Rings> {
+/// An outline in whole numbers of 1/`scale` degree.
+pub(crate) fn unpack(blob: &[u8], scale: f64) -> rusqlite::Result<Rings> {
     let mut rings = Vec::new();
     let mut at = 0;
     while at < blob.len() {
@@ -122,7 +166,7 @@ fn unpack(blob: &[u8]) -> rusqlite::Result<Rings> {
         for _ in 0..count {
             x = x.wrapping_add(unzigzag(number(blob, &mut at)?));
             y = y.wrapping_add(unzigzag(number(blob, &mut at)?));
-            ring.push((x as f64 / SCALE, y as f64 / SCALE));
+            ring.push((x as f64 / scale, y as f64 / scale));
         }
         rings.push(ring);
     }
@@ -135,7 +179,7 @@ fn sides(rings: &Rings) -> impl Iterator<Item = ((f64, f64), (f64, f64))> {
 }
 
 /// Even-odd over all the rings, so a hole is outside and an island in it is inside.
-fn holds(rings: &Rings, x: f64, y: f64) -> bool {
+pub(crate) fn holds(rings: &Rings, x: f64, y: f64) -> bool {
     let mut within = false;
     for ((ax, ay), (bx, by)) in sides(rings) {
         if (ay > y) != (by > y) && x < (bx - ax) * (y - ay) / (by - ay) + ax {
@@ -161,7 +205,7 @@ fn size(rings: &Rings) -> f64 {
     (sum + lost).abs()
 }
 
-fn km_away(rings: &Rings, x: f64, y: f64) -> f64 {
+pub(crate) fn km_away(rings: &Rings, x: f64, y: f64) -> f64 {
     let (kx, ky) = (y.to_radians().cos() * KM_PER_DEGREE, KM_PER_DEGREE);
     let mut best = f64::INFINITY;
     for ((ax, ay), (bx, by)) in sides(rings) {
@@ -190,33 +234,40 @@ fn areas(db: &Connection, x0: f64, x1: f64, y0: f64, y1: f64) -> rusqlite::Resul
             country: r.get(1)?,
             region: r.get(2)?,
             rank: r.get(3)?,
-            rings: unpack(r.get_ref(4)?.as_blob()?)?,
+            rings: unpack(r.get_ref(4)?.as_blob()?, SCALE)?,
         })
     })?;
     rows.collect()
 }
 
 /// Why a query on a file that opened failed. SQLite's words for these name no path.
-fn unusable(e: rusqlite::Error) -> String {
+pub(crate) fn unusable(e: rusqlite::Error) -> String {
     format!("it cannot be read: {e}")
+}
+
+/// A published file, read-only, when it is of `format`.
+pub(crate) fn opened(path: &Path, format: i64) -> std::result::Result<Connection, String> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    // SQLite's own words for this one hold the path.
+    let db = Connection::open_with_flags(fotela_index::for_sqlite(path), flags).map_err(|_| "it cannot be opened".to_owned())?;
+    let of: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(unusable)?;
+    if of != format {
+        return Err("it is of another format".to_owned());
+    }
+    Ok(db)
+}
+
+/// What such a file says of itself.
+pub(crate) fn about(db: &Connection, key: &str) -> std::result::Result<String, String> {
+    db.query_row("SELECT value FROM about WHERE key = ?1", [key], |r| r.get(0))
+        .map_err(unusable)
 }
 
 impl Borders {
     /// Opens the file read-only. The error says why it cannot be used, without its path.
     pub fn open(path: &Path) -> std::result::Result<Borders, String> {
-        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        // SQLite's own words for this one hold the path.
-        let db =
-            Connection::open_with_flags(fotela_index::for_sqlite(path), flags).map_err(|_| "it cannot be opened".to_owned())?;
-        let format: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(unusable)?;
-        if format != FORMAT {
-            return Err("it is of another format".to_owned());
-        }
-        let about = |key: &str| -> std::result::Result<String, String> {
-            db.query_row("SELECT value FROM about WHERE key = ?1", [key], |r| r.get(0))
-                .map_err(unusable)
-        };
-        let (id, release) = (about("id")?, about("release")?);
+        let db = opened(path, FORMAT)?;
+        let (id, release) = (about(&db, "id")?, about(&db, "release")?);
         for probe in [
             "SELECT id, country, region, rank, name, en, zh, outline FROM area LIMIT 1",
             "SELECT id, x0, x1, y0, y1 FROM box LIMIT 1",
@@ -321,27 +372,15 @@ impl Borders {
             let Some(key) = key else {
                 return Ok(None);
             };
-            let name = db
-                .prepare_cached(sql)?
-                .query_row([key], |r| {
-                    Ok(PlaceName {
-                        name: r.get(0)?,
-                        en: r.get(1)?,
-                        zh: r.get(2)?,
-                    })
-                })
-                .optional()?;
-            Ok(name.filter(|n| {
-                let called = n.en.as_deref().filter(|en| !en.is_empty()).unwrap_or(&n.name);
-                said.insert(called.to_lowercase())
-            }))
+            let name = db.prepare_cached(sql)?.query_row([key], PlaceName::of_row).optional()?;
+            Ok(name.filter(|n| said.insert(n.called())))
         };
         let place = Place {
             town: part("SELECT name, en, zh FROM area WHERE id = ?1", placed.town)?,
             region: part("SELECT name, en, zh FROM region WHERE id = ?1", placed.region)?,
             country: part("SELECT name, en, zh FROM country WHERE id = ?1", placed.country)?,
+            ..Place::default()
         };
-        let named = place.town.is_some() || place.region.is_some() || place.country.is_some();
-        Ok(named.then_some(place))
+        Ok((place != Place::default()).then_some(place))
     }
 }

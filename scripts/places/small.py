@@ -1,9 +1,11 @@
 """The small border files of fotela's tests, of countries that do not exist: small.py <folder>.
-Writes small.1.db, small.2.db (a town renamed) and small.tsv: points, what is found, and the label."""
+Writes small.1.db, small.2.db (a town renamed) and small.tsv: points, what is found, and the label; and the
+same of landmarks there, landmarks.1.db, landmarks.2.db (one renamed) and landmarks.tsv."""
 import os
 import sys
 
 import borders
+import landmarks
 
 folder = sys.argv[1]
 
@@ -63,4 +65,52 @@ for n, harbour in ((1, ("Hafen", "Harbour", "港城")), (2, ("Hafen", "New Harbo
 file = borders.Borders(os.path.join(folder, "small.1.db"))
 with open(os.path.join(folder, "small.tsv"), "w", encoding="utf-8", newline="\n") as f:
     for lat, lon in POINTS:
+        print(lat, lon, *("-" if x is None else x for x in file.find(lat, lon)), file.label(lat, lon) or "-", sep="\t", file=f)
+
+
+def small_landmarks(park):
+    """(languages, km2, scale, name, en, zh, rings); the sizes are made up, in the order of the outlines'."""
+    fine = 100_000
+    at = lambda lat, lon: (round(lon * fine), round(lat * fine))
+    return [
+        (9, 400.0, borders.SCALE, *park, [box(10.1, 50.6, 10.3, 50.8)]),
+        # Inside it, better known and less known.
+        (20, 1.0, borders.SCALE, "Turm", "Tower", "塔", [box(10.203, 50.623, 10.21, 50.63)]),
+        (3, 1.0, borders.SCALE, "Teehaus", "Tea House", None, [box(10.22, 50.62, 10.23, 50.63)]),
+        # Named in one language: only where nothing better known is, and the smallest of them.
+        (0, 30.0, borders.SCALE, "Moor", None, None, [box(10.5, 50.2, 10.6, 50.3)]),
+        (0, 2.0, borders.SCALE, "Birkenmoor", None, None, [box(10.52, 50.22, 10.54, 50.24)]),
+        # With a hole.
+        (4, 50.0, borders.SCALE, "Ring Park", None, None, [box(11.1, 50.1, 11.3, 50.3), box(11.15, 50.15, 11.25, 50.25)]),
+        # A point and a line, found by nearness; and one that too few languages name.
+        (6, None, fine, "Gipfel", "Summit", None, [[at(50.4, 10.4)]]),
+        (8, None, fine, "Brücke", "Bridge", None, [[at(50.45, 10.4), at(50.45, 10.41)]]),
+        (4, 0.01, fine, "Hütte", None, None, [[at(50.5, 10.4), at(50.5, 10.401), at(50.501, 10.401), at(50.5, 10.4)]]),
+        # Called as the town that the border file has there.
+        (12, 1.0, borders.SCALE, "Hafen", "Harbour", None, [box(10.29, 50.79, 10.3, 50.8)]),
+        # Where the browser walk's made-up photo `turned.jpg` was taken.
+        (7, 2.0, borders.SCALE, "Lindenpark", "Linden Park", "林登公园", [box(13.4, 52.51, 13.41, 52.53)]),
+    ]
+
+
+SIGHTS = [
+    (50.6252, 10.2052, "Turm", "Tower", None),  # called as the landmark it is in
+    (50.7000, 10.2000, "Brunnen", "Fountain", "喷泉"),
+    (50.7002, 10.2000, "Denkmal", None, None),
+    # Two at one distance: the first is taken. And two sides of a square's edge.
+    (50.3000, 10.3001, "Links", None, None),
+    (50.3000, 10.2999, "Rechts", None, None),
+    (52.5201, 13.4051, "Lindendenkmal", "Linden Monument", "林登纪念碑"),
+]
+LANDMARK_POINTS = [
+    (50.7, 10.12), (50.625, 10.205), (50.625, 10.225), (50.25, 10.55), (50.23, 10.53), (50.12, 11.12), (50.2, 11.2),
+    (50.4002, 10.4), (50.4006, 10.4), (50.4502, 10.405), (50.4505, 10.405), (50.5003, 10.4005), (50.5004, 10.4009), (50.5, 10.3997),
+    (50.795, 10.295), (50.70004, 10.2), (50.70015, 10.2), (50.7005, 10.2), (50.3, 10.3), (50.30001, 10.30015), (52.52, 13.405), (0, 0), (89.9999, 0), (-90, 180),
+]
+for n, park in ((1, ("Königspark", "King's Park", "国王公园")), (2, ("Königspark", "Queen's Park", "女王公园"))):
+    about = {"id": f"landmarks.{n}", "release": "none", "source": "made up for tests", "credit": "nobody", "licence": "CC0-1.0", "inputs": "", "notices": "none"}
+    landmarks.write(os.path.join(folder, f"landmarks.{n}.db"), about, small_landmarks(park), SIGHTS, page_size=1024)
+file = landmarks.Landmarks(os.path.join(folder, "landmarks.1.db"))
+with open(os.path.join(folder, "landmarks.tsv"), "w", encoding="utf-8", newline="\n") as f:
+    for lat, lon in LANDMARK_POINTS:
         print(lat, lon, *("-" if x is None else x for x in file.find(lat, lon)), file.label(lat, lon) or "-", sep="\t", file=f)

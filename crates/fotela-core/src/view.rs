@@ -7,7 +7,7 @@
 //! thumbnails under `derived/`, which is a cache.
 
 use crate::scan::ORIGINAL_MISSING;
-use crate::{Borders, Env, Error, Instance, Position, Result};
+use crate::{Borders, Env, Error, Instance, Landmarks, Looked, Position, Result};
 pub use fotela_index::Collection;
 use fotela_index::{self as index, Index, IndexFile, TimelineCursor};
 use fotela_media::{THUMB_VERSION, ThumbError};
@@ -32,6 +32,8 @@ pub struct Viewer {
     index_file: IndexFile,
     /// The border file, while place names are on.
     places: RwLock<Option<Arc<Borders>>>,
+    /// The landmark file, while landmarks are on.
+    landmarks: RwLock<Option<Arc<Landmarks>>>,
     /// `None` for a viewer beside a writer in the same process.
     _lock: Option<crate::dirlock::DirLock>,
 }
@@ -75,20 +77,19 @@ impl IndexReader {
         Ok(index::face_decisions(self.index.conn(), lib)?)
     }
 
-    /// At most `limit` positions to look up in the border file `file`, of the assets after `after`.
-    pub fn positions_to_place(&self, file: &str, after: &str, limit: u32) -> Result<Vec<Position>> {
-        Ok(index::positions_to_place(self.index.conn(), file, after, limit)?)
+    /// At most `limit` positions to look up in the file `file`, of the assets after `after`.
+    pub fn positions_to_look(&self, looked: Looked, file: &str, after: &str, limit: u32) -> Result<Vec<Position>> {
+        Ok(index::positions_to_look(self.index.conn(), looked, file, after, limit)?)
     }
 
-    /// How many positions are still to be looked up in the border file `file`.
-    pub fn positions_to_place_count(&self, file: &str) -> Result<u64> {
-        Ok(index::positions_to_place_count(self.index.conn(), file)?)
+    /// How many positions are still to be looked up in the file `file`.
+    pub fn positions_to_look_count(&self, looked: Looked, file: &str) -> Result<u64> {
+        Ok(index::positions_to_look_count(self.index.conn(), looked, file)?)
     }
 
-    /// Whether anything found by a border file is stored.
-    pub fn has_places(&self) -> Result<bool> {
-        let sql = "SELECT EXISTS (SELECT 1 FROM asset_place)";
-        Ok(self.index.conn().query_row(sql, [], |r| r.get(0))?)
+    /// Whether anything found in such a file is stored.
+    pub fn has_looked(&self, looked: Looked) -> Result<bool> {
+        Ok(index::has_looked(self.index.conn(), looked)?)
     }
 }
 
@@ -437,6 +438,24 @@ fn parse_trash_cursor(s: &str) -> Result<index::TrashCursor> {
     })
 }
 
+/// Puts `new` in place of a published file in use: [`Viewer::replace_places`].
+fn replace<T>(slot: &RwLock<Option<Arc<T>>>, new: Option<T>) -> bool {
+    // The lock is released before the wait, so that nobody waits with this.
+    let old = std::mem::replace(&mut *slot.write().unwrap(), new.map(Arc::new));
+    let Some(mut old) = old else {
+        return true;
+    };
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        match Arc::try_unwrap(old) {
+            Ok(_closed) => return true,
+            Err(still) if Instant::now() < until => old = still,
+            Err(_) => return false,
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 impl Viewer {
     /// Fails if a writer holds the directory, and if the index is not up to
     /// date with the truth files: a viewer repairs nothing, and showing a
@@ -456,6 +475,7 @@ impl Viewer {
             libraries: RwLock::new(libraries),
             index_file,
             places: RwLock::new(None),
+            landmarks: RwLock::new(None),
             _lock: Some(lock),
         })
     }
@@ -479,6 +499,7 @@ impl Viewer {
             libraries: RwLock::new(instance.libraries.clone()),
             index_file: instance.index_file().clone(),
             places: RwLock::new(None),
+            landmarks: RwLock::new(None),
             _lock: None,
         })
     }
@@ -501,24 +522,21 @@ impl Viewer {
         self.places.read().unwrap().clone()
     }
 
+    /// The landmark file in use, if landmarks are on.
+    pub fn landmarks(&self) -> Option<Arc<Landmarks>> {
+        self.landmarks.read().unwrap().clone()
+    }
+
     /// Uses `new` from now on, or none. Returns once nobody reads the one before any more and it
     /// is closed (so that its file can be removed on Windows too), waiting 10 s at most: false
     /// when it is still being read then.
     pub fn replace_places(&self, new: Option<Borders>) -> bool {
-        // The lock is released before the wait, so that nobody waits with this.
-        let old = std::mem::replace(&mut *self.places.write().unwrap(), new.map(Arc::new));
-        let Some(mut old) = old else {
-            return true;
-        };
-        let until = Instant::now() + Duration::from_secs(10);
-        loop {
-            match Arc::try_unwrap(old) {
-                Ok(_closed) => return true,
-                Err(still) if Instant::now() < until => old = still,
-                Err(_) => return false,
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        replace(&self.places, new)
+    }
+
+    /// [`Viewer::replace_places`] of the landmark file.
+    pub fn replace_landmarks(&self, new: Option<Landmarks>) -> bool {
+        replace(&self.landmarks, new)
     }
 
     /// The stores, for one call: never held across another call to this.

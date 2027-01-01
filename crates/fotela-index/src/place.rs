@@ -1,7 +1,8 @@
-//! Where photos were taken, as the border file says (docs/architecture/place-names.md): for each
-//! position the file's rows, never the names. A cache outside the canonical dump, filled in after
-//! the photos are there. What is stored counts only while the asset still has the position it was
-//! found for, so a changed position never shows the old place.
+//! Where photos were taken, as the border file and the landmark file say
+//! (docs/architecture/place-names.md): for each position the file's rows, never the names. Two
+//! caches outside the canonical dump, filled in after the photos are there. What is stored counts
+//! only while the asset still has the position it was found for, so a changed position never shows
+//! the old place.
 //!
 //! An app keeps its copy current through the changes feed, so whatever changes the names a photo
 //! shows stamps the photo, in the same transaction.
@@ -10,6 +11,30 @@ use crate::feed::{ChangeKind, stamp};
 use crate::{IndexError, Result};
 use fotela_protocol::LibraryId;
 use rusqlite::{Connection, OptionalExtension, params};
+
+/// Which file positions are looked up in, each with a table of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Looked {
+    Places,
+    Landmarks,
+}
+
+impl Looked {
+    fn table(self) -> &'static str {
+        match self {
+            Looked::Places => "asset_place",
+            Looked::Landmarks => "asset_landmark",
+        }
+    }
+
+    /// Of a row: whether it gives a name at all.
+    fn named(self) -> &'static str {
+        match self {
+            Looked::Places => "coalesce(town, region, country) IS NOT NULL",
+            Looked::Landmarks => "coalesce(landmark, sight) IS NOT NULL",
+        }
+    }
+}
 
 /// What was found for a position: rows of the border file `file` names. All `None` when nothing
 /// holds it.
@@ -28,6 +53,14 @@ impl Placed {
     }
 }
 
+/// What was found for a position in the landmark file `file` names: its rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Marked {
+    pub file: String,
+    pub landmark: Option<i64>,
+    pub sight: Option<i64>,
+}
+
 /// An asset's position still to be looked up.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Position {
@@ -38,15 +71,21 @@ pub struct Position {
 }
 
 /// Assets with a position nothing was found for yet in the file `?1`.
-const TO_PLACE: &str = "FROM asset a
-     LEFT JOIN asset_place p ON p.asset_id = a.asset_id AND p.lat = a.lat AND p.lon = a.lon AND p.file = ?1
-     WHERE a.lat IS NOT NULL AND a.lon IS NOT NULL AND p.asset_id IS NULL";
+fn to_look(looked: Looked) -> String {
+    format!(
+        "FROM asset a
+         LEFT JOIN {} p ON p.asset_id = a.asset_id AND p.lat = a.lat AND p.lon = a.lon AND p.file = ?1
+         WHERE a.lat IS NOT NULL AND a.lon IS NOT NULL AND p.asset_id IS NULL",
+        looked.table()
+    )
+}
 
-/// At most `limit` positions to look up in the border file `file`, of the assets after `after`
+/// At most `limit` positions to look up in the file `file`, of the assets after `after`
 /// (an asset id; "" for the first), by id.
-pub fn positions_to_place(conn: &Connection, file: &str, after: &str, limit: u32) -> Result<Vec<Position>> {
+pub fn positions_to_look(conn: &Connection, looked: Looked, file: &str, after: &str, limit: u32) -> Result<Vec<Position>> {
     let mut stmt = conn.prepare_cached(&format!(
-        "SELECT a.library_id, a.asset_id, a.lat, a.lon {TO_PLACE} AND a.asset_id > ?2 ORDER BY a.asset_id LIMIT ?3"
+        "SELECT a.library_id, a.asset_id, a.lat, a.lon {} AND a.asset_id > ?2 ORDER BY a.asset_id LIMIT ?3",
+        to_look(looked)
     ))?;
     let rows = stmt
         .query_map(params![file, after, limit], |r| {
@@ -65,25 +104,28 @@ pub fn positions_to_place(conn: &Connection, file: &str, after: &str, limit: u32
         .collect()
 }
 
-/// How many positions are still to be looked up in the border file `file`.
-pub fn positions_to_place_count(conn: &Connection, file: &str) -> Result<u64> {
+/// How many positions are still to be looked up in the file `file`.
+pub fn positions_to_look_count(conn: &Connection, looked: Looked, file: &str) -> Result<u64> {
     let n: i64 = conn
-        .prepare_cached(&format!("SELECT count(*) {TO_PLACE}"))?
+        .prepare_cached(&format!("SELECT count(*) {}", to_look(looked)))?
         .query_row([file], |r| r.get(0))?;
     Ok(n as u64)
 }
 
-/// Store what was found. A position the asset no longer has is left for the next look. The asset is
-/// stamped when it has a name now or had one before. In one transaction of the caller's.
+/// Whether anything found in such a file is stored.
+pub fn has_looked(conn: &Connection, looked: Looked) -> Result<bool> {
+    let sql = format!("SELECT EXISTS (SELECT 1 FROM {})", looked.table());
+    Ok(conn.query_row(&sql, [], |r| r.get(0))?)
+}
+
+/// Store what was found in the border file. A position the asset no longer has is left for the next
+/// look. The asset is stamped when it has a name now or had one before. In one transaction of the
+/// caller's.
 pub fn put_places(conn: &Connection, found: &[(Position, Placed)]) -> Result<()> {
     for (at, placed) in found {
-        let there = conn
-            .prepare_cached("SELECT 1 FROM asset WHERE asset_id = ?1 AND library_id = ?2 AND lat = ?3 AND lon = ?4")?
-            .exists(params![at.asset_id, at.library.as_str(), at.lat, at.lon])?;
-        if !there {
+        let Some(named) = before(conn, Looked::Places, at)? else {
             continue;
-        }
-        let named = had_a_name(conn, &at.asset_id)?;
+        };
         conn.prepare_cached(
             "INSERT OR REPLACE INTO asset_place (asset_id, library_id, lat, lon, file, town, region, country)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -105,22 +147,57 @@ pub fn put_places(conn: &Connection, found: &[(Position, Placed)]) -> Result<()>
     Ok(())
 }
 
-fn had_a_name(conn: &Connection, asset_id: &str) -> Result<bool> {
-    Ok(conn
-        .prepare_cached("SELECT coalesce(town, region, country) IS NOT NULL FROM asset_place WHERE asset_id = ?1")?
-        .query_row([asset_id], |r| r.get(0))
-        .optional()?
-        .unwrap_or(false))
+/// [`put_places`] of what was found in the landmark file.
+pub fn put_landmarks(conn: &Connection, found: &[(Position, Marked)]) -> Result<()> {
+    for (at, marked) in found {
+        let Some(named) = before(conn, Looked::Landmarks, at)? else {
+            continue;
+        };
+        conn.prepare_cached(
+            "INSERT OR REPLACE INTO asset_landmark (asset_id, library_id, lat, lon, file, landmark, sight)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        )?
+        .execute(params![
+            at.asset_id,
+            at.library.as_str(),
+            at.lat,
+            at.lon,
+            marked.file,
+            marked.landmark,
+            marked.sight
+        ])?;
+        if named || marked.landmark.is_some() || marked.sight.is_some() {
+            stamp(conn, &at.library, ChangeKind::Asset, &at.asset_id)?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether the asset had a name before what was found at `at`, or `None` when it is no longer there.
+fn before(conn: &Connection, looked: Looked, at: &Position) -> Result<Option<bool>> {
+    let there = conn
+        .prepare_cached("SELECT 1 FROM asset WHERE asset_id = ?1 AND library_id = ?2 AND lat = ?3 AND lon = ?4")?
+        .exists(params![at.asset_id, at.library.as_str(), at.lat, at.lon])?;
+    if !there {
+        return Ok(None);
+    }
+    let sql = format!("SELECT {} FROM {} WHERE asset_id = ?1", looked.named(), looked.table());
+    let named = conn
+        .prepare_cached(&sql)?
+        .query_row([&at.asset_id], |r| r.get(0))
+        .optional()?;
+    Ok(Some(named.unwrap_or(false)))
 }
 
 /// Remove at most `limit` of what was stored, stamping each asset that had a name; how many were
 /// removed. In one transaction of the caller's.
-pub fn clear_places(conn: &Connection, limit: u32) -> Result<usize> {
+pub fn clear_looked(conn: &Connection, looked: Looked, limit: u32) -> Result<usize> {
+    let (table, named) = (looked.table(), looked.named());
     let rows = conn
-        .prepare_cached(
-            "DELETE FROM asset_place WHERE asset_id IN (SELECT asset_id FROM asset_place ORDER BY asset_id LIMIT ?1)
-             RETURNING library_id, asset_id, coalesce(town, region, country) IS NOT NULL",
-        )?
+        .prepare_cached(&format!(
+            "DELETE FROM {table} WHERE asset_id IN (SELECT asset_id FROM {table} ORDER BY asset_id LIMIT ?1)
+             RETURNING library_id, asset_id, {named}"
+        ))?
         .query_map([limit], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?))
         })?
@@ -200,7 +277,7 @@ mod tests {
 
     /// Looks everything up in `file`: photo 1 is in a town, the others nowhere.
     fn look_up(conn: &Connection, file: &str) {
-        let found: Vec<_> = positions_to_place(conn, file, "", 100)
+        let found: Vec<_> = positions_to_look(conn, Looked::Places, file, "", 100)
             .unwrap()
             .into_iter()
             .map(|at| {
@@ -226,20 +303,28 @@ mod tests {
     fn a_name_that_comes_changes_or_goes_stamps_its_photo_and_no_name_stamps_nothing() {
         let ix = index();
         let c = ix.conn();
-        assert_eq!(positions_to_place_count(c, "f1").unwrap(), 2);
+        assert_eq!(positions_to_look_count(c, Looked::Places, "f1").unwrap(), 2);
         assert_eq!(stamped(c, || look_up(c, "f1")), [id(1)], "it comes");
-        assert_eq!(positions_to_place_count(c, "f1").unwrap(), 0, "nowhere is an answer too");
+        assert_eq!(
+            positions_to_look_count(c, Looked::Places, "f1").unwrap(),
+            0,
+            "nowhere is an answer too"
+        );
         assert_eq!(place(c, 1), Some(placed("f1", Some(3))));
         assert_eq!(place(c, 2), Some(placed("f1", None)));
         assert_eq!(place(c, 3), None);
-        assert_eq!(positions_to_place_count(c, "f2").unwrap(), 2, "a new file");
+        assert_eq!(positions_to_look_count(c, Looked::Places, "f2").unwrap(), 2, "a new file");
         assert_eq!(stamped(c, || look_up(c, "f2")), [id(1)], "it changes");
-        assert_eq!(stamped(c, || assert_eq!(clear_places(c, 1).unwrap(), 1)), [id(1)], "it goes");
         assert_eq!(
-            stamped(c, || assert_eq!(clear_places(c, 9).unwrap(), 1)),
+            stamped(c, || assert_eq!(clear_looked(c, Looked::Places, 1).unwrap(), 1)),
+            [id(1)],
+            "it goes"
+        );
+        assert_eq!(
+            stamped(c, || assert_eq!(clear_looked(c, Looked::Places, 9).unwrap(), 1)),
             Vec::<String>::new()
         );
-        assert_eq!(clear_places(c, 9).unwrap(), 0);
+        assert_eq!(clear_looked(c, Looked::Places, 9).unwrap(), 0);
         assert_eq!(place(c, 1), None);
     }
 
@@ -250,7 +335,7 @@ mod tests {
         look_up(c, "f1");
         put(c, 1, Some((0.5, 0.5)));
         assert_eq!(place(c, 1), None, "the old place is not shown for the new position");
-        let next = positions_to_place(c, "f1", "", 100).unwrap();
+        let next = positions_to_look(c, Looked::Places, "f1", "", 100).unwrap();
         assert_eq!(next.iter().map(|p| p.asset_id.clone()).collect::<Vec<_>>(), [id(1)]);
         assert_eq!(
             stamped(c, || look_up(c, "f1")),
@@ -259,27 +344,30 @@ mod tests {
         );
         put(c, 1, None);
         assert_eq!(place(c, 1), None);
-        assert_eq!(positions_to_place_count(c, "f1").unwrap(), 0);
+        assert_eq!(positions_to_look_count(c, Looked::Places, "f1").unwrap(), 0);
     }
 
     #[test]
     fn what_was_found_for_a_position_the_photo_no_longer_has_is_not_stored() {
         let ix = index();
         let c = ix.conn();
-        let found = positions_to_place(c, "f1", "", 1).unwrap();
+        let found = positions_to_look(c, Looked::Places, "f1", "", 1).unwrap();
         put(c, 1, Some((0.5, 0.5)));
         let late: Vec<_> = found.into_iter().map(|at| (at, placed("f1", Some(3)))).collect();
         assert_eq!(stamped(c, || put_places(c, &late).unwrap()), Vec::<String>::new());
-        assert_eq!(positions_to_place_count(c, "f1").unwrap(), 2);
+        assert_eq!(positions_to_look_count(c, Looked::Places, "f1").unwrap(), 2);
     }
 
     #[test]
     fn positions_are_listed_in_pages() {
         let ix = index();
         let c = ix.conn();
-        let first = positions_to_place(c, "f1", "", 1).unwrap();
+        let first = positions_to_look(c, Looked::Places, "f1", "", 1).unwrap();
         assert_eq!(first[0].asset_id, id(1));
-        assert_eq!(positions_to_place(c, "f1", &first[0].asset_id, 9).unwrap()[0].asset_id, id(2));
+        assert_eq!(
+            positions_to_look(c, Looked::Places, "f1", &first[0].asset_id, 9).unwrap()[0].asset_id,
+            id(2)
+        );
     }
 
     #[test]
@@ -288,5 +376,46 @@ mod tests {
         let before = dump(ix.conn()).unwrap();
         look_up(ix.conn(), "f1");
         assert_eq!(dump(ix.conn()).unwrap(), before);
+    }
+
+    #[test]
+    fn a_landmark_comes_changes_and_goes_without_the_towns_being_looked_up_again() {
+        let ix = index();
+        let c = ix.conn();
+        look_up(c, "f1");
+        let look = |file: &str, landmark: Option<i64>| {
+            let found: Vec<_> = positions_to_look(c, Looked::Landmarks, file, "", 100)
+                .unwrap()
+                .into_iter()
+                .map(|at| {
+                    let here = at.lat > 1.0;
+                    let marked = Marked {
+                        file: file.into(),
+                        landmark: landmark.filter(|_| here),
+                        sight: here.then_some(8),
+                    };
+                    (at, marked)
+                })
+                .collect();
+            put_landmarks(c, &found).unwrap();
+        };
+        let landmark = |n: u8| asset_detail(c, &lib(), &id(n)).unwrap().unwrap().landmark;
+        assert_eq!(positions_to_look_count(c, Looked::Landmarks, "m1").unwrap(), 2);
+        assert_eq!(stamped(c, || look("m1", Some(5))), [id(1)], "it comes");
+        assert_eq!(stamped(c, || look("m2", None)), [id(1)], "it changes");
+        let found = landmark(1).unwrap();
+        assert_eq!((found.file.as_str(), found.landmark, found.sight), ("m2", None, Some(8)));
+        assert_eq!(positions_to_look_count(c, Looked::Places, "f1").unwrap(), 0, "the towns stay");
+        put(c, 1, Some((0.5, 0.5)));
+        assert_eq!(landmark(1), None, "the old landmark is not shown for the new position");
+        put(c, 1, Some((50.62, 10.2)));
+        assert!(has_looked(c, Looked::Landmarks).unwrap());
+        assert_eq!(
+            stamped(c, || assert_eq!(clear_looked(c, Looked::Landmarks, 9).unwrap(), 2)),
+            [id(1)],
+            "it goes"
+        );
+        assert_eq!((landmark(1), place(c, 1)), (None, Some(placed("f1", Some(3)))));
+        assert!(!has_looked(c, Looked::Landmarks).unwrap());
     }
 }

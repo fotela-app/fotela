@@ -47,6 +47,14 @@ fn install(cli: &Cli, n: u32) {
     std::fs::copy(from, border_file(cli, n)).unwrap();
 }
 
+/// The fixture `landmarks.1` as an installed file.
+fn install_landmarks(cli: &Cli) {
+    let from = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../fotela-core/tests/fixtures/places/landmarks.1.db");
+    let to = cli.data().join("db/places/landmarks/landmarks.1.db");
+    std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+    std::fs::copy(from, to).unwrap();
+}
+
 fn text(reply: &Reply) -> String {
     String::from_utf8_lossy(&reply.body).into_owned()
 }
@@ -114,6 +122,23 @@ fn names_come_back_after_a_rebuild() {
     assert!(!cli.data().join("db/index.db").exists());
     let server = Server::start(&cli);
     named(&server, &the_photo(&server), "Harbour");
+}
+
+#[test]
+fn a_landmark_file_put_there_later_names_what_the_towns_have_already() {
+    let cli = library();
+    install(&cli, 1);
+    let server = Server::start(&cli);
+    named(&server, &the_photo(&server), "Harbour");
+    drop(server);
+    install_landmarks(&cli);
+    let server = Server::start(&cli);
+    let asset = the_photo(&server);
+    until("the landmark is not named", || {
+        let place = get_ok(&server, &format!("/api/v1/assets/{asset}"), &[])["place"].clone();
+        assert_eq!(place["town"]["en"], "Harbour", "{place}");
+        place["landmark"]["en"] == "King's Park"
+    });
 }
 
 #[test]
@@ -212,9 +237,13 @@ fn member(server: &Server, anna: &str, login: &str, level: Option<&str>) -> (Str
 fn place_names_are_given_to_exactly_those_given_the_position() {
     let cli = library();
     install(&cli, 1);
+    install_landmarks(&cli);
     let server = Server::start(&cli);
     let asset = the_photo(&server);
     named(&server, &asset, "Harbour");
+    until("the landmark is not named", || {
+        get_ok(&server, &format!("/api/v1/assets/{asset}"), &[])["place"]["landmark"]["en"] == "King's Park"
+    });
     let anna = server.setup("anna", "Anna", PASSWORD);
     let (_, ben) = member(&server, &anna, "ben", Some("reader"));
     let (cleo_id, cleo) = member(&server, &anna, "cleo", None);
@@ -255,7 +284,9 @@ fn place_names_are_given_to_exactly_those_given_the_position() {
         let reply = server.request("/api/v1/libraries/family/changes?limit=500", &headers);
         assert_eq!(reply.status == 200, reads_the_library, "{who}: {}", text(&reply));
         if !reads_the_library {
-            assert!(!text(&reply).contains("Harbour"), "{who}: {}", text(&reply));
+            for name in ["Harbour", "King's Park"] {
+                assert!(!text(&reply).contains(name), "{who}: {}", text(&reply));
+            }
             continue;
         }
         let changes = reply.json();
@@ -263,6 +294,7 @@ fn place_names_are_given_to_exactly_those_given_the_position() {
         let change = changes.iter().find(|c| c["id"] == asset.as_str()).unwrap();
         assert!(change["asset"]["gps"].is_object(), "{who}: {change}");
         assert_eq!(change["asset"]["place"]["town"]["en"], "Harbour", "{who}: {change}");
+        assert_eq!(change["asset"]["place"]["landmark"]["en"], "King's Park", "{who}: {change}");
     }
 }
 
@@ -276,7 +308,14 @@ fn where_places_is_fixed_the_routes_refuse_and_the_state_is_shown() {
     let server = Server::start(&cli);
     let anna = server.setup("anna", "Anna", PASSWORD);
     let cookie = [("Cookie", anna.as_str())];
-    for path in ["/api/admin/places/on", "/api/admin/places/cancel", "/api/admin/places/off"] {
+    for path in [
+        "/api/admin/places/on",
+        "/api/admin/places/cancel",
+        "/api/admin/places/off",
+        "/api/admin/places/landmarks/on",
+        "/api/admin/places/landmarks/cancel",
+        "/api/admin/places/landmarks/off",
+    ] {
         let reply = server.post(path, "{}", &cookie);
         assert_eq!(
             (reply.status, reply.header("fotela-code")),

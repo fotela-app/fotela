@@ -381,14 +381,19 @@ account is not one the asset is only shown to, it has `faces`: `[{"box", "person
 is too small or too uncertain to ask about (someone far away in the background, say) is not
 listed.
 
-**`place`** (added 2026-12-30, so an older server leaves it out) is where the photo was taken, in words: `{"town"?, "region"?, "country"?}`, each
+**`place`** (added 2026-12-30, so an older server leaves it out) is where the photo was taken, in words:
+`{"near"?, "landmark"?, "town"?, "region"?, "country"?}`, each
 `{"name", "en"?, "zh"?}`, `name` being the local name. It is there only when an administrator
 turned place names on, the server has looked this position up and something has a name there, so it
 is often absent where `gps` is present. It is given to exactly those who are given `gps`. Show each
 part in the app's language where there is a field for it (today only `zh`), else in English (`en`),
 else the local `name`, from the town out, and label it "Place". The server leaves out a part that is
 called as one before it in English (or locally, without an English name); in another language, leave
-out a repeat yourself. No feature word announces it. A photo comes again in the
+out a repeat yourself. `near` and `landmark` (added 2027-01-01) are there only when an administrator
+turned landmarks on too. `landmark` is a park, a building or another named place the photo was taken
+in or right beside. `near` is the nearest sight within 30 m: show it with the word "near" ("near Albert
+Memorial, Hyde Park, London, England, United Kingdom"). Either can be there without the other, and
+neither replaces `town`. An app that does not know them shows the rest as before. No feature word announces it. A photo comes again in the
 [changes feed](#following-changes) when its names come, change or go.
 
 **A face** is `{"asset", "box": [x, y, w, h]}`, the box in whole units of 1/10000 of the picture

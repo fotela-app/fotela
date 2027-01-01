@@ -10,7 +10,7 @@
 //!       import <assets> synthetic photos taken at the points (latitude and longitude, tab-separated,
 //!       a line each), then time looking them up and removing what was found, as `serve` does it
 
-use fotela_core::{Borders, Env, Instance, Tuning, Viewer};
+use fotela_core::{Borders, Env, Instance, Looked, Tuning, Viewer};
 use fotela_media::testkit::{JpegSpec, jpeg};
 use fotela_protocol::Op;
 use std::path::Path;
@@ -191,7 +191,7 @@ fn places(file: &Path, points: &Path, assets: u32) {
     let (mut finding, mut slowest, mut storing, mut longest) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
     let (mut after, mut done, mut named) = (String::new(), 0u32, 0u32);
     loop {
-        let page = reader.positions_to_place(borders.id(), &after, PAGE).unwrap();
+        let page = reader.positions_to_look(Looked::Places, borders.id(), &after, PAGE).unwrap();
         let Some(last) = page.last() else { break };
         after = last.asset_id.clone();
         let mut found = Vec::new();
@@ -219,7 +219,7 @@ fn places(file: &Path, points: &Path, assets: u32) {
     let (mut removing, mut longest, mut removed) = (0.0f64, 0.0f64, 0);
     loop {
         let t = Instant::now();
-        let some = inst.places_clear(PAGE).unwrap();
+        let some = inst.looked_clear(Looked::Places, PAGE).unwrap();
         let secs = t.elapsed().as_secs_f64();
         if some == 0 {
             break;

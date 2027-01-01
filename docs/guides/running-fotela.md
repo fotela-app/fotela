@@ -2,7 +2,7 @@
 title: Running fotela
 status: current
 last_reviewed: 2026-12-30
-applies_to: [crates/fotela/src/main.rs, scripts/build-heif-bundle.sh, scripts/build-video-bundle.sh, scripts/fetch-restic.sh, scripts/fetch-face-models.sh, scripts/convert-edgeface.sh, scripts/build-places.sh, scripts/probe-nfs-target.sh, scripts/test-nfs.sh, crates/fotela/src/backup_cli.rs, crates/fotela/src/faces_cli.rs, crates/fotela/src/search_cli.rs, crates/fotela/src/migrate_cli.rs, scripts/build-search-pack.sh]
+applies_to: [crates/fotela/src/main.rs, scripts/build-heif-bundle.sh, scripts/build-video-bundle.sh, scripts/fetch-restic.sh, scripts/fetch-face-models.sh, scripts/convert-edgeface.sh, scripts/build-places.sh, scripts/build-landmarks.sh, scripts/probe-nfs-target.sh, scripts/test-nfs.sh, crates/fotela/src/backup_cli.rs, crates/fotela/src/faces_cli.rs, crates/fotela/src/search_cli.rs, crates/fotela/src/migrate_cli.rs, scripts/build-search-pack.sh]
 ---
 
 # Running fotela
@@ -183,10 +183,12 @@ FOTELA_SEARCH_DIR=$PWD/target/release FOTELA_SEARCH_MODELS=<a folder the pack is
 Place names need no program of their own: `serve` downloads one file of borders into `db/places/`
 in the cache folder when an administrator turns them on in Administration → Place names
 ([place names](../architecture/place-names.md)). `scripts/build-places.sh <dir>` makes that file (a
-maintainer's step, needs `uv`). The test against the published file:
+maintainer's step, needs `uv`), and `scripts/build-landmarks.sh <dir>` the optional one of landmarks,
+in `db/places/landmarks/`. The tests against the published files:
 
 ```sh
 FOTELA_PLACES_FILE=<the published file, unpacked> FOTELA_PLACES_POINTS=<points of scripts/places/check.py> cargo test -p fotela-core --test integration places::   # without both it prints NOT TESTED
+FOTELA_LANDMARKS_FILE=<the published file, unpacked> FOTELA_LANDMARKS_POINTS=<points of scripts/places/check_landmarks.py> cargo test -p fotela-core --test integration places::   # the same for landmarks
 ```
 
 `serve` listens on the loopback interface unless told otherwise. While it runs it holds the data directory alone, so

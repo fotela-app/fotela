@@ -2,7 +2,7 @@
 
 use crate::common;
 use common::*;
-use fotela_core::{Borders, Changes, Instance, Placed, Viewer};
+use fotela_core::{Borders, Changes, Instance, Landmarks, Looked, PlaceName, Placed, Viewer};
 use fotela_media::testkit::{JpegSpec, photo_jpeg};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
@@ -183,7 +183,11 @@ fn with_photos() -> Sandbox {
 /// Looks up in the viewer's file what was not looked up in it yet, and stores it.
 fn look_up(inst: &Instance, viewer: &Viewer) {
     let borders = viewer.places().unwrap();
-    let positions = viewer.reader().unwrap().positions_to_place(borders.id(), "", 100).unwrap();
+    let positions = viewer
+        .reader()
+        .unwrap()
+        .positions_to_look(Looked::Places, borders.id(), "", 100)
+        .unwrap();
     let found: Vec<_> = positions
         .into_iter()
         .map(|at| {
@@ -221,13 +225,13 @@ fn a_photo_with_a_position_has_its_place_beside_it() {
     assert!(viewer.places().is_none());
     assert!(viewer.replace_places(Some(small(1))));
     let reader = viewer.reader().unwrap();
-    assert_eq!(reader.positions_to_place_count("small.1").unwrap(), 1);
-    assert!(!reader.has_places().unwrap());
+    assert_eq!(reader.positions_to_look_count(Looked::Places, "small.1").unwrap(), 1);
+    assert!(!reader.has_looked(Looked::Places).unwrap());
     assert!(detail(&viewer, &with).get("place").is_none(), "not looked up yet");
 
     look_up(&inst, &viewer);
-    assert!(reader.has_places().unwrap());
-    assert_eq!(reader.positions_to_place_count("small.1").unwrap(), 0);
+    assert!(reader.has_looked(Looked::Places).unwrap());
+    assert_eq!(reader.positions_to_look_count(Looked::Places, "small.1").unwrap(), 0);
     assert_eq!(
         detail(&viewer, &with)["place"],
         json!({
@@ -281,7 +285,7 @@ fn following_the_feed_gives_the_names_the_detail_has() {
     }
 
     assert!(viewer.replace_places(None));
-    assert_eq!(inst.places_clear(100).unwrap(), 1);
+    assert_eq!(inst.looked_clear(Looked::Places, 100).unwrap(), 1);
     let came = follow(&viewer, &mut position);
     assert_eq!(came.len(), 1);
     assert_eq!(came[0].0, with);
@@ -330,6 +334,240 @@ fn the_published_file_is_read_as_the_script_reads_it() {
     let count = points.lines().count();
     eprintln!("{count} points looked up in {}", borders.id());
     assert!(count > 0);
+    assert!(
+        other.is_empty(),
+        "{} points differ, first at lines {:?}",
+        other.len(),
+        &other[..other.len().min(20)]
+    );
+}
+
+fn marks(n: u32) -> Landmarks {
+    Landmarks::open(&fixture(&format!("landmarks.{n}.db"))).unwrap()
+}
+
+/// The English names of the landmark and the sight of a position in `landmarks.1.db`, or the local ones.
+fn marked(lat: f64, lon: f64) -> (Option<String>, Option<String>) {
+    let file = marks(1);
+    let (landmark, sight) = file.names(&file.find(lat, lon).unwrap()).unwrap();
+    let called = |n: Option<PlaceName>| n.map(|n| n.en.unwrap_or(n.name));
+    (called(landmark), called(sight))
+}
+
+fn name(called: &str) -> Option<String> {
+    Some(called.to_owned())
+}
+
+#[test]
+fn every_point_of_the_small_landmark_file_is_found_as_the_script_finds_it() {
+    let file = marks(1);
+    assert_eq!((file.id(), file.release()), ("landmarks.1", "none"));
+    let points = fs::read_to_string(fixture("landmarks.tsv")).unwrap();
+    assert!(points.lines().count() > 20);
+    for line in points.lines() {
+        let columns: Vec<&str> = line.split('\t').collect();
+        let id = |s: &str| (s != "-").then(|| s.parse::<i64>().unwrap());
+        let found = file.find(columns[0].parse().unwrap(), columns[1].parse().unwrap()).unwrap();
+        assert_eq!([found.landmark, found.sight], [id(columns[2]), id(columns[3])], "{line}");
+    }
+    for (lat, lon) in [(f64::NAN, 10.2), (50.62, f64::INFINITY), (90.5, 10.2), (50.62, -180.5)] {
+        assert_eq!(marked(lat, lon), (None, None), "{lat} {lon}");
+    }
+}
+
+#[test]
+fn the_best_known_landmark_that_holds_a_point_is_taken() {
+    assert_eq!(
+        marked(50.625, 10.205).0,
+        name("Tower"),
+        "a smaller and better known one inside the park"
+    );
+    assert_eq!(
+        marked(50.625, 10.225).0,
+        name("King's Park"),
+        "a smaller and less known one inside it"
+    );
+}
+
+#[test]
+fn without_a_known_one_the_smallest_named_area_is_taken() {
+    assert_eq!(marked(50.25, 10.55).0, name("Moor"));
+    assert_eq!(marked(50.23, 10.53).0, name("Birkenmoor"));
+}
+
+#[test]
+fn a_well_known_point_or_line_is_taken_within_50_metres() {
+    assert_eq!(marked(50.4002, 10.4).0, name("Summit"));
+    assert_eq!(marked(50.4006, 10.4).0, None);
+    assert_eq!(marked(50.4502, 10.405).0, name("Bridge"));
+}
+
+#[test]
+fn a_sight_farther_than_30_metres_is_not_named() {
+    assert_eq!(marked(50.70004, 10.2).1, name("Fountain"), "the nearer of two");
+    assert_eq!(marked(50.7005, 10.2).1, None);
+}
+
+/// Looks up in the viewer's landmark file what was not looked up in it yet, and stores it.
+fn look_up_landmarks(inst: &Instance, viewer: &Viewer) {
+    let file = viewer.landmarks().unwrap();
+    let reader = viewer.reader().unwrap();
+    let found: Vec<_> = reader
+        .positions_to_look(Looked::Landmarks, file.id(), "", 100)
+        .unwrap()
+        .into_iter()
+        .map(|at| {
+            let marked = file.find(at.lat, at.lon).unwrap();
+            (at, marked)
+        })
+        .collect();
+    inst.landmarks_put(&found).unwrap();
+}
+
+/// A library with one photo taken at a position, its server's view with both files in use and
+/// looked up, and the photo's id.
+fn taken_at(lat: f64, lon: f64) -> (Sandbox, Instance, Viewer, String) {
+    let sb = Sandbox::new();
+    let there = JpegSpec {
+        gps: Some((lat, lon)),
+        ..Default::default()
+    };
+    sb.write("there.jpg", &photo_jpeg(&there, 40, 20));
+    sb.write("nowhere.jpg", &photo_jpeg(&JpegSpec::default(), 42, 20));
+    sb.open().import("family", &sb.src()).unwrap();
+    let inst = sb.open();
+    let viewer = Viewer::beside(&inst).unwrap();
+    let (with, _) = ids(&sb, &viewer);
+    viewer.replace_places(Some(small(1)));
+    viewer.replace_landmarks(Some(marks(1)));
+    look_up(&inst, &viewer);
+    look_up_landmarks(&inst, &viewer);
+    (sb, inst, viewer, with)
+}
+
+#[test]
+fn a_landmark_and_a_sight_stand_before_the_town() {
+    let (_sb, _inst, viewer, photo) = taken_at(50.625, 10.225);
+    assert_eq!(
+        detail(&viewer, &photo)["place"],
+        json!({
+            "landmark": {"name": "Königspark", "en": "King's Park", "zh": "国王公园"},
+            "town": {"name": "Hafen", "en": "Harbour", "zh": "港城"},
+            "region": {"name": "Upper Westland", "zh": "上西区"},
+            "country": {"name": "Westland", "zh": "西国"},
+        })
+    );
+    viewer.replace_landmarks(None);
+    let place = &detail(&viewer, &photo)["place"];
+    assert!(place.get("landmark").is_none() && place["town"].is_object(), "{place}");
+    viewer.replace_landmarks(Some(marks(1)));
+    viewer.replace_places(None);
+    assert!(
+        detail(&viewer, &photo).get("place").is_none(),
+        "no landmark without place names"
+    );
+}
+
+#[test]
+fn a_sight_called_as_the_landmark_is_left_out() {
+    let (_sb, _inst, viewer, photo) = taken_at(50.6252, 10.2052);
+    assert!(viewer.landmarks().unwrap().find(50.6252, 10.2052).unwrap().sight.is_some());
+    let place = &detail(&viewer, &photo)["place"];
+    assert_eq!(
+        (&place["landmark"]["en"], place.get("near")),
+        (&json!("Tower"), None),
+        "{place}"
+    );
+}
+
+#[test]
+fn a_landmark_called_as_the_town_is_left_out_and_the_town_stays() {
+    let (_sb, _inst, viewer, photo) = taken_at(50.795, 10.295);
+    assert!(viewer.landmarks().unwrap().find(50.795, 10.295).unwrap().landmark.is_some());
+    let place = &detail(&viewer, &photo)["place"];
+    assert_eq!(
+        (&place["town"]["en"], place.get("landmark")),
+        (&json!("Harbour"), None),
+        "{place}"
+    );
+}
+
+#[test]
+fn the_feed_gives_a_photo_again_when_its_landmark_comes_changes_or_goes() {
+    let sb = with_photos();
+    let inst = sb.open();
+    let viewer = Viewer::beside(&inst).unwrap();
+    let (with, _) = ids(&sb, &viewer);
+    viewer.replace_places(Some(small(1)));
+    look_up(&inst, &viewer);
+    let mut position = None;
+    follow(&viewer, &mut position);
+    for (n, called) in [(1, "King's Park"), (2, "Queen's Park")] {
+        viewer.replace_landmarks(Some(marks(n)));
+        look_up_landmarks(&inst, &viewer);
+        let came = follow(&viewer, &mut position);
+        assert_eq!(came.len(), 1);
+        assert_eq!(
+            (came[0].0.as_str(), &came[0].1["place"]["landmark"]["en"]),
+            (with.as_str(), &json!(called))
+        );
+    }
+    viewer.replace_landmarks(None);
+    assert_eq!(inst.looked_clear(Looked::Landmarks, 100).unwrap(), 1);
+    let came = follow(&viewer, &mut position);
+    assert_eq!(came.len(), 1);
+    assert!(came[0].1["place"].get("landmark").is_none());
+    assert_eq!(came[0].1["place"]["town"]["en"], "Harbour");
+}
+
+#[test]
+fn a_landmark_file_that_is_damaged_is_refused_with_a_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("x.db");
+    let whole = fs::read(fixture("landmarks.1.db")).unwrap();
+    for bytes in [&whole[..whole.len() / 2], b"not a database", &[]] {
+        fs::write(&path, bytes).unwrap();
+        let why = Landmarks::open(&path).expect_err("a damaged file was opened");
+        assert!(!why.contains(dir.path().to_str().unwrap()), "{why}");
+    }
+    assert_eq!(
+        Landmarks::open(&fixture("small.1.db")).unwrap_err(),
+        "it is of another format",
+        "a border file"
+    );
+    fs::write(&path, &whole).unwrap();
+    let db = Connection::open(&path).unwrap();
+    db.execute("UPDATE landmark SET outline = x'80'", []).unwrap();
+    drop(db);
+    assert!(Landmarks::open(&path).unwrap().find(50.62, 10.2).is_err(), "no panic");
+}
+
+#[test]
+fn the_published_landmark_file_is_read_as_the_script_reads_it() {
+    let (file, points) = (
+        std::env::var_os("FOTELA_LANDMARKS_FILE"),
+        std::env::var_os("FOTELA_LANDMARKS_POINTS"),
+    );
+    let (Some(file), Some(points)) = (file, points) else {
+        eprintln!("NOT TESTED: the published landmark file (set FOTELA_LANDMARKS_FILE and FOTELA_LANDMARKS_POINTS)");
+        return;
+    };
+    let file = Landmarks::open(Path::new(&file)).unwrap();
+    let points = fs::read_to_string(points).unwrap();
+    let id = |s: &str| (s != "-").then(|| s.parse::<i64>().unwrap());
+    let other: Vec<usize> = points
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| {
+            let columns: Vec<&str> = line.split('\t').collect();
+            let found = file.find(columns[0].parse().unwrap(), columns[1].parse().unwrap()).unwrap();
+            file.names(&found).unwrap();
+            [found.landmark, found.sight] != [id(columns[2]), id(columns[3])]
+        })
+        .map(|(n, _)| n + 1)
+        .collect();
+    eprintln!("{} points looked up in {}", points.lines().count(), file.id());
+    assert!(points.lines().count() > 0);
     assert!(
         other.is_empty(),
         "{} points differ, first at lines {:?}",
