@@ -1062,7 +1062,7 @@ dependencies = [
 
 [[package]]
 name = "fotela"
-version = "0.2.0"
+version = "0.2.0-rc.4"
 dependencies = [
  "axum",
  "base64ct",
@@ -1092,7 +1092,7 @@ dependencies = [
 
 [[package]]
 name = "fotela-core"
-version = "0.2.0"
+version = "0.2.0-rc.4"
 dependencies = [
  "argon2",
  "blake3",
@@ -1117,7 +1117,7 @@ dependencies = [
 
 [[package]]
 name = "fotela-faces"
-version = "0.2.0"
+version = "0.2.0-rc.4"
 dependencies = [
  "blake3",
  "serde",
@@ -1128,7 +1128,7 @@ dependencies = [
 
 [[package]]
 name = "fotela-index"
-version = "0.2.0"
+version = "0.2.0-rc.4"
 dependencies = [
  "fotela-protocol",
  "rusqlite",
@@ -1141,7 +1141,7 @@ dependencies = [
 
 [[package]]
 name = "fotela-job"
-version = "0.2.0"
+version = "0.2.0-rc.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -1149,7 +1149,7 @@ dependencies = [
 
 [[package]]
 name = "fotela-media"
-version = "0.2.0"
+version = "0.2.0-rc.4"
 dependencies = [
  "chrono",
  "fotela-job",
@@ -1169,7 +1169,7 @@ dependencies = [
 
 [[package]]
 name = "fotela-protocol"
-version = "0.2.0"
+version = "0.2.0-rc.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -1178,7 +1178,7 @@ dependencies = [
 
 [[package]]
 name = "fotela-raw"
-version = "0.2.0"
+version = "0.2.0-rc.4"
 dependencies = [
  "fotela-media",
  "image",
@@ -1187,7 +1187,7 @@ dependencies = [
 
 [[package]]
 name = "fotela-seal"
-version = "0.2.0"
+version = "0.2.0-rc.4"
 dependencies = [
  "aead-stream",
  "argon2",
@@ -1204,7 +1204,7 @@ dependencies = [
 
 [[package]]
 name = "fotela-search"
-version = "0.2.0"
+version = "0.2.0-rc.4"
 dependencies = [
  "blake3",
  "fotela-media",
@@ -1230,7 +1230,7 @@ dependencies = [
 
 [[package]]
 name = "fotela-sources"
-version = "0.2.0"
+version = "0.2.0-rc.4"
 dependencies = [
  "fotela-protocol",
  "serde_json",
@@ -1240,7 +1240,7 @@ dependencies = [
 
 [[package]]
 name = "fotela-store"
-version = "0.2.0"
+version = "0.2.0-rc.4"
 dependencies = [
  "blake3",
  "flate2",
@@ -1262,7 +1262,7 @@ dependencies = [
 
 [[package]]
 name = "fotela-worker"
-version = "0.2.0"
+version = "0.2.0-rc.4"
 dependencies = [
  "blake3",
  "fotela-job",
