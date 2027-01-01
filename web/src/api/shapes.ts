@@ -850,6 +850,34 @@ export const searchModel = object({
 });
 export type SearchModel = Infer<typeof searchModel>;
 
+const faceModel = object({
+  name: str,
+  available: bool,
+  licence: str,
+  "personal_use_only?": bool,
+  "reason?": str,
+  // Missing where photo workers look at the photos: the models are theirs.
+  "ships?": bool,
+  // Bytes on the disk of a downloaded one.
+  "downloaded?": num,
+  "removable?": bool,
+  "offer?": object({ download: num, size: num }),
+});
+export type FaceModel = Infer<typeof faceModel>;
+/** `GET /api/admin/faces`: the server's face model (missing while its libraries differ), the models, a download, and each library. */
+export const faceModels = object({
+  "model?": str,
+  models: list(faceModel),
+  libraries: list(object({ slug: str, name: str, enabled: bool, model: str, progress: object({ done: num, total: num, running: bool }) })),
+  workers: bool,
+  checking: bool,
+  "download?": object({ model: str, done: num, total: num, checking: bool }),
+  "failed?": object({ model: str, reason: str }),
+  // What another model has to fetch from the storage of the originals.
+  "fetch_bytes?": num,
+});
+export type FaceModels = Infer<typeof faceModels>;
+
 /** `GET /api/admin/places`: whether place names are on, the border file, and a download as it goes. Sizes in bytes. */
 export const placesState = object({
   on: bool,

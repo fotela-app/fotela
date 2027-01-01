@@ -10,6 +10,7 @@ import { join } from "node:path";
 import * as shapes from "../../src/api/shapes.ts";
 import { mismatch } from "../../src/api/shapes.ts";
 import { admin as adminWords } from "../../src/i18n/en/admin.ts";
+import { common as commonWords } from "../../src/i18n/en/common.ts";
 import { faces as facesWords } from "../../src/i18n/en/faces.ts";
 import { shell as shellWords } from "../../src/i18n/en/shell.ts";
 import { viewer as viewerWords } from "../../src/i18n/en/viewer.ts";
@@ -151,13 +152,27 @@ export async function faces(report: Report, ctx: Ctx): Promise<void> {
             throw new Error(`${error instanceof Error ? error.message : String(error)}: ${JSON.stringify(last?.progress)}`);
           });
           report.exercised(`faces found in ${done.progress.done} photos with ${done.model} in ${((Date.now() - began) / 1000).toFixed(1)} s`);
-          // A model this server does not have is offered disabled, in this library's list (each library has one).
-          const card = page.getByRole("main");
-          for (const model of done.models.filter((one) => !one.available)) {
-            const option = card.getByRole("radio", { name: model.name === "edgeface" ? facesWords.modelEdgeface : model.name, exact: true });
-            if (!(await option.isDisabled())) throw new Error(`${model.name} is not available, but its choice is not disabled`);
-          }
           await peopleBesideThePhotos();
+        },
+      ],
+      [
+        "Administration's Faces page names the model in use, and asks before another is downloaded or used",
+        async () => {
+          const state = succeeded(await anna.get("/api/admin/faces"), "the face models") as shapes.FaceModels;
+          expectShape("the face models", shapes.faceModels, state);
+          if (state.model !== "sface") throw new Error(`the server's model is ${state.model ?? "not one"}`);
+          await quiet(page);
+          await page.goto(`${server.url}/admin/faces?library=${SLUG}`);
+          await page.getByRole("heading", { name: say(facesWords.modelInUse, { model: facesWords.modelSface }), exact: true }).waitFor();
+          const edgeface = page.getByRole("main").getByRole("button", { name: facesWords.modelEdgeface });
+          await edgeface.click();
+          const dialog = page.getByRole("dialog");
+          await dialog.getByText(facesWords.personalUseOnly, { exact: true }).waitFor();
+          await dialog.getByRole("button", { name: commonWords.cancel, exact: true }).click();
+          // Asked only: nothing was fetched and nothing changed.
+          const after = succeeded(await anna.get("/api/admin/faces"), "the face models") as shapes.FaceModels;
+          if (after.model !== "sface" || after.download !== undefined) throw new Error(`asking changed something: ${JSON.stringify(after)}`);
+          report.note(`EdgeFace is ${state.models.some((one) => one.name === "edgeface" && one.available) ? "here" : "offered as a download, which is not made"}`);
         },
       ],
       [

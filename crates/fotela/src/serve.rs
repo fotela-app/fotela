@@ -204,6 +204,8 @@ pub(crate) struct App {
     pub(crate) requests: crate::quiet::Requests,
     /// The faces found in the background, and the latest proposal of each library.
     pub(crate) faces: crate::faces::FaceDesk,
+    /// The downloaded face models.
+    pub(crate) face_models: crate::face_models::ModelsDesk,
     /// Search: the model's state, the settings, each library's progress, the query cache.
     pub(crate) search: crate::search::SearchDesk,
     /// Place names: the border files, the download as it goes, and what the worker has left.
@@ -1758,6 +1760,34 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
             Administrator,
             post(crate::search::indexing),
         ),
+        entry("GET", "/api/admin/faces", Administrator, get(crate::face_models::state)),
+        fixed_by(
+            Fixable::Faces,
+            entry(
+                "POST",
+                "/api/admin/faces/model",
+                Administrator,
+                post(crate::face_models::choose),
+            ),
+        ),
+        fixed_by(
+            Fixable::Faces,
+            entry(
+                "POST",
+                "/api/admin/faces/download/cancel",
+                Administrator,
+                post(crate::face_models::cancel),
+            ),
+        ),
+        fixed_by(
+            Fixable::Faces,
+            entry(
+                "POST",
+                "/api/admin/faces/models/remove",
+                Administrator,
+                post(crate::face_models::delete),
+            ),
+        ),
         entry("GET", "/api/admin/places", Administrator, get(crate::places::state)),
         fixed_by(
             Fixable::Places,
@@ -2335,6 +2365,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
     };
     let search_folder = instance.search_folder();
     let places_folder = instance.places_folder();
+    let face_models_folder = instance.face_models_folder();
     let search_helper = instance.search_helper_settings().map_err(std::io::Error::other)?;
     let workers = crate::workers::Workers::new(instance.worker_settings().map_err(std::io::Error::other)?, instance.tuning());
     let fixed = instance.fixed_settings().map_err(std::io::Error::other)?;
@@ -2450,7 +2481,8 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             feed_view: fotela_core::feed_view(),
             trash_retention_s: trash_timing.2,
             requests: crate::quiet::Requests::new(),
-            faces: crate::faces::FaceDesk::new(),
+            faces: crate::faces::FaceDesk::new(face_models_folder.for_helper()),
+            face_models: crate::face_models::ModelsDesk::new(face_models_folder),
             search: crate::search::SearchDesk::new(search_folder, search_helper).beside_workers(workers.are_set_up()),
             places: crate::places::PlacesDesk::new(places_folder),
             workers,
@@ -2728,6 +2760,13 @@ pub(crate) mod tests {
         pub(crate) left: Option<tempfile::TempDir>,
     }
 
+    /// How a [`Library`] finds faces, and where its models come from.
+    pub(crate) struct Facing {
+        pub(crate) helper: fotela_core::faces::FaceHelper,
+        pub(crate) known: fn(fotela_core::faces::FaceModel) -> Option<fotela_core::FaceModelFile>,
+        pub(crate) fetch: crate::face_models::Fetch,
+    }
+
     fn account(n: u128, role: Role, grants: Vec<Grant>) -> Account {
         Account {
             account_id: AccountId::from_u128(n),
@@ -2764,19 +2803,26 @@ pub(crate) mod tests {
         /// As [`Library::new`], with `no_login` as `serve --no-login` gives
         /// it, and restic looked for in `backup_tool`.
         pub(crate) fn serving(accounts: Vec<Person>, no_login: bool, backup_tool: Option<PathBuf>) -> Self {
-            Library::built(accounts, no_login, backup_tool, None, None)
+            Library::built(accounts, no_login, backup_tool, None, None, None)
         }
 
         /// As [`Library::new`], with search running. Its stand-ins are scripts, so not on Windows.
         #[cfg(unix)]
         pub(crate) fn searching(accounts: Vec<Person>, search: Searching) -> Self {
-            Library::built(accounts, false, None, Some(search), None)
+            Library::built(accounts, false, None, Some(search), None, None)
         }
 
         /// As [`Library::new`], knowing the border file `known`, which `fetch` downloads. The
         /// worker of place names is not started.
         pub(crate) fn placing(accounts: Vec<Person>, known: fotela_core::PlacesFile, fetch: crate::places::Fetch) -> Self {
-            Library::built(accounts, false, None, None, Some((known, fetch)))
+            Library::built(accounts, false, None, None, Some((known, fetch)), None)
+        }
+
+        /// As [`Library::new`], with this face helper and download. The face worker is not started.
+        /// The stand-in is a script, so not on Windows.
+        #[cfg(unix)]
+        pub(crate) fn facing(accounts: Vec<Person>, facing: Facing) -> Self {
+            Library::built(accounts, false, None, None, None, Some(facing))
         }
 
         fn built(
@@ -2785,6 +2831,7 @@ pub(crate) mod tests {
             backup_tool: Option<PathBuf>,
             mut search: Option<Searching>,
             places: Option<(fotela_core::PlacesFile, crate::places::Fetch)>,
+            facing: Option<Facing>,
         ) -> Self {
             let left = search.as_mut().and_then(|s| s.left.take());
             let new = left.is_none();
@@ -2840,6 +2887,22 @@ pub(crate) mod tests {
             let (backup, _) = crate::backup::BackupDesk::new(&inst, libraries.clone(), jobs.clone(), tool, backup_tool);
             let search_folder = inst.search_folder();
             let places_folder = inst.places_folder();
+            let face_models_folder = inst.face_models_folder();
+            let more = face_models_folder.for_helper().to_owned();
+            let (faces, face_models) = match facing {
+                Some(f) => (
+                    crate::faces::FaceDesk::with(Some(f.helper.with_more_models(&more))),
+                    crate::face_models::ModelsDesk::with(face_models_folder, f.known, f.fetch),
+                ),
+                None => {
+                    let none: crate::face_models::Fetch =
+                        Box::new(|_, _, _| Err(fotela_core::InstallError::Failed("no download in this test".into())));
+                    (
+                        crate::faces::FaceDesk::new(&more),
+                        crate::face_models::ModelsDesk::with(face_models_folder, |_| None, none),
+                    )
+                }
+            };
             // Nothing is downloaded by a test that does not bring its own download.
             let (known, fetch) = places.unwrap_or_else(|| {
                 let none: crate::places::Fetch =
@@ -2907,7 +2970,8 @@ pub(crate) mod tests {
                 feed_view: String::from("test"),
                 trash_retention_s: 30 * 86_400,
                 requests: crate::quiet::Requests::new(),
-                faces: crate::faces::FaceDesk::new(),
+                faces,
+                face_models,
                 search: match &search {
                     None => crate::search::SearchDesk::new(search_folder, None),
                     Some(searching) => {
@@ -3582,7 +3646,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 179 * 4 + 179 * 3);
+        assert_eq!(cases, 183 * 4 + 183 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -3696,7 +3760,7 @@ pub(crate) mod tests {
                 changes += 1;
             }
         }
-        assert_eq!((changes, for_devices), (79, 2));
+        assert_eq!((changes, for_devices), (82, 2));
         assert_eq!(lib.journal(), before);
     }
 
@@ -3824,7 +3888,7 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 179);
+        assert_eq!(listed.len(), 183);
     }
 
     #[test]

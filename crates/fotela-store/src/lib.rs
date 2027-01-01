@@ -7,6 +7,7 @@
 pub mod backup;
 mod derived;
 mod external;
+pub mod face_models;
 mod fence;
 mod fskind;
 mod fsutil;
@@ -15,6 +16,7 @@ pub mod lock_state;
 pub mod places;
 mod plain;
 mod probe;
+mod published;
 pub mod s3;
 mod sealed;
 pub mod search_folder;
@@ -27,13 +29,15 @@ mod waiting;
 pub mod conformance;
 
 pub use external::{ExternalEntry, ExternalStore};
+pub use face_models::{FaceModelFile, FaceModelsFolder};
 pub use fence::{Fence, LEASE_LOST, STOPPING_TEXT};
 pub use fotela_seal::{Cost, Passphrase, RecoveryCode, SealError, Typed, WeakPassphrase};
 pub use fskind::{FsFamily, FsKind, fs_kind};
 pub use kept_file::KeptFile;
-pub use places::{InstallError, PlacesFile, PlacesFolder, PlacesSource};
+pub use places::{PlacesFile, PlacesFolder, PlacesSource};
 pub use plain::{Durability, PlainStore};
 pub use probe::{FsChecks, PROBE_PREFIX, ProbeCheck, ProbeOps, RealOps, probe_dir};
+pub use published::{InstallError, PublishedFile, PublishedSource};
 pub use sealed::{
     InFolder, KEYRING, Keys, Known, Moved, ORIGINALS_KEY, Owner, Promised, SealedStore, Storage, Turn, Waiting, Waits,
 };

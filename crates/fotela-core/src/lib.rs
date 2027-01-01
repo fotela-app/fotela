@@ -56,8 +56,10 @@ pub use env::{AskPassphrase, Clock, Env, IdSource, LockChoice, OriginalsChoice, 
 pub use fotela_index::{CollectRow, GuestAsset, Placed, Position};
 pub use fotela_media::{THUMB_VERSION, can_thumbnail, remote, worker};
 pub use fotela_store::{BlobRead, Passphrase, RecoveryCode, Typed};
+pub use fotela_store::{
+    FaceModelFile, FaceModelsFolder, InstallError, PlacesFile, PlacesFolder, PlacesSource, PublishedFile, PublishedSource,
+};
 pub use fotela_store::{FsChecks, FsFamily, FsKind, s3};
-pub use fotela_store::{InstallError, PlacesFile, PlacesFolder, PlacesSource};
 pub use import::{FileOutcome, ImportReport, Skipped, StagedFile, UnitFile};
 pub use instance::{ExternalFolder, Instance, LibraryStatus, Located, LookOnly, Opener, Resolved, Status};
 pub use lease::LeaseHandle;

@@ -76,10 +76,12 @@ fn model_of(recorded: Option<&str>) -> Result<FaceModel, Failure> {
         .ok_or_else(|| Failure::Usage(format!("the library's face model {name:?} is not one this fotela knows")))
 }
 
-/// The helper beside this program, checked (about a second).
-fn engine() -> Result<FaceEngine, String> {
+/// The helper beside this program with the models there and the downloaded ones, checked (about a
+/// second).
+fn engine(downloaded: &fotela_core::FaceModelsFolder) -> Result<FaceEngine, String> {
     this_helper()
         .ok_or_else(|| "there is no folder to look for fotela-faces in".to_owned())?
+        .with_more_models(downloaded.for_helper())
         .works()
 }
 
@@ -94,6 +96,7 @@ pub fn run(command: FacesCommand, json: bool, data: Option<PathBuf>) -> Result<b
         }
     }
     let viewer = Viewer::beside(&inst)?;
+    let downloaded = inst.face_models_folder();
     match command {
         FacesCommand::Status { library } => {
             let settings = viewer.face_settings(&library)?;
@@ -102,7 +105,7 @@ pub fn run(command: FacesCommand, json: bool, data: Option<PathBuf>) -> Result<b
             let reader = viewer.reader()?;
             let (version, unavailable) = match model_of(settings.model.as_deref()) {
                 Err(Failure::Usage(why) | Failure::Data(why)) => (None, Some(why)),
-                Ok(model) => match engine() {
+                Ok(model) => match engine(&downloaded) {
                     Err(why) => (None, Some(why)),
                     Ok(engine) => match engine.version(model) {
                         Some(v) => (Some(v.to_owned()), None),
@@ -148,7 +151,7 @@ pub fn run(command: FacesCommand, json: bool, data: Option<PathBuf>) -> Result<b
         FacesCommand::Detect { library } => {
             let settings = viewer.face_settings(&library)?;
             let model = model_of(settings.model.as_deref())?;
-            let engine = engine().map_err(|why| Failure::Usage(format!("faces cannot be found here: {why}")))?;
+            let engine = engine(&downloaded).map_err(|why| Failure::Usage(format!("faces cannot be found here: {why}")))?;
             let version = engine
                 .version(model)
                 .ok_or_else(|| {

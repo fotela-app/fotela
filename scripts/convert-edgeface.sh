@@ -12,8 +12,8 @@
 # inputs give the same bytes; a different result is an error, and nothing is
 # installed. On success it runs scripts/fetch-face-models.sh <output-dir>,
 # which puts the file in <output-dir>/fotela-face-models/ with its notice.
-# That is also the file to attach to the fotela release that
-# fetch-face-models.sh downloads from.
+# Gzipped (gzip -9 -n), that is the file of the release face-edgeface-1, which
+# fetch-face-models.sh and serve download.
 #
 # EdgeFace's weights are CC BY-NC-SA 4.0: personal, non-commercial use only
 # (scripts/face-models/NOTICE-EdgeFace).

@@ -131,11 +131,11 @@ The helpers that ship beside the executable are built or fetched separately (the
 scripts/build-heif-bundle.sh target/release      # creates target/release/fotela-heif/
 scripts/build-video-bundle.sh target/release     # creates target/release/fotela-video/ (decode-only LGPL ffmpeg, ~30 s)
 scripts/fetch-restic.sh target/release           # creates target/release/fotela-backup/ (the official restic, pinned by SHA-256)
-scripts/fetch-face-models.sh target/release      # creates target/release/fotela-face-models/ (YuNet, SFace and, once published, EdgeFace; pinned by SHA-256)
+scripts/fetch-face-models.sh target/release      # creates target/release/fotela-face-models/ (YuNet, SFace and EdgeFace; pinned by SHA-256)
 scripts/convert-edgeface.sh target/release       # makes EdgeFace's file from Idiap's checkpoint instead (needs uv), then runs the fetch
 ```
 
-`--no-edgeface` leaves EdgeFace out, as the release archives do.
+`--no-edgeface` leaves EdgeFace out, as the release archives do; an administrator can download it in Administration → Faces.
 
 A helper is used only after it decodes a test picture correctly: `ffmpeg` 7.1, for one, returns
 only a corner of an iPhone photo and is refused. Until then, or with no helper installed, the page

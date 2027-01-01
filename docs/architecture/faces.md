@@ -1,8 +1,8 @@
 ---
 title: Faces
 status: current
-last_reviewed: 2026-12-26
-applies_to: [crates/fotela-faces/, crates/fotela-media/src/faces.rs, crates/fotela-media/src/faces/, crates/fotela-media/src/photo.rs, crates/fotela-media/src/helper.rs, crates/fotela/src/quiet.rs, crates/fotela-core/src/faces/, crates/fotela/src/faces.rs, crates/fotela/src/faces_cli.rs, crates/fotela-core/tests/face_detection.rs, crates/fotela/tests/faces.rs, crates/fotela-media/examples/face_timing.rs, crates/fotela-core/examples/face_proposal.rs, crates/fotela-media/assets/faces/, scripts/fetch-face-models.sh, scripts/convert-edgeface.sh, scripts/face-models/, scripts/faces-under-load.py]
+last_reviewed: 2027-01-01
+applies_to: [crates/fotela-faces/, crates/fotela-media/src/faces.rs, crates/fotela-media/src/faces/, crates/fotela-media/src/photo.rs, crates/fotela-media/src/helper.rs, crates/fotela/src/quiet.rs, crates/fotela-core/src/faces/, crates/fotela/src/faces.rs, crates/fotela/src/face_models.rs, crates/fotela-store/src/face_models.rs, crates/fotela/src/faces_cli.rs, crates/fotela-core/tests/face_detection.rs, crates/fotela/tests/faces.rs, crates/fotela-media/examples/face_timing.rs, crates/fotela-core/examples/face_proposal.rs, crates/fotela-media/assets/faces/, scripts/fetch-face-models.sh, scripts/convert-edgeface.sh, scripts/face-models/, scripts/faces-under-load.py]
 ---
 
 # Faces
@@ -11,7 +11,8 @@ Faces are found and described by a separate program, `fotela-faces` (`crates/fot
 which `cargo build` puts next to `fotela`. It is the only crate allowed to depend on the
 neural-network runtime, `tract-onnx`, so a crash or a memory spike in a model ends that process
 and never `serve`. Its model files are in the folder `fotela-face-models/` beside it, fetched or
-converted by `scripts/fetch-face-models.sh`, never downloaded when fotela runs.
+converted by `scripts/fetch-face-models.sh`. EdgeFace alone may also be
+[downloaded by an administrator](#the-servers-model), into the cache folder.
 `fotela-media/src/faces.rs` looks for both only in `FOTELA_FACES_DIR` when that is set, otherwise
 next to the executable, never on `PATH`. A model is used only after it passes a check on four
 public-domain photographs. SFace, the default, must pass for faces to be offered at all; EdgeFace
@@ -240,7 +241,11 @@ contract ([app contract](../reference/app-contract.md)) lists them for other cli
 | `GET /api/v1/libraries/{slug}/assets?person=` and `…/assets/ids?person=` | reader | A person's photos, as `?album=` |
 | `GET /api/v1/assets/{asset_id}` | reader or shown | `faces` when the library has them on and the caller is not answered through an album grant: each face found, assigned (a decision), suggested (the latest proposal) or unknown; ignored faces, and faces nobody decided about that are not clear (`Params::unclear`, the proposal's own bar), are left out, so a face too small to ask about cannot be named from the detail either; an assignment that lands on no face found is shown at its recorded box |
 | `GET /t/{asset_id}/face?box=x,y,w,h&size=160` | reader | A square JPEG of the face cut from the 1440 thumbnail, half again as large as the box, `size` 96 to 320; cached as `/t/` is |
-| `POST /api/admin/libraries/{slug}/faces` | administrator | `{"enabled"?, "model"?}`: records `faces.model` and `faces.enable` where they change, through the writer; a model that cannot be used, or turning faces on with one, is 400 with a sentence; answers as `GET …/faces` |
+| `POST /api/admin/libraries/{slug}/faces` | administrator | `{"enabled"}`: records `faces.enable` where it changes, and `faces.model` first when the library's model is not the server's, through the writer; turning faces on with a model that cannot be used is 400 with a sentence; answers as `GET …/faces` |
+| `GET /api/admin/faces` | administrator | The server's model, every model with what may be done with it, a download, and each library ([below](#the-servers-model)). The three routes after it answer the same |
+| `POST /api/admin/faces/model` | administrator | `{"model"}`: uses it in every library, downloading it first when it is not here |
+| `POST /api/admin/faces/download/cancel` | administrator | `{}`: stops a download and deletes what came |
+| `POST /api/admin/faces/models/remove` | administrator | `{"model"}`: deletes a downloaded model that no library names, and the faces it found |
 
 **The counts are the lists'.** Until 2026-12-07 `GET …/faces` counted the latest proposal itself.
 Answers given less than `SOON` apart are taken into one proposal, so the counts read right after
@@ -299,6 +304,47 @@ it, and no `faces` in the detail. The ops route refuses `faces.enable` and `face
 it refuses `asset.purge`. Person and face decisions (`face.skip` with them) are ordinary operations through `/ops`; a new
 person and their first face are two requests, `person.create` then `face.assign`.
 
+## The server's model
+
+One model for the whole server, since 2027-01-01 (OpenSpec `face-model-choice`; before, each library
+had a choice of its own). `crates/fotela/src/face_models.rs`; the page is Administration → Faces
+([the page](web-page.md)).
+
+- **It is recorded as before**: `faces.model` in the journal of every library whose own differs, so
+  no format changed. It is read back from the libraries: the one that all with faces on name; with
+  none on, the one that all with a record name; otherwise SFace. When libraries with faces on name
+  different ones (made so by an older version), the server has no model, each library goes on with
+  its own, and the page asks for a choice.
+- **Where the files are.** YuNet and SFace are only ever read beside the helper. EdgeFace may be
+  there too, or in `db/face-models/` in the cache folder (`fotela_store::FaceModelsFolder`), which the
+  helper is given as `--more-models`; the one beside the helper wins. `fotela faces` looks in both.
+  The folder is a cache: not backed up, and plain in an encrypted data directory because it is the
+  same for everybody. Its notice is kept beside it as `edgeface_base.onnx.txt`.
+- **Downloading.** Only when an administrator asks, on a thread of its own, from the release
+  `face-edgeface-1` of fotela's repository. Address, size and SHA-256 are in `faces::published`
+  (`crates/fotela-core/src/faces/mod.rs`). The file is unpacked as it comes, renamed into place once
+  its checksum matches, and then has to pass the helper's check on the four known photographs; only
+  then is the engine swapped and the model recorded. A download or a check that fails changes no
+  library, and the page says why. What an interrupted download left is removed at the next start.
+- **Using another model** looks at every photo of the libraries with faces on again, in the
+  background. Names and answers are in the journal and are kept. With the originals in a storage,
+  `fetch_bytes` says how much is fetched for it.
+- **Deleting** is for a downloaded model that no library names, also one with faces off. The
+  derived faces it found go too. One that came with fotela is not deleted.
+- **With [photo workers](workers.md)** the models are the workers': the choice is of what they have,
+  and nothing is downloaded or deleted here.
+- `faces` in [`[fixed]`](fixed-settings.md) refuses the three changes.
+
+`GET /api/admin/faces` answers `model` (absent while libraries differ), `models` (each `name`,
+`available`, `licence`, and as they apply `personal_use_only`, `reason`, `ships`, `downloaded` in
+bytes, `removable`, and `offer` with `download` and `size`), `libraries` (each `slug`, `name`,
+`enabled`, `model`, `progress`), `workers`, `checking`, `download` (`model`, `done`, `total`,
+`checking`), `failed` (`model`, `reason`) and `fetch_bytes`. No path of the server is in it: a reason
+is a fixed sentence, and the details go to the log.
+
+Tried on 2027-01-01 on a Mac with the published file: downloaded, checked, in use, and the four
+photographs looked at again within 6 s; then SFace chosen and EdgeFace deleted with its faces.
+
 ## `fotela faces`
 
 `fotela faces status|detect|clear --library <slug> [--json]` (`crates/fotela/src/faces_cli.rs`),
@@ -331,7 +377,7 @@ beside the real file.
 Every release archive ships `fotela-faces` and `fotela-face-models/` with YuNet and SFace, and so
 does the Docker image, which is the Linux archive's folder. EdgeFace never ships in a release
 (`scripts/package-release.sh` runs the fetch with `--no-edgeface`): it is for personal,
-non-commercial use, and is to become a download an administrator chooses (not built yet).
+non-commercial use, and is a [download an administrator chooses](#the-servers-model).
 `scripts/check-release.py` requires the helper to pass its check with SFace.
 
 ## The models and their licences
@@ -351,12 +397,12 @@ model files are data the helper reads, not Rust dependencies, so `cargo deny` do
 (see [dependencies](../reference/dependencies.md)).
 
 `scripts/fetch-face-models.sh <dir>` installs into `<dir>/fotela-face-models/`. It downloads YuNet
-and SFace from the OpenCV zoo's git-lfs media URLs at a pinned commit, and EdgeFace from a
-`fotela-app` GitHub release. With `--no-edgeface` EdgeFace is never fetched, and one already there
+and SFace from the OpenCV zoo's git-lfs media URLs at a pinned commit, and EdgeFace from the
+release `face-edgeface-1`, the file `serve` downloads too. With `--no-edgeface` EdgeFace is never fetched, and one already there
 is removed; the release archives are built this way. Every file is checked against its SHA-256
-before it is put in place; a wrong file is deleted and the script fails. The release asset does not
-exist yet (publishing it is the user's step): until it does, the script says so, installs YuNet and
-SFace, and exits 0, because SFace alone is a working install. A file already there with the right
+before it is put in place; a wrong file is deleted and the script fails. Should EdgeFace's release
+be gone, the script says so, installs YuNet and SFace, and exits 0, because SFace alone is a working
+install. A file already there with the right
 hash is not fetched again.
 
 `scripts/convert-edgeface.sh <dir>` makes the EdgeFace file from source instead. It downloads
@@ -507,7 +553,14 @@ and skipped again, the answer (sent right after another) ending the skip and lea
   list of questions, not among the skipped, `?person=`, the people list and a cover's
   crop, the trash, another model (EdgeFace) with the answers landing on its faces, and faces
   turned off; and `fotela faces` status, detect (twice: kept) and clear. `accounts.rs` holds the
-  routes to the table.
+  routes to the table. A downloaded model, with EdgeFace's file where a download puts it and the
+  real helper without it: used by `serve` and by `fotela faces` after a restart, refused to be
+  deleted while in use, then deleted with the names kept; also in an encrypted data directory.
+- `crates/fotela/src/face_models.rs`: which model is the server's, and, with a stand-in helper
+  (Unix), choosing, downloading, a download that fails, is cancelled or whose model fails its
+  check, deleting, libraries that differ, and bodies that are refused. Nothing there reaches the
+  network; the published file was downloaded by hand on 2027-01-01, through the page. Not tried:
+  a data directory in lease mode.
 - `crates/fotela-media/src/faces.rs`: reading and refusing answers, a missing helper, a picture
   too large, and stand-in helpers (Unix) that check the request they are sent, fail, hang, answer
   for another version, refuse one picture and answer the next (one start), or crash and hang and

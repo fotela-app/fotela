@@ -76,6 +76,15 @@ Then paste the lines the script printed into `known`
 (`crates/fotela-core/src/places.rs`). A release, once published, is not changed: a new file gets a
 new id and a release of its own.
 
+## The face model's release
+
+EdgeFace is not in fotela's release archives either: `serve` downloads it when an administrator
+chooses it ([faces](../architecture/faces.md#the-servers-model)), from the **pre-release**
+`face-edgeface-1`, which holds `edgeface_base.onnx.gz` and the notice. It was published on
+2027-01-01, and is not changed. A new file gets a new tag and a release of its own, once the
+project's owner says so; its address, size and SHA-256 then go into `faces::published`
+(`crates/fotela-core/src/faces/mod.rs`) and `scripts/face-models/pins.sh`.
+
 ## The Mac app
 
 The release workflow does not build the Mac app. On an Apple silicon Mac, at the release's tag:

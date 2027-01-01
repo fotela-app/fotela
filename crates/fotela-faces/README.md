@@ -18,6 +18,9 @@ known photographs (`crates/fotela-media/src/faces.rs`). See
 - `fotela-faces detect --models <dir> --model sface|edgeface [--min-score <s>]`:
   reads one binary PPM (P6, 8 bits per channel, RGB, at most 4096 pixels on
   each side) from stdin and writes one JSON object, one line, to stdout.
+  `--more-models <dir>`, here and with `serve`, names a second folder, looked in
+  for `edgeface_base.onnx` only, when it is not in the first: where fotela puts
+  one an administrator downloaded.
 - `fotela-faces serve --models <dir>`: answers requests on stdin, one after
   the other, until stdin ends (then it exits 0). This is how fotela runs it:
   the models are read and their plans built once, not once per picture.
