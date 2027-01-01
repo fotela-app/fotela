@@ -21,7 +21,7 @@ export function RunResult({ slug, onShow }: { slug: string; onShow: (assets: str
     >
       {ended === null ? null : (
         <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-xl bg-tint px-3 py-2.75">
-          <span className="flex min-w-0 flex-[1_1_16rem] flex-col gap-1 break-words">
+          <span className={`flex min-w-0 flex-col gap-1 break-words ${single ? "flex-auto" : "flex-[1_1_16rem]"}`}>
             {ended.phase === "undone" ? (
               <span className="font-semibold">{t(ended.merged ? "similar.undoneMerged" : "similar.undone")}</span>
             ) : (
