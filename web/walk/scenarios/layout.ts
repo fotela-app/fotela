@@ -1,9 +1,10 @@
 // Every screen in the made-up language and in English, at three widths, in both themes: nothing cut off, nothing over anything
 // else, readable, reachable without a pointer, big enough to press.
-import type { RecordingPage } from "../browser.ts";
+import type { Opened, RecordingPage } from "../browser.ts";
 import type { Report } from "../report.ts";
-import { browse, type Ctx, quiet, scenarios, until } from "../walks.ts";
-import { SCREEN_COUNT, visitScreens, type Visit, type Walked } from "./language.ts";
+import { browse, type Ctx, pageOf, quiet, scenarios, serve, succeeded, ulid, until, withSessionOf } from "../walks.ts";
+import { annaOf, lookedData } from "./duplicates.ts";
+import { routeTo, SCREEN_COUNT, visitScreens, type Visit, type Walked } from "./language.ts";
 
 const SIZES = [
   { width: 375, height: 812 },
@@ -396,6 +397,84 @@ async function tabThrough(page: RecordingPage): Promise<string[]> {
   return problems;
 }
 
+// ---- the pages of duplicates, which need a library with copies in it
+
+type Own = { name: string; open(page: RecordingPage, origin: string): Promise<void> };
+
+const OWN: Own[] = [
+  {
+    name: "the Duplicates page",
+    async open(page, origin) {
+      await page.goto(`${origin}/duplicates/family`);
+      await page.locator("main section[data-group]").first().waitFor();
+    },
+  },
+  {
+    name: "the Duplicates page, the dialog of many groups",
+    async open(page, origin) {
+      await page.goto(`${origin}/duplicates/family`);
+      // The first button of the bar of many, by its place under the toolbar: its words are in either language.
+      await page.locator("main .sticky.top-13 button").first().click();
+      // What was read of the groups is drawn: the merge switch.
+      await page.locator('dialog[open] input[role="switch"]').waitFor();
+    },
+  },
+  {
+    name: "the kept groups",
+    async open(page, origin) {
+      await page.goto(`${origin}/duplicates/family/kept`);
+      await page.locator("main li img").first().waitFor();
+    },
+  },
+];
+
+/** Opens each of `OWN` in each language, on a library with copies and one group kept whole, and calls what `visitScreens` calls. */
+async function visitDuplicates(ctx: Ctx, browser: Opened, each: (visit: Visit) => Promise<void>, finish: (visit: Visit) => Promise<void>): Promise<string[]> {
+  const unopened: string[] = [];
+  const server = await serve(ctx, await lookedData(ctx));
+  try {
+    const anna = await annaOf(server.url);
+    const groups = async () =>
+      succeeded(await anna.get("/api/v1/libraries/family/similar"), "similar groups") as { total: number; groups: { decided: number; photos: { asset_id: string; name: string }[] }[] };
+    const harbour = await until(
+      "the groups",
+      async () => {
+        const now = await groups();
+        return now.total === 6 ? now.groups.find((group) => group.photos.some((photo) => photo.name === "harbour.jpg")) : undefined;
+      },
+      60000,
+    );
+    const keep = harbour.photos.map((photo) => photo.asset_id);
+    succeeded(await anna.post("/api/v1/libraries/family/similar/keep", { groups: [{ op_id: ulid(), keep, trash: [], merge: false, decided: harbour.decided }] }), "keep a group");
+    for (const pseudo of [true, false]) {
+      const page = await pageOf(browser, server.url, `duplicates, ${pseudo ? "made-up" : "English"}`, { viewport: { width: 1440, height: 900 } });
+      await withSessionOf(page, server.url, anna);
+      await routeTo(page, server.url, { pseudo });
+      for (const screen of OWN) {
+        try {
+          await page.setViewportSize({ width: 1440, height: 900 });
+          await screen.open(page, server.url);
+          await quiet(page);
+          const lang = await page.evaluate(() => document.documentElement.lang);
+          if (pseudo ? lang !== "de-DE" : !lang.startsWith("en")) throw new Error(`the page says its language is "${lang}"`);
+          const visit = { screen: screen.name, pseudo, page };
+          await each(visit);
+          await page.setViewportSize({ width: 1440, height: 900 });
+          await screen.open(page, server.url);
+          await quiet(page);
+          await finish(visit);
+        } catch (error) {
+          unopened.push(`${pseudo ? "made-up" : "English"}: ${screen.name}: ${(error instanceof Error ? error.message : String(error)).split("\n")[0]}`);
+        }
+      }
+      await page.context().close();
+    }
+  } finally {
+    await server.stop();
+  }
+  return unopened;
+}
+
 // ---- the walk
 
 type Kind = "cut off" | "overlap" | "contrast" | "tablet" | "keys" | "targets";
@@ -504,6 +583,15 @@ export async function layout(report: Report, ctx: Ctx): Promise<void> {
           walked = await visitScreens(ctx, browser, [true, false], everyCombination, lastly);
           report.note(`layout: ${walked.visits} of ${walked.expected} screen visits made (${SCREEN_COUNT} screens, 2 languages), ${combinations} combinations of width and theme checked, ${sides} with the sidebar's button and ${folds} with a first photo to place; ${texts} texts read for contrast, ${pressed} controls measured`);
           if (walked.unopened.length > 0) throw new Error(`${walked.unopened.length} screen(s) could not be opened:\n  ${walked.unopened.join("\n  ")}`);
+        },
+      ],
+      [
+        "The Duplicates page, its dialog and the kept groups are opened likewise",
+        async () => {
+          const before = combinations;
+          const unopened = await visitDuplicates(ctx, browser, everyCombination, lastly);
+          report.note(`layout: ${OWN.length} screens of duplicates in 2 languages, ${combinations - before} combinations of width and theme checked`);
+          if (unopened.length > 0) throw new Error(`${unopened.length} screen(s) could not be opened:\n  ${unopened.join("\n  ")}`);
         },
       ],
       [

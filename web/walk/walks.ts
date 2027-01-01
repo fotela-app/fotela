@@ -22,6 +22,7 @@ import { app } from "./scenarios/app.ts";
 import { adminConsole } from "./scenarios/console.ts";
 import { addPhone } from "./scenarios/addPhone.ts";
 import { devices } from "./scenarios/devices.ts";
+import { duplicates } from "./scenarios/duplicates.ts";
 import { faces } from "./scenarios/faces.ts";
 import { firstPhotos } from "./scenarios/firstPhotos.ts";
 import { language } from "./scenarios/language.ts";
@@ -378,6 +379,7 @@ const groups: [string, (report: Report, ctx: Ctx) => Promise<void>][] = [
   ["organise", organise],
   ["upload", upload],
   ["faces", faces],
+  ["duplicates", duplicates],
   ["places", placeNames],
   ["console", adminConsole],
 ];
