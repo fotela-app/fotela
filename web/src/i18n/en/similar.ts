@@ -66,6 +66,7 @@ export const similar = {
   undo: "Undo", undone: "Everything is back as it was.", undoneMerged: "The photos are back. What the kept photos gained stays.",
   // ---- how far the looking is
   looking: "Looking for copies: {done} of {total}", comparing: "Comparing pictures: {done} of {total}", lookingNow: "Looking for copies", comparingNow: "Comparing pictures",
+  measuring: "Comparing quality: {done} of {total}", measuringNow: "Comparing quality",
   minutesLeft: { one: "About {count} minute left", other: "About {count} minutes left" }, hoursLeft: { one: "About {count} hour left", other: "About {count} hours left" }, daysLeft: { one: "About {count} day left", other: "About {count} days left" },
   paused: { one: "Paused: {count} photo waits", other: "Paused: {count} photos wait" }, pausedNow: "Paused",
   waitSearch: { one: "Waiting: search is still indexing {count} photo", other: "Waiting: search is still indexing {count} photos" }, waitSearchNow: "Waiting: search is still indexing photos", waitSearchHint: "Plain copies are listed already",

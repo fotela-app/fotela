@@ -61,18 +61,23 @@ function waiting({ waiting }: SimilarState): Line {
   }
 }
 
+const STEPS: Partial<Record<string, readonly ["similar.comparing" | "similar.measuring", "similar.comparingNow" | "similar.measuringNow"]>> = {
+  comparing: ["similar.comparing", "similar.comparingNow"],
+  measuring: ["similar.measuring", "similar.measuringNow"],
+};
+
 function lineOf(state: SimilarState): Line {
   const { progress } = state;
   switch (state.state) {
     case "looking": {
-      const comparing = state.step === "comparing";
-      const said = comparing ? t("similar.comparingNow") : t("similar.lookingNow");
+      const [step, now] = STEPS[state.step ?? ""] ?? (["similar.looking", "similar.lookingNow"] as const);
+      const said = t(now);
       const looking = { icon: <DuplicatesIcon />, ink: "text-muted", said, under: limit(state.limited) };
       if (progress === undefined) return { ...looking, bold: said };
       const numbers = { done: progress.done, total: progress.total };
       return {
         ...looking,
-        bold: comparing ? t("similar.comparing", numbers) : t("similar.looking", numbers),
+        bold: t(step, numbers),
         quiet: state.seconds_left === undefined ? undefined : timeLeft(state.seconds_left),
         bar: true,
       };

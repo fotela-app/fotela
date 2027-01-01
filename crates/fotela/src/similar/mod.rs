@@ -63,6 +63,7 @@ pub(crate) struct Published {
     pub(crate) groups: Arc<Vec<Group>>,
     pub(crate) fingerprints: Count,
     pub(crate) compared: Count,
+    pub(crate) measured: Count,
     pub(crate) passed_over: u64,
     /// Photos that were not compared, as they have no vector and none is on its way.
     pub(crate) without_vector: u64,
@@ -70,10 +71,9 @@ pub(crate) struct Published {
     pub(crate) limited: Option<Limited>,
     /// Something is still to do.
     pub(crate) left: bool,
-    /// The time one photo takes at the speed now, rest included; none while it is too early to tell.
-    pub(crate) per_photo: Option<Duration>,
-    /// Photos still to do of the libraries before it in line.
-    pub(crate) ahead: u64,
+    /// The time this library and those before it in line still take at the speed now, rest
+    /// included; none while it is too early to tell.
+    pub(crate) time_left: Option<Duration>,
     pub(crate) last_looked: Option<Timestamp>,
 }
 

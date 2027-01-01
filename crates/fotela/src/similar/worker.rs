@@ -35,6 +35,8 @@ const AFTER_AN_ERROR: Duration = Duration::from_secs(60);
 const ERRORS: u32 = 3;
 /// The photos timed at a speed before the time one takes is said.
 const TIMED: u32 = 20;
+/// The same where one takes long and there may be few: those measured at their full size.
+const TIMED_MEASURED: u32 = 3;
 
 /// Starts the worker.
 pub(crate) fn start(app: Arc<App>) {
@@ -77,6 +79,9 @@ struct Library {
     dirty: bool,
     /// Whether what [`LibrarySimilar::groups`] noted is still being measured.
     measuring: bool,
+    /// Whether it is the turn of comparing: the two take turns, a photo each, so that groups come
+    /// early and the count of photos compared goes on.
+    compare_next: bool,
     /// When the groups were last made, and how long it took.
     grouped: Option<(Instant, Duration)>,
     /// The groups and the photos their places are places in, made together.
@@ -97,6 +102,7 @@ impl Library {
             unread: false,
             dirty: true,
             measuring: false,
+            compare_next: false,
             grouped: None,
             photos: Arc::default(),
             groups: Arc::default(),
@@ -157,18 +163,28 @@ impl Library {
         Ok(())
     }
 
-    /// The next part of comparing or measuring; `Nothing` when there is none to do now.
-    fn compare(&mut self, app: &App, reader: &IndexReader, threads: usize, may_compare: bool) -> Result<Did> {
-        if self.measuring {
-            match self.similar.measure(&app.viewer, reader)? {
-                Did::Nothing => self.measuring = false,
-                did => return Ok(did),
+    /// The next part of comparing or measuring, and which of them; `Nothing` when there is none to
+    /// do now.
+    fn compare(&mut self, app: &App, reader: &IndexReader, threads: usize, may_compare: bool) -> (Step, Result<Did>) {
+        if may_compare && (self.compare_next || !self.measuring) {
+            let did = self.similar.compare(&app.viewer, reader, threads);
+            self.compare_next = matches!(did, Ok(Did::Part));
+            if !matches!(did, Ok(Did::Nothing)) {
+                return (Step::Compare, did);
             }
         }
-        match may_compare {
-            true => self.similar.compare(&app.viewer, reader, threads),
-            false => Ok(Did::Nothing),
+        if self.measuring {
+            let did = self.similar.measure(&app.viewer, reader);
+            self.compare_next = true;
+            if !matches!(did, Ok(Did::Nothing)) {
+                return (Step::Measure, did);
+            }
+            self.measuring = false;
+            if may_compare {
+                return (Step::Compare, self.similar.compare(&app.viewer, reader, threads));
+            }
         }
+        (Step::Compare, Ok(Did::Nothing))
     }
 }
 
@@ -206,7 +222,14 @@ impl Held {
     }
 }
 
-/// The time one photo takes, at one speed.
+#[derive(Clone, Copy, PartialEq)]
+enum Step {
+    Fingerprint,
+    Compare,
+    Measure,
+}
+
+/// The time one photo takes in one step, at one speed.
 #[derive(Default)]
 struct Pace {
     /// Spent on the photo in hand.
@@ -224,9 +247,44 @@ impl Pace {
         self.timed = self.timed.saturating_add(1);
     }
 
-    fn per_photo(&self) -> Option<Duration> {
-        (self.timed >= TIMED).then_some(self.average)
+    /// What `photos` take; none when too few were timed to say.
+    fn time(&self, photos: u64, enough: u32) -> Option<Duration> {
+        match photos {
+            0 => Some(Duration::ZERO),
+            _ => (self.timed >= enough).then(|| self.average.mul_f64(photos as f64)),
+        }
     }
+}
+
+#[derive(Default)]
+struct Paces {
+    fingerprint: Pace,
+    compare: Pace,
+    measure: Pace,
+}
+
+impl Paces {
+    fn of(&mut self, step: Step) -> &mut Pace {
+        match step {
+            Step::Fingerprint => &mut self.fingerprint,
+            Step::Compare => &mut self.compare,
+            Step::Measure => &mut self.measure,
+        }
+    }
+
+    fn time(&self, left: Left) -> Option<Duration> {
+        let fingerprint = self.fingerprint.time(left.fingerprint, TIMED)?;
+        let compare = self.compare.time(left.compare, TIMED)?;
+        Some(fingerprint + compare + self.measure.time(left.measure, TIMED_MEASURED)?)
+    }
+}
+
+/// Photos still to do, of each step.
+#[derive(Clone, Copy, Default)]
+struct Left {
+    fingerprint: u64,
+    compare: u64,
+    measure: u64,
 }
 
 #[derive(Default)]
@@ -242,7 +300,7 @@ struct Worker {
     /// [`super::SimilarDesk::asked`] as it was before the index was last read.
     read: u64,
     chosen: Option<SimilarSettings>,
-    pace: Pace,
+    paces: Paces,
     /// When it was last published, and what else than photos looked at it was made of.
     told: Option<(Instant, Outside)>,
     /// Whether the work went on since.
@@ -283,7 +341,7 @@ impl Worker {
         };
         if self.chosen != Some(settings) {
             self.chosen = Some(settings);
-            self.pace = Pace::default();
+            self.paces = Paces::default();
         }
         let included: Vec<&LibraryDoc> = documents
             .iter()
@@ -419,9 +477,8 @@ impl Worker {
             return false;
         };
         let began = Instant::now();
-        let measuring = !fingerprint && library.measuring;
-        let done = match fingerprint {
-            true => library.similar.fingerprint(&app.viewer, reader, held.make),
+        let (step, done) = match fingerprint {
+            true => (Step::Fingerprint, library.similar.fingerprint(&app.viewer, reader, held.make)),
             false => library.compare(app, reader, speed.threads(cores), may),
         };
         let took = began.elapsed();
@@ -429,24 +486,18 @@ impl Worker {
         self.untold = true;
         match done {
             Ok(Did::Nothing) => return false,
-            Ok(Did::Part) => self.pace.spent += took,
+            Ok(Did::Part) => self.paces.of(step).spent += took,
             Ok(Did::One) => {
                 library.errors = 0;
                 library.dirty = true;
-                // A photo measured was counted when it was compared.
-                let counted = !(measuring && library.measuring);
-                let spent = match counted {
-                    true => std::mem::take(&mut self.pace.spent) + took,
-                    false => took,
-                };
+                let pace = self.paces.of(step);
+                let spent = std::mem::take(&mut pace.spent) + took;
                 let rested = speed == Speed::Low && {
                     let woken = app.similar.wait_wake(spent);
                     self.woken |= woken;
                     !woken
                 };
-                if counted {
-                    self.pace.add(if rested { 2 * spent } else { spent });
-                }
+                pace.add(if rested { 2 * spent } else { spent });
             }
             Err(e) if e.is_storage_away() => {
                 say(app, doc, &e, "similar: a photo's storage does not answer");
@@ -468,8 +519,8 @@ impl Worker {
             let library = self.libraries.get(&doc.library_id);
             library.is_some_and(|l| l.has_fingerprinting(held.make))
         });
-        // Still to do of the libraries before: fingerprints, and comparisons.
-        let mut ahead = (0, 0);
+        // Of this library and those before it.
+        let mut to_do = Left::default();
         for doc in included {
             let id = &doc.library_id;
             let vectors = vectors_now(app, id);
@@ -517,7 +568,10 @@ impl Worker {
                 Some(why) if counts.without_vector > 0 => Some(why),
                 _ => unmeasured.then_some(Limited::ModelUnmeasured),
             };
-            let prints_left = prints_total - prints;
+            let (measured, measured_total) = counts.measured;
+            to_do.fingerprint += prints_total - prints;
+            to_do.compare += compared.total - compared.done;
+            to_do.measure += measured_total - measured;
             app.similar.publish(
                 id,
                 Some(Published {
@@ -528,18 +582,19 @@ impl Worker {
                         total: prints_total,
                     },
                     compared,
+                    measured: Count {
+                        done: measured,
+                        total: measured_total,
+                    },
                     passed_over: counts.passed_over,
                     without_vector: if own_way > 0 { 0 } else { counts.without_vector },
                     waiting,
                     limited,
                     left,
-                    per_photo: self.pace.per_photo(),
-                    ahead: if prints_left > 0 { ahead.0 } else { ahead.1 },
+                    time_left: self.paces.time(to_do),
                     last_looked: library.last_looked,
                 }),
             );
-            ahead.0 += prints_left;
-            ahead.1 += compared.total - compared.done;
         }
     }
 }
@@ -725,6 +780,31 @@ mod tests {
             }
             count(&folder)
         }
+    }
+
+    #[test]
+    fn the_time_left_goes_by_the_pace_of_each_step() {
+        let mut paces = Paces::default();
+        for _ in 0..TIMED {
+            paces.fingerprint.add(Duration::from_millis(10));
+        }
+        let left = |fingerprint, compare, measure| Left {
+            fingerprint,
+            compare,
+            measure,
+        };
+        assert_eq!(paces.time(left(100, 0, 0)), Some(Duration::from_secs(1)));
+        // How fast fingerprints are made says nothing about the other steps.
+        assert_eq!(paces.time(left(0, 100, 0)), None);
+        assert_eq!(paces.time(left(100, 0, 1)), None);
+        for _ in 0..TIMED {
+            paces.compare.add(Duration::from_millis(500));
+        }
+        for _ in 0..TIMED_MEASURED {
+            paces.measure.add(Duration::from_secs(2));
+        }
+        assert_eq!(paces.time(left(100, 100, 10)), Some(Duration::from_secs(71)));
+        assert_eq!(paces.time(Left::default()), Some(Duration::ZERO));
     }
 
     #[test]

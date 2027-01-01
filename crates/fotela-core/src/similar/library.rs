@@ -67,6 +67,8 @@ pub struct Counts {
     pub fingerprints: (u64, u64),
     /// Those compared, those without a vector and those passed over are done.
     pub compared: (u64, u64),
+    /// Of the photos in groups, as far as groups are known.
+    pub measured: (u64, u64),
     /// Photos no picture could be made of.
     pub passed_over: u64,
     /// Without those passed over.
@@ -484,6 +486,7 @@ impl LibrarySimilar {
                 continue;
             }
             counts.fingerprints.0 += u64::from(entry.is_some());
+            counts.measured.0 += u64::from(entry.is_some_and(|e| e.quality.is_some()));
             if self.slot(photo).is_none() {
                 counts.without_vector += 1;
                 counts.compared.0 += 1;
@@ -491,6 +494,7 @@ impl LibrarySimilar {
                 counts.compared.0 += u64::from(entry.is_some_and(|e| self.compared(e).is_some()));
             }
         }
+        counts.measured.1 = counts.measured.0 + self.unmeasured.len() as u64;
         counts
     }
 

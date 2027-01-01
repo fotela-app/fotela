@@ -97,8 +97,9 @@ pub fn choose(photos: &[SimilarPhoto], cluster: &Cluster, quality: &dyn Fn(usize
         }
     }
 
-    // "Alike, but larger" would be wrong beside a larger one: what spoke against that one is said.
-    if let (Reason::OnlyDifferenceIsSize, Some(step)) = (reason, smaller_for) {
+    // Neither "alike, but larger" nor "the same" is right beside a larger one: what spoke against
+    // that one is said.
+    if let (Reason::OnlyDifferenceIsSize | Reason::ImportedFirst, Some(step)) = (reason, smaller_for) {
         reason = step;
     }
 
@@ -210,6 +211,9 @@ mod tests {
     fn a_smaller_photo_is_not_said_to_be_larger() {
         let photos = [sized(1, 2400, 1600, 900), sized(2, 1200, 800, 500), sized(3, 900, 600, 100)];
         let qualities = [quality(20, true), quality(20, false), quality(20, false)];
+        recommends(chosen(&photos, &copies(&photos), &qualities), 1, Reason::MostDetail);
+
+        let photos = [sized(1, 2400, 1600, 900), sized(2, 1200, 800, 500), sized(3, 1200, 800, 500)];
         recommends(chosen(&photos, &copies(&photos), &qualities), 1, Reason::MostDetail);
     }
 

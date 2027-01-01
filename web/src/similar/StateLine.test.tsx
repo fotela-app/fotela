@@ -24,6 +24,17 @@ describe("the line that says how far the looking is", () => {
     expect(figures()).toEqual(["12400", "98000"]);
   });
 
+  it("says that the quality of the photos in groups is being compared", () => {
+    const { container } = shown(state("looking", { step: "measuring", progress: { done: 3, total: 160, passed_over: 0 } }));
+    expect(seen(container)).toEqual(["Comparing quality: 3 of 160"]);
+    expect(figures()).toEqual(["3", "160"]);
+  });
+
+  it("says that it is looking when the step is one it does not know", () => {
+    const { container } = shown(state("looking", { step: "later", progress }));
+    expect(seen(container)).toEqual(["Looking for copies: 12,400 of 98,000"]);
+  });
+
   it("says only that it is looking, with no bar, before it knows how far", () => {
     const { container } = shown(state("looking", { seconds_left: 60 }));
     expect(seen(container)).toEqual(["Looking for copies"]);

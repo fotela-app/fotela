@@ -65,18 +65,20 @@ fn described(settings: Option<SimilarSettings>, published: Option<&Published>, e
     };
     body.insert("state".into(), state.into());
 
-    let (step, Count { done, total }) = match p.fingerprints.done < p.fingerprints.total {
-        true => ("fingerprints", p.fingerprints),
-        false => ("comparing", p.compared),
+    let going = |count: Count| count.done < count.total;
+    let (step, Count { done, total }) = if going(p.fingerprints) {
+        ("fingerprints", p.fingerprints)
+    } else if !going(p.compared) && going(p.measured) {
+        ("measuring", p.measured)
+    } else {
+        ("comparing", p.compared)
     };
     let progress = json!({ "done": done, "total": total, "passed_over": p.passed_over });
     body.insert("progress".into(), progress);
     if state == "looking" {
         body.insert("step".into(), step.into());
-        if let Some(per_photo) = p.per_photo {
-            let photos = total.saturating_sub(done) + p.ahead;
-            let seconds = (per_photo.as_secs_f64() * photos as f64).ceil() as u64;
-            body.insert("seconds_left".into(), seconds.into());
+        if let Some(time_left) = p.time_left {
+            body.insert("seconds_left".into(), (time_left.as_secs_f64().ceil() as u64).into());
         }
     }
 
@@ -241,7 +243,7 @@ mod tests {
     fn it_is_waiting_while_something_keeps_what_is_left_from_being_done() {
         let waiting = Published {
             waiting: Some(Waiting::Faces),
-            per_photo: Some(Duration::from_secs(1)),
+            time_left: Some(Duration::from_secs(1)),
             ..going()
         };
         let told_of = told(&waiting);
@@ -272,7 +274,15 @@ mod tests {
         });
         assert_eq!(second["step"], "comparing");
         assert_eq!(second["progress"]["done"], 7);
-        // Both steps are done and the groups are still to be made again.
+        // Nothing is left but the photos of groups to be measured.
+        let third = told(&Published {
+            measured: count(3, 20),
+            left: true,
+            ..finished()
+        });
+        assert_eq!(third["step"], "measuring");
+        assert_eq!(third["progress"], json!({ "done": 3, "total": 20, "passed_over": 0 }));
+        // Every step is done and the groups are still to be made again.
         let grouping = told(&Published {
             left: true,
             ..finished()
@@ -398,33 +408,10 @@ mod tests {
     fn the_time_left_is_left_out_until_it_can_be_told() {
         assert!(told(&going()).get("seconds_left").is_none());
         let timed = Published {
-            per_photo: Some(Duration::from_millis(25)),
+            time_left: Some(Duration::from_millis(1500)),
             ..going()
         };
-        // 60 photos at 25 ms are 1.5 s.
         assert_eq!(told(&timed)["seconds_left"], 2);
-    }
-
-    #[test]
-    fn a_change_of_speed_changes_the_time_left() {
-        let at = |millis| {
-            told(&Published {
-                per_photo: Some(Duration::from_millis(millis)),
-                ..going()
-            })["seconds_left"]
-                .clone()
-        };
-        assert_eq!((at(500), at(2000)), (json!(30), json!(120)));
-    }
-
-    #[test]
-    fn the_libraries_before_it_count_in_the_time_left() {
-        let told_of = told(&Published {
-            per_photo: Some(Duration::from_secs(1)),
-            ahead: 1000,
-            ..going()
-        });
-        assert_eq!(told_of["seconds_left"], 1060);
     }
 
     #[test]
