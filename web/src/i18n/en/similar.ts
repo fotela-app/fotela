@@ -65,10 +65,10 @@ export const similar = {
   stoppedRest: { one: "Stopped. {count} group was not touched.", other: "Stopped. {count} groups were not touched." }, couldNotGoOn: "It could not go on:",
   undo: "Undo", undone: "Everything is back as it was.", undoneMerged: "The photos are back. What the kept photos gained stays.",
   // ---- how far the looking is
-  looking: "Looking for copies: {done} of {total}", comparing: "Comparing pictures: {done} of {total}", lookingNow: "Looking for copies",
+  looking: "Looking for copies: {done} of {total}", comparing: "Comparing pictures: {done} of {total}", lookingNow: "Looking for copies", comparingNow: "Comparing pictures",
   minutesLeft: { one: "About {count} minute left", other: "About {count} minutes left" }, hoursLeft: { one: "About {count} hour left", other: "About {count} hours left" }, daysLeft: { one: "About {count} day left", other: "About {count} days left" },
   paused: { one: "Paused: {count} photo waits", other: "Paused: {count} photos wait" }, pausedNow: "Paused",
-  waitSearch: { one: "Waiting: search is still indexing {count} photo", other: "Waiting: search is still indexing {count} photos" }, waitSearchHint: "Plain copies are listed already",
+  waitSearch: { one: "Waiting: search is still indexing {count} photo", other: "Waiting: search is still indexing {count} photos" }, waitSearchNow: "Waiting: search is still indexing photos", waitSearchHint: "Plain copies are listed already",
   waitFaces: "Waiting: fotela is finding faces", waitBackup: "Waiting: a backup is running", waitLookOnly: "Waiting: nothing can be changed on this server now",
   waitDisk: "Waiting: there is too little disk space for thumbnails", waitDiskHint: "10 GB have to stay free", waitOther: "Waiting",
   upToDate: "Up to date", lastLooked: "Last looked {ago}.", unread: { one: "{count} photo could not be read.", other: "{count} photos could not be read." },
