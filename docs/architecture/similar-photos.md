@@ -268,8 +268,12 @@ A trial on 905 photos on 2026-12-30, with scripts in Python and OpenCV:
 - **Vectors:** of the originals of crops of 25% a side, 97% were among the 20 nearest. The worst was
   21st. The code takes 50.
 
-905 photos say little about 100,000. Speed was not measured in Rust. These figures do not cover
-the 0.92 for shots.
+905 photos say little about 100,000. Speed was not measured in Rust.
+
+The finished code was run on the same 905 photos with the 8-bit model: 89 groups of copies (138 pairs)
+and 149 groups of similar shots. 475 pairs taken within 60 s pass the 0.92, and 374 of them are in one
+group. Most of the others are split between groups, because a shot is held against the first of its
+group alone. Whether a person agrees with those groups was not checked.
 
 ## What it misses
 
@@ -279,6 +283,8 @@ the 0.92 for shots.
 - **Two different pages of text** can be taken for one.
 - Crops and borders of a photo that has no vector, and mirrored crops.
 - A RAW whose JPEG has another name, or that records no camera or time.
+- **Which of several RAW shots is the sharpest.** A DNG is not measured, so "Sharpest" is then the
+  largest, and of equal sizes the first imported. In the run above that was so in 53 of the 149 groups.
 - A photo that comes back while the looking is off, or before the worker first reads the library,
   is not compared with photos looked at while it was away.
 - Videos, and copies in two libraries.
