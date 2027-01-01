@@ -1579,10 +1579,11 @@ export function usePlaces({ enabled = true }: Options = {}) {
     refetchInterval: (query) => {
       const state = query.state.data;
       if (state === undefined) return false;
+      const parts = [state, state.landmarks];
       // Just turned on, nothing has counted the photos yet.
-      const counting = state.on && state.waiting === undefined && state.damaged === undefined;
-      if (state.download !== undefined || counting) return 1000;
-      return (state.waiting ?? 0) > 0 || state.removing ? 3000 : false;
+      const counting = parts.some((part) => part.on && part.waiting === undefined && part.damaged === undefined);
+      if (counting || parts.some((part) => part.download !== undefined)) return 1000;
+      return parts.some((part) => (part.waiting ?? 0) > 0 || part.removing) ? 3000 : false;
     },
   });
 }
@@ -1605,6 +1606,9 @@ function usePlacesChange(path: string, details: boolean) {
 export const useTurnOnPlaces = () => usePlacesChange("/api/admin/places/on", true);
 export const useCancelPlaces = () => usePlacesChange("/api/admin/places/cancel", false);
 export const useTurnOffPlaces = () => usePlacesChange("/api/admin/places/off", true);
+export const useTurnOnLandmarks = () => usePlacesChange("/api/admin/places/landmarks/on", true);
+export const useCancelLandmarks = () => usePlacesChange("/api/admin/places/landmarks/cancel", false);
+export const useTurnOffLandmarks = () => usePlacesChange("/api/admin/places/landmarks/off", true);
 
 export type MovingStart = { source: string; folder: string; library: string; apply: boolean };
 

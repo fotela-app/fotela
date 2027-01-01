@@ -52,6 +52,8 @@ export const viewer = {
   placeValue: "{lat}, {lon}",
   placeJoin: ", ",
   placeNumbers: "Position",
+  // A sight close to where the photo was taken.
+  placeNear: "Near {place}",
   tags: "Tags",
   description: "Description",
   title: "Title",

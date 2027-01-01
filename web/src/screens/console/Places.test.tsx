@@ -15,8 +15,12 @@ const PATH = "/admin/places?library=family";
 
 const offered = { id: "2026-12-16.1", download: 82_247_010, size: 124_567_552 };
 const file = { id: "2026-12-16.1", release: "2026-12-16.0", size: 124_567_552 };
-const off = (more: Record<string, unknown> = {}) => ({ on: false, offered, update: false, removing: false, ...more });
-const on = (more: Record<string, unknown> = {}) => ({ on: true, file, offered, update: false, removing: false, waiting: 0, ...more });
+const marksOffered = { id: "landmarks-2026-12-16.1", download: 275_000_000, size: 530_000_000 };
+const marksFile = { id: "landmarks-2026-12-16.1", release: "2026-12-16.0", size: 530_000_000 };
+const marksOff = (more: Record<string, unknown> = {}) => ({ on: false, offered: marksOffered, update: false, removing: false, ...more });
+const marksOn = (more: Record<string, unknown> = {}) => ({ on: true, file: marksFile, offered: marksOffered, update: false, removing: false, waiting: 0, ...more });
+const off = (more: Record<string, unknown> = {}) => ({ on: false, offered, update: false, removing: false, landmarks: marksOff(), ...more });
+const on = (more: Record<string, unknown> = {}) => ({ on: true, file, offered, update: false, removing: false, waiting: 0, landmarks: marksOff(), ...more });
 
 const routes = (answer: () => unknown): Record<string, Route> => ({ "GET /api/admin/places": () => ({ body: answer() }) });
 const main = () => within(screen.getByRole("main"));
@@ -181,7 +185,7 @@ describe("the place names section", () => {
     cleanup();
     openAt(PATH, routes(() => on({ update: true, failed: reason })));
     expect(await screen.findByText(reason)).toBeTruthy();
-    expect(buttons()).toEqual(["Turn off", "Try again"]);
+    expect(buttons()).toEqual(["Turn off", "Try again", "Turn on"]);
     cleanup();
     openAt(PATH, routes(() => off({ damaged: "it is of another format" })));
     expect(await screen.findByText("it is of another format")).toBeTruthy();
@@ -190,7 +194,110 @@ describe("the place names section", () => {
     expect(buttons()).toEqual(["Download again"]);
   });
 
+  it("says what landmarks download, and turns them on only when pressed", async () => {
+    let now: unknown = on();
+    const { sent } = openAt(PATH, {
+      ...routes(() => now),
+      "POST /api/admin/places/landmarks/on": () => {
+        now = on({ landmarks: marksOff({ download: { done: 96_000_000, total: 275_000_000 } }) });
+        return { body: now };
+      },
+      "POST /api/admin/places/landmarks/cancel": () => {
+        now = on();
+        return { body: now };
+      },
+    });
+    const group = within(await screen.findByRole("region", { name: "Landmarks" }));
+    expect(group.getByText("Downloads 275 MB from fotela's releases on GitHub, and takes 530 MB on the disk.")).toBeTruthy();
+    expect(sent).toEqual([]);
+    fireEvent.click(group.getByRole("button", { name: "Turn on" }));
+    expect(await group.findByRole("progressbar", { name: "Downloading: 96 MB of 275 MB" })).toBeTruthy();
+    expect(screen.getByText("Place names are on")).toBeTruthy();
+    fireEvent.click(group.getByRole("button", { name: "Cancel" }));
+    expect(await group.findByRole("button", { name: "Turn on" })).toBeTruthy();
+    expect(sent.map((one) => one.url)).toEqual(["/api/admin/places/landmarks/on", "/api/admin/places/landmarks/cancel"]);
+  });
+
+  it("shows the landmark file, how many photos are left, and whose the data is", async () => {
+    openAt(PATH, routes(() => on({ landmarks: marksOn({ waiting: 1204 }) })));
+    const group = within(await screen.findByRole("region", { name: "Landmarks" }));
+    expect(group.getByText("Landmarks of 2026-12-16.0")).toBeTruthy();
+    expect(group.getByText("530 MB on the disk · 1,204 photos are still to be looked up")).toBeTruthy();
+    const notices = screen.getByRole("link", { name: "Notices and licences" });
+    expect(notices.getAttribute("href")).toBe("https://github.com/fotela-app/fotela/releases/tag/landmarks-2026-12-16.1");
+    expect(notices.parentElement?.textContent).toBe(
+      "Borders and landmarks: © OpenStreetMap contributors, Overture Maps Foundation. Open Database Licence. Sights: Overture Maps Foundation, Foursquare and others. Notices and licences",
+    );
+  });
+
+  it("asks before turning landmarks off, and leaves the towns", async () => {
+    let now: unknown = on({ landmarks: marksOn() });
+    const { sent } = openAt(PATH, {
+      ...routes(() => now),
+      "POST /api/admin/places/landmarks/off": () => {
+        now = on({ landmarks: marksOff({ removing: true }) });
+        return { body: now };
+      },
+    });
+    const group = within(await screen.findByRole("region", { name: "Landmarks" }));
+    fireEvent.click(group.getByRole("button", { name: "Turn off" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Turn landmarks off?" }));
+    expect(dialog.getByText("The file and the names of landmarks are deleted, which frees 530 MB. The towns stay as they are.")).toBeTruthy();
+    expect(sent).toEqual([]);
+    fireEvent.click(dialog.getByRole("button", { name: "Turn off" }));
+    await waitFor(() => expect(sent).toEqual([{ url: "/api/admin/places/landmarks/off", method: "POST", body: {} }]));
+    expect(await group.findByText("The names are still being removed.")).toBeTruthy();
+    expect(screen.getByText("Place names are on")).toBeTruthy();
+  });
+
+  it("says that turning place names off takes the landmarks too", async () => {
+    openAt(PATH, routes(() => on({ landmarks: marksOn() })));
+    fireEvent.click((await screen.findAllByRole("button", { name: "Turn off" }))[0] as HTMLElement);
+    const dialog = within(await screen.findByRole("dialog", { name: "Turn place names off?" }));
+    expect(dialog.getByText(/The files and the names, landmarks too, are deleted, which frees 654\.6 MB\./)).toBeTruthy();
+  });
+
+  it("says what is wrong with landmarks beside them, and not of place names", async () => {
+    openAt(PATH, routes(() => on({ landmarks: marksOff({ damaged: "it is of another format" }) })));
+    const group = within(await screen.findByRole("region", { name: "Landmarks" }));
+    expect(group.getByText("The file of landmarks is damaged:", { exact: false }).textContent).toContain("it is of another format");
+    expect(group.getByRole("button", { name: "Download again" })).toBeTruthy();
+    cleanup();
+    openAt(PATH, routes(() => on({ landmarks: marksOn({ update: true, failed: "the download failed" }) })));
+    expect(await screen.findByText("Newer landmarks are available (275 MB).")).toBeTruthy();
+    expect(screen.getByText("the download failed")).toBeTruthy();
+    expect(buttons()).toEqual(["Turn off", "Turn off", "Try again"]);
+  });
+
+  it("says nothing of landmarks while place names are off", async () => {
+    openAt(PATH, routes(() => off()));
+    expect(await screen.findByText("Place names are off")).toBeTruthy();
+    expect(screen.queryByText("Landmarks")).toBeNull();
+  });
+
+  it("reads again while landmarks are looked up, and then no more", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      let now: unknown = on({ landmarks: marksOn({ waiting: undefined }) });
+      const { reads } = openAt(PATH, routes(() => now));
+      expect(await screen.findByText("530 MB on the disk")).toBeTruthy();
+      now = on({ landmarks: marksOn({ waiting: 1 }) });
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(await screen.findByText("530 MB on the disk · 1 photo is still to be looked up")).toBeTruthy();
+      now = on({ landmarks: marksOn() });
+      await vi.advanceTimersByTimeAsync(3100);
+      expect(await screen.findByText("530 MB on the disk")).toBeTruthy();
+      const read = reads["/api/admin/places"];
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(reads["/api/admin/places"]).toBe(read);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
+    ["with landmarks", on({ landmarks: marksOn({ update: true, failed: "the download failed" }) })],
+    ["with landmarks to download", on()],
     ["off", off()],
     ["downloading", off({ download: { done: 1, total: 2 } })],
     ["on with newer borders", on({ update: true, failed: "the download failed" })],
