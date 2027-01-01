@@ -164,7 +164,7 @@ export async function faces(report: Report, ctx: Ctx): Promise<void> {
           await quiet(page);
           await page.goto(`${server.url}/admin/faces?library=${SLUG}`);
           await page.getByRole("heading", { name: say(facesWords.modelInUse, { model: facesWords.modelSface }), exact: true }).waitFor();
-          const edgeface = page.getByRole("main").getByRole("button", { name: new RegExp(facesWords.modelEdgeface.replace(/[()]/g, "\\$&")) });
+          const edgeface = page.getByRole("main").getByRole("button", { name: facesWords.modelEdgeface });
           await edgeface.click();
           const dialog = page.getByRole("dialog");
           await dialog.getByText(facesWords.personalUseOnly, { exact: true }).waitFor();
