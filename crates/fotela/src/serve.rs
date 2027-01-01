@@ -694,8 +694,9 @@ async fn supported() -> Response {
             // `faces`: people and faces (`/api/v1/libraries/{slug}/faces`, `…/people`, `…/faces/queue`,
             // `?person=`, the detail's `faces`, `/t/{asset_id}/face`). `server`: `/api/v1/server`, the
             // server's resources for an administrator. `search`: `/api/v1/libraries/{slug}/search` and
-            // `…/search/state`.
-            "features": ["timeline", "ops", "uploads", "assets", "changes", "months", "collections", "sharing", "archive", "jpeg", "faces", "server", "found", "search"],
+            // `…/search/state`. `similar`: similar photos, their groups, the settling of them and the
+            // kept list (`/api/v1/libraries/{slug}/similar…`).
+            "features": ["timeline", "ops", "uploads", "assets", "changes", "months", "collections", "sharing", "archive", "jpeg", "faces", "server", "found", "search", "similar"],
         })),
     )
         .into_response()
