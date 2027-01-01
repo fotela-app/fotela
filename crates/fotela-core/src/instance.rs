@@ -911,6 +911,12 @@ impl Instance {
         fotela_store::PlacesFolder::in_cache(&self.cache_dir, self.env.tuning.durable)
     }
 
+    /// The face models that were downloaded, beside the index. Not sealed in an encrypted data
+    /// directory: they are the same for everybody.
+    pub fn face_models_folder(&self) -> fotela_store::FaceModelsFolder {
+        fotela_store::FaceModelsFolder::in_cache(&self.cache_dir, self.env.tuning.durable)
+    }
+
     /// Stores what a border file says of these positions.
     pub fn places_put(&self, found: &[(Position, Placed)]) -> Result<()> {
         self.changeable()?;

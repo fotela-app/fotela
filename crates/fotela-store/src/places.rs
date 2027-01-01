@@ -8,158 +8,16 @@
 //! passed. The certificates are checked against the system's own store; the
 //! hash, not the host, decides what is installed.
 
-use crate::fsutil::{create_dirs, io_err, remove_optional, sync_dir};
-use crate::s3::system_roots;
-use crate::{Result, StoreError};
-use flate2::read::GzDecoder;
-use std::fs::{self, File};
-use std::io::{ErrorKind, Read, Write};
+use crate::fsutil::{io_err, remove_optional, sync_dir};
+use crate::{Result, StoreError, published};
+use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
-use ureq::tls::{Certificate, RootCerts, TlsConfig, TlsProvider};
 
-/// Connecting gives up after this long.
-const CONNECT: Duration = Duration::from_secs(30);
-/// A transfer that sends nothing for this long is given up.
-const STALL: Duration = Duration::from_secs(60);
-/// Redirects followed (GitHub sends a release file on to its download host).
-const REDIRECTS: u32 = 5;
+pub use published::{InstallError, PublishedFile as PlacesFile, PublishedSource as PlacesSource};
+
 /// The name no file has, for an id that is not one: the space keeps it out of the list.
 const NO_FILE: &str = "not an id.db";
-
-const NOT_PUBLISHED: &str = "the downloaded file is not the published one";
-const CANNOT_UNPACK: &str = "the downloaded file cannot be unpacked";
-
-/// One published border file: where it is and what it must be.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlacesFile {
-    /// Letters, digits, '.' and '-': also the name it gets in the folder.
-    pub id: String,
-    pub url: String,
-    /// Of the gzipped file, which is what is downloaded.
-    pub size: u64,
-    /// Of the gzipped file, 64 lower-case hex digits.
-    pub sha256: String,
-    /// Bytes once unpacked.
-    pub unpacked: u64,
-}
-
-/// Why a file was not installed.
-#[derive(Debug, PartialEq, Eq)]
-pub enum InstallError {
-    Cancelled,
-    /// The text is shown to an administrator.
-    Failed(String),
-}
-
-impl std::fmt::Display for InstallError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            InstallError::Cancelled => f.write_str("the download was cancelled"),
-            InstallError::Failed(why) => f.write_str(why),
-        }
-    }
-}
-
-impl std::error::Error for InstallError {}
-
-/// Where the files come from: an HTTPS client and the certificates it trusts.
-pub struct PlacesSource {
-    agent: ureq::Agent,
-}
-
-impl PlacesSource {
-    /// The system's own certificate store (the macOS keychain, Windows', the Linux CA bundle).
-    pub fn system() -> std::result::Result<PlacesSource, String> {
-        Ok(PlacesSource::with_roots(system_roots("the download's")?, STALL))
-    }
-
-    /// A source trusting only `certificates` (DER), giving a transfer up after `stall` without
-    /// a byte.
-    pub fn trusting(certificates: Vec<Vec<u8>>, stall: Duration) -> PlacesSource {
-        let roots = certificates.iter().map(|c| Certificate::from_der(c).to_owned()).collect();
-        PlacesSource::with_roots(roots, stall)
-    }
-
-    fn with_roots(roots: Vec<Certificate<'static>>, stall: Duration) -> PlacesSource {
-        #[allow(
-            deprecated,
-            reason = "ring is the approved provider; the deprecation only steers to aws-lc-rs"
-        )]
-        let mut provider = rustls::crypto::ring::default_provider();
-        // TLS 1.3 only, as everywhere in fotela.
-        provider.cipher_suites.retain(|suite| suite.tls13().is_some());
-        let tls = TlsConfig::builder()
-            .provider(TlsProvider::Rustls)
-            .root_certs(RootCerts::Specific(Arc::new(roots)))
-            .unversioned_rustls_crypto_provider(Arc::new(provider))
-            .build();
-        let config = ureq::Agent::config_builder()
-            .tls_config(tls)
-            .https_only(true)
-            .max_redirects(REDIRECTS)
-            .timeout_connect(Some(CONNECT))
-            .timeout_per_read(Some(stall))
-            .timeout_recv_response(Some(stall))
-            .user_agent(concat!("fotela/", env!("CARGO_PKG_VERSION")))
-            .build();
-        PlacesSource {
-            agent: config.new_agent(),
-        }
-    }
-
-    /// The body of `file.url`, which must be `file.size` bytes long when it says how long it is.
-    fn open(&self, file: &PlacesFile) -> std::result::Result<impl Read + use<>, InstallError> {
-        let response = self.agent.get(&file.url).call().map_err(|e| failed_download(said(&e)))?;
-        let body = response.into_body();
-        if let Some(length) = body.content_length()
-            && length != file.size
-        {
-            return Err(InstallError::Failed(NOT_PUBLISHED.into()));
-        }
-        Ok(body.into_reader())
-    }
-}
-
-/// What a failed request is told, without the address's query (a download host's signed
-/// address is long and says nothing to a person).
-fn said(error: &ureq::Error) -> String {
-    match error {
-        ureq::Error::StatusCode(code) => format!("the server answered {code}"),
-        ureq::Error::RequireHttpsOnly(_) => "it was sent to an address that is not https".into(),
-        ureq::Error::Timeout(_) => "the server stopped answering".into(),
-        ureq::Error::TooManyRedirects => "it was sent on too many times".into(),
-        other => other.to_string(),
-    }
-}
-
-/// [`said`], for an error met while the body was read.
-fn said_reading(error: &std::io::Error) -> String {
-    if let Some(inner) = error.get_ref().and_then(|e| e.downcast_ref::<ureq::Error>()) {
-        return said(inner);
-    }
-    match error.kind() {
-        ErrorKind::TimedOut | ErrorKind::WouldBlock => "the server stopped answering".into(),
-        _ => error.to_string(),
-    }
-}
-
-fn failed_download(why: String) -> InstallError {
-    InstallError::Failed(format!("the download failed: {why}"))
-}
-
-fn not_written(error: std::io::Error) -> InstallError {
-    InstallError::Failed(format!("the file could not be written: {error}"))
-}
-
-/// [`not_written`] for the helpers of this crate, whose errors name the path.
-fn not_written_store(error: StoreError) -> InstallError {
-    match error {
-        StoreError::Io { source, .. } => not_written(source),
-        other => InstallError::Failed(format!("the file could not be written: {other}")),
-    }
-}
 
 fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
@@ -183,8 +41,7 @@ impl PlacesFolder {
     /// The ids of the files there, sorted. An absent folder is none. Only plain files named
     /// `<id>.db` with a valid id count.
     pub fn installed(&self) -> Result<Vec<String>> {
-        let mut ids: Vec<String> = self
-            .plain_files()?
+        let mut ids: Vec<String> = published::plain_files(&self.dir)?
             .iter()
             .filter_map(|name| name.strip_suffix(".db"))
             .filter(|id| valid_id(id))
@@ -220,12 +77,7 @@ impl PlacesFolder {
 
     /// Removes what an interrupted download left (`*.part`). Asked once when the server starts.
     pub fn tidy(&self) -> Result<()> {
-        for name in self.plain_files()? {
-            if name.ends_with(".part") {
-                remove_optional(&self.dir.join(name))?;
-            }
-        }
-        Ok(())
+        published::tidy(&self.dir)
     }
 
     /// Downloads `file` from its address. `progress` is told the gzipped bytes read so far;
@@ -252,25 +104,7 @@ impl PlacesFolder {
                 "the file could not be written: its name is not a plain one".into(),
             ));
         }
-        create_dirs(&self.dir, self.flush).map_err(not_written_store)?;
-        let part = self.dir.join(format!("{}.db.part", file.id));
-        let result = (|| {
-            let mut out = File::create(&part).map_err(not_written)?;
-            unpack_checked(file, from, &mut out, progress)?;
-            if self.flush {
-                out.sync_all().map_err(not_written)?;
-            }
-            drop(out);
-            fs::rename(&part, self.for_reader(&file.id)).map_err(not_written)?;
-            if self.flush {
-                sync_dir(&self.dir).map_err(not_written_store)?;
-            }
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&part);
-        }
-        result
+        published::install(file, &self.dir, &format!("{}.db", file.id), self.flush, from, progress)
     }
 
     fn path_of(&self, id: &str) -> Result<PathBuf> {
@@ -278,25 +112,6 @@ impl PlacesFolder {
             return Err(StoreError::BadKey(id.to_owned()));
         }
         Ok(self.for_reader(id))
-    }
-
-    /// The names of the plain files in the folder; a symbolic link is not one.
-    fn plain_files(&self) -> Result<Vec<String>> {
-        let entries = match fs::read_dir(&self.dir) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(io_err(&self.dir)(e)),
-        };
-        let mut names = Vec::new();
-        for entry in entries {
-            let entry = entry.map_err(io_err(&self.dir))?;
-            if entry.file_type().map_err(io_err(&self.dir))?.is_file()
-                && let Some(name) = entry.file_name().to_str()
-            {
-                names.push(name.to_owned());
-            }
-        }
-        Ok(names)
     }
 }
 
@@ -307,122 +122,16 @@ impl std::fmt::Debug for PlacesFolder {
     }
 }
 
-/// Unpacks the gzipped bytes of `from` into `out`, and checks both against what `file` says.
-fn unpack_checked(
-    file: &PlacesFile,
-    from: &mut dyn Read,
-    out: &mut File,
-    progress: &mut dyn FnMut(u64) -> bool,
-) -> std::result::Result<(), InstallError> {
-    let mut counted = Counted {
-        inner: from,
-        done: 0,
-        size: file.size,
-        hash: ring::digest::Context::new(&ring::digest::SHA256),
-        progress,
-        stopped: None,
-    };
-    let mut buffer = vec![0u8; 64 * 1024];
-    let mut unpacked = 0u64;
-    let mut unpacks = true;
-    {
-        let mut decoder = GzDecoder::new(&mut counted);
-        loop {
-            let n = match decoder.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(n) => n,
-                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                Err(_) => {
-                    unpacks = false;
-                    break;
-                }
-            };
-            unpacked += n as u64;
-            // Before it is written: a small file must not be able to fill the disk.
-            if unpacked > file.unpacked {
-                return Err(counted
-                    .stopped
-                    .take()
-                    .unwrap_or_else(|| InstallError::Failed(NOT_PUBLISHED.into())));
-            }
-            out.write_all(&buffer[..n]).map_err(not_written)?;
-        }
-    }
-    // What follows the gzip stream, or what a stream that does not unpack left unread, counts too.
-    while counted.stopped.is_none() {
-        match counted.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(e) if e.kind() == ErrorKind::Interrupted => {}
-            Err(_) => break,
-        }
-    }
-    if let Some(why) = counted.stopped.take() {
-        return Err(why);
-    }
-    let hex: String = counted.hash.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect();
-    // Size and hash first: a file that was changed or cut short is not the published one,
-    // whether or not it unpacks.
-    if counted.done != file.size || hex != file.sha256 {
-        return Err(InstallError::Failed(NOT_PUBLISHED.into()));
-    }
-    if !unpacks {
-        return Err(InstallError::Failed(CANNOT_UNPACK.into()));
-    }
-    if unpacked != file.unpacked {
-        return Err(InstallError::Failed(NOT_PUBLISHED.into()));
-    }
-    Ok(())
-}
-
-/// The gzipped bytes as they are read: counted, hashed, told to `progress`, and stopped at the
-/// first byte too many.
-struct Counted<'a> {
-    inner: &'a mut dyn Read,
-    done: u64,
-    size: u64,
-    hash: ring::digest::Context,
-    progress: &'a mut dyn FnMut(u64) -> bool,
-    /// Why reading stopped, when it was not the gzip stream that failed.
-    stopped: Option<InstallError>,
-}
-
-impl Read for Counted<'_> {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        if self.stopped.is_some() {
-            return Err(std::io::Error::other("stopped"));
-        }
-        let most = (self.size - self.done).saturating_add(1).min(buffer.len() as u64) as usize;
-        let n = match self.inner.read(&mut buffer[..most]) {
-            Ok(n) => n,
-            Err(e) if e.kind() == ErrorKind::Interrupted => return Err(e),
-            Err(e) => {
-                self.stopped = Some(failed_download(said_reading(&e)));
-                return Err(std::io::Error::other("stopped"));
-            }
-        };
-        self.done += n as u64;
-        self.hash.update(&buffer[..n]);
-        if self.done > self.size {
-            self.stopped = Some(InstallError::Failed(NOT_PUBLISHED.into()));
-        } else if n > 0 && !(self.progress)(self.done) {
-            self.stopped = Some(InstallError::Cancelled);
-        }
-        if self.stopped.is_some() {
-            return Err(std::io::Error::other("stopped"));
-        }
-        Ok(n)
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use super::published::{CANNOT_UNPACK, NOT_PUBLISHED};
     use super::*;
     use flate2::Compression;
     use flate2::write::GzEncoder;
-    use std::io::{BufRead, BufReader};
+    use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
     /// What the test's server sends for a path: the status line's code, headers, and the body
     /// (with `stall`, it sends the first half and then waits, holding the connection).

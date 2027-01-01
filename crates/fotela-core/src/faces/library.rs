@@ -414,6 +414,13 @@ impl Viewer {
         let lib = self.library(slug)?;
         Ok(self.stores().remove_derived_kinds(&lib, &kind(""))?)
     }
+
+    /// Removes what `model` found on the photos of `lib` under each of its versions, and says how
+    /// many entries were removed. What other models found stays.
+    pub fn clear_faces_of(&self, lib: &LibraryId, model: FaceModel) -> Result<u32> {
+        let of_it = kind(&format!("{}-", model.name()));
+        Ok(self.stores().remove_derived_kinds(lib, &of_it)?)
+    }
 }
 
 #[cfg(test)]

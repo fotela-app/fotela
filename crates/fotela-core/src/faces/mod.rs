@@ -33,6 +33,25 @@ pub use fotela_media::faces::{
 
 use fotela_protocol::journal::FaceRef;
 
+/// What fotela publishes of `model`, for `serve` to download when an administrator asks; none for
+/// one that ships with fotela. `scripts/face-models/pins.sh` has the same file.
+pub fn published(model: FaceModel) -> Option<fotela_store::FaceModelFile> {
+    match model {
+        FaceModel::SFace => None,
+        FaceModel::EdgeFace => Some(fotela_store::FaceModelFile {
+            name: model.file().to_owned(),
+            published: fotela_store::PublishedFile {
+                id: "face-edgeface-1".to_owned(),
+                url: "https://github.com/fotela-app/fotela/releases/download/face-edgeface-1/edgeface_base.onnx.gz".to_owned(),
+                size: 67_692_913,
+                sha256: "537aa22c9bf55b0d2fff8fd7db20f4962b986019f2f105b441e41586a2514f86".to_owned(),
+                unpacked: 73_084_324,
+            },
+            notice: include_str!("../../../../scripts/face-models/NOTICE-EdgeFace").to_owned(),
+        }),
+    }
+}
+
 /// The derived kind of a model version (`sface-d7911c85` gives
 /// `faces-sface-d7911c85`): vectors of two versions are never compared, so
 /// each has its own entries.
