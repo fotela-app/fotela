@@ -26,6 +26,7 @@ use crate::interim::Peer;
 use crate::login::{bad_request, password_again};
 use crate::serve::{App, Failure, Message, Path, Query, blocking, only_keys};
 use crate::similar::Limited;
+use crate::similar::settings::SimilarSettings;
 use crate::workers::{Came, Desk, Key, Thing};
 use axum::Extension;
 use axum::Json;
@@ -180,7 +181,7 @@ struct Serving {
 /// `settings.json`, as read: the keys this build knows, and the whole object, so that a key a
 /// later build wrote is kept when the file is written again.
 #[derive(Debug, Clone, Default)]
-struct Settings {
+pub(crate) struct Settings {
     /// `model`: the pack chosen.
     pack: Option<String>,
     speed: Speed,
@@ -188,6 +189,9 @@ struct Settings {
     serving: Option<Serving>,
     /// `helper`: a paired helper on another computer; none is the one here.
     helper: Option<Pairing>,
+    /// `similar`: what an administrator chose for similar photos, kept here as this file is
+    /// written whole.
+    pub(crate) similar: Option<SimilarSettings>,
     object: serde_json::Map<String, serde_json::Value>,
 }
 
@@ -225,6 +229,7 @@ impl Settings {
             pack: text(object.get("model")),
             speed: text(object.get("speed")).and_then(|s| Speed::named(&s)).unwrap_or_default(),
             serving,
+            similar: object.get("similar").and_then(SimilarSettings::read),
             object,
         }
     }
@@ -262,6 +267,12 @@ impl Settings {
             }
             None => o.remove("helper"),
         };
+        // Only when it changed, for the same reason.
+        if s.similar != self.similar
+            && let Some(similar) = &s.similar
+        {
+            similar.write(o);
+        }
         s
     }
 
@@ -596,7 +607,7 @@ impl SearchDesk {
         *self.engine.write().unwrap_or_else(|p| p.into_inner()) = engine;
     }
 
-    fn settings(&self) -> Settings {
+    pub(crate) fn settings(&self) -> Settings {
         self.settings.read().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
@@ -1904,7 +1915,7 @@ fn operators_only() -> Failure {
 }
 
 /// Writes a change of the settings for a route.
-async fn save_for(app: &Arc<App>, change: impl FnOnce(&mut Settings) + Send + 'static) -> Result<(), Failure> {
+pub(crate) async fn save_for(app: &Arc<App>, change: impl FnOnce(&mut Settings) + Send + 'static) -> Result<(), Failure> {
     let on = app.clone();
     match tokio::task::spawn_blocking(move || save(&on, change)).await {
         Ok(Ok(())) => Ok(()),
