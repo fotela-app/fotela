@@ -5,6 +5,7 @@ import { account as accountWords } from "../../src/i18n/en/account.ts";
 import { family as familyWords } from "../../src/i18n/en/family.ts";
 import { login as words } from "../../src/i18n/en/login.ts";
 import { shell as shellWords } from "../../src/i18n/en/shell.ts";
+import { similar as similarWords } from "../../src/i18n/en/similar.ts";
 import { watched as watchedWords } from "../../src/i18n/en/watched.ts";
 import { welcome as welcomeWords } from "../../src/i18n/en/welcome.ts";
 import { LOGGED_OUT, type RecordingPage } from "../browser.ts";
@@ -82,20 +83,24 @@ export async function login(report: Report, ctx: Ctx): Promise<void> {
             await quiet(page);
             if ((await photosIn(page)) !== 0) throw new Error("a photo is in the document of the wizard");
             if ((await page.getByRole("navigation", { name: shellWords.views }).count()) !== 0) throw new Error("the frame is shown with the wizard");
-            await page.getByText(say(welcomeWords.stepOf, { n: 1, m: 2 })).waitFor();
+            await page.getByText(say(welcomeWords.stepOf, { n: 1, m: 3 })).waitFor();
             await page.getByLabel(words.login, { exact: true }).fill("anna");
             await page.getByLabel(words.name, { exact: true }).fill("Anna");
             await page.getByLabel(words.password, { exact: true }).fill(PASSWORD);
             await page.getByRole("button", { name: words.createAdministrator }).click();
             // The data has a library already: its step is passed over.
+            await page.getByRole("heading", { name: similarWords.askTitle }).waitFor();
+            await page.getByText(say(welcomeWords.stepOf, { n: 2, m: 3 })).waitFor();
+            await page.getByRole("radio", { name: similarWords.notNow }).check();
+            await page.getByRole("button", { name: similarWords.proceed }).click();
             await page.getByRole("heading", { name: welcomeWords.photosTitle }).waitFor();
-            await page.getByText(say(welcomeWords.stepOf, { n: 2, m: 2 })).waitFor();
+            await page.getByText(say(welcomeWords.stepOf, { n: 3, m: 3 })).waitFor();
             const session = (await (await page.request.get(`${server.url}/api/v1/session`)).json()) as { account?: { login: string; role: string } };
             if (session.account?.login !== "anna" || session.account.role !== "administrator") throw new Error(`the session is ${JSON.stringify(session)}`);
             // The address holds the step: a reload is where it was.
             await page.reload();
             await page.getByRole("heading", { name: welcomeWords.photosTitle }).waitFor();
-            await page.getByText(say(welcomeWords.stepOf, { n: 2, m: 2 })).waitFor();
+            await page.getByText(say(welcomeWords.stepOf, { n: 3, m: 3 })).waitFor();
             // As the server records it: on macOS the temporary folder is under /private.
             const folder = realpathSync(mkdtempSync(join(ctx.dir, "watched-")));
             await page.getByRole("button", { name: new RegExp(`^${welcomeWords.fromFolder}`) }).click();

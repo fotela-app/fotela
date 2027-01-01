@@ -2,14 +2,16 @@
 // page of its own outside the frame. The steps, and which a run takes, are in `steps.ts`.
 import { Link, useNavigate } from "@tanstack/react-router";
 import { type FormEvent, type ReactNode, useState } from "react";
-import { useBackup, useChangeWatch, useCreateLibrary, useLibraries, useMoving, useSession, useSetUp, useWatch } from "../../api/queries";
+import { useBackup, useChangeWatch, useCreateLibrary, useLibraries, useMoving, useSession, useSetUp, useSimilarSettings, useWatch } from "../../api/queries";
 import type { Library } from "../../api/shapes";
 import { formatNumber, t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
 import { FolderInput } from "../../shell/FolderInput";
 import { OutcomeBar } from "../../shell/outside";
 import { ErrorPage, LoadingPage } from "../../shell/states";
+import { useAdministrator } from "../../shell/SettingsFrame";
 import { useCurrentLibrary } from "../../shell/useCurrentLibrary";
+import { Questions } from "../../similar/Questions";
 import { Button, Field, goLink, inputClass, Mark } from "../../ui";
 import { ChooseExport } from "../console/Moving";
 import { Said, useEncrypted, useFixed } from "../console/parts";
@@ -32,8 +34,15 @@ export function Welcome({ asked, of, way }: { asked: Step | undefined; of: numbe
   const [plan, setPlan] = useState<readonly Step[]>();
   // The folder the photos step added, as the server answered: its list shows it only once the watcher has read it.
   const [added, setAdded] = useState<string | null>(null);
-  const server: Server = { setup: session?.setup ?? false, loginOff: session?.no_login === true, libraries: libraries.data?.length };
-  if (plan === undefined && session !== undefined && server.libraries !== undefined) setPlan(planOf(server));
+  // Whether the question about duplicates is answered, which only an administrator may read: not before there is one.
+  const administrator = useAdministrator();
+  const similar = useSimilarSettings({ enabled: administrator });
+  // When it cannot be read it counts as answered, also while it is read again: the wizard never stands still.
+  const duplicates = similar.data?.asked ?? (similar.errorUpdateCount > 0 ? true : undefined);
+  const server: Server = { setup: session?.setup ?? false, loginOff: session?.no_login === true, libraries: libraries.data?.length, duplicates };
+  if (plan === undefined && session !== undefined && server.libraries !== undefined && (!administrator || duplicates !== undefined)) {
+    setPlan(planOf(server, asked));
+  }
   if (plan === undefined) {
     return libraries.isError ? <ErrorPage error={libraries.error} onRetry={() => void libraries.refetch()} /> : <LoadingPage />;
   }
@@ -74,6 +83,8 @@ export function Welcome({ asked, of, way }: { asked: Step | undefined; of: numbe
           <AccountStep loginOff={server.loginOff} onDone={() => next()} />
         ) : step === "library" ? (
           <LibraryStep onDone={(slug) => next(slug)} />
+        ) : step === "duplicates" ? (
+          <Questions where="wizard" onAnswered={() => next()} />
         ) : library === undefined ? (
           <Loading />
         ) : step === "photos" ? (

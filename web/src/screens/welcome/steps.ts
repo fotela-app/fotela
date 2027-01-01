@@ -1,11 +1,14 @@
 // The first-run wizard's steps: one table, in order, and which of them a run takes.
 
 /** Every step, in the order a person goes through them. */
-export const STEPS = ["account", "library", "photos", "done"] as const;
+export const STEPS = ["account", "library", "duplicates", "photos", "done"] as const;
 export type Step = (typeof STEPS)[number];
 
-/** What the server has, as the page last read it. `libraries` is undefined while the list is being read again. */
-export type Server = { setup: boolean; loginOff: boolean; libraries: number | undefined };
+/**
+ * What the server has, as the page last read it. `libraries` is undefined while the list is being read again;
+ * `duplicates`, whether somebody answered the question about duplicates, is undefined while that is not known.
+ */
+export type Server = { setup: boolean; loginOff: boolean; libraries: number | undefined; duplicates: boolean | undefined };
 
 type Row = {
   /**
@@ -15,23 +18,34 @@ type Row = {
   lacking?: (server: Server) => boolean | undefined;
   /** Whether the page can do the step at all. */
   possible?: (server: Server) => boolean;
+  /**
+   * What the step lacks holds only within a run: asked for a later step, the run does not go back to it. Nobody is
+   * stopped on a link to the ways to bring photos in by a question they can answer elsewhere at any time.
+   */
+  withinRun?: boolean;
 };
 
 const ROWS: Record<Step, Row> = {
   account: { lacking: (server) => server.setup },
   library: { lacking: (server) => (server.libraries === undefined ? undefined : server.libraries === 0) },
+  duplicates: { lacking: (server) => (server.duplicates === undefined ? undefined : !server.duplicates), withinRun: true },
   // Bringing photos in is for someone logged in: under --no-login the run ends without it.
   photos: { possible: (server) => !server.loginOff },
   done: {},
 };
+
+const indexOfAsked = (asked: Step | undefined) => (asked === undefined ? 0 : STEPS.indexOf(asked));
+
+/** Whether the run, asked for `asked`, is past a step whose question holds only within a run. */
+const past = (step: Step, asked: Step | undefined) => ROWS[step].withinRun === true && STEPS.indexOf(step) < indexOfAsked(asked);
 
 /**
  * The steps of one run, decided once, as it opens: a step whose work the server already has is passed over, and so
  * is one the page cannot do. Decided once, because making the account or the library must not take its step out of
  * the count while the person goes on.
  */
-export function planOf(server: Server): Step[] {
-  return STEPS.filter((step) => ROWS[step].lacking?.(server) !== false && (ROWS[step].possible?.(server) ?? true));
+export function planOf(server: Server, asked: Step | undefined): Step[] {
+  return STEPS.filter((step) => !past(step, asked) && ROWS[step].lacking?.(server) !== false && (ROWS[step].possible?.(server) ?? true));
 }
 
 /**
@@ -39,8 +53,9 @@ export function planOf(server: Server): Step[] {
  * it has is never shown again, so nothing is made twice; otherwise the asked step, or the next one the run takes.
  */
 export function resolve(plan: readonly Step[], asked: Step | undefined, server: Server): Step {
-  const from = asked === undefined ? 0 : STEPS.indexOf(asked);
+  const from = indexOfAsked(asked);
   for (const step of plan) {
+    if (past(step, asked)) continue;
     const lacking = ROWS[step].lacking?.(server);
     if (lacking === true) return step;
     if (lacking === undefined && STEPS.indexOf(step) >= from) return step;

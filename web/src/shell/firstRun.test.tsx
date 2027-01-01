@@ -1,5 +1,5 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../api/queries";
@@ -14,9 +14,9 @@ const account = (role: string) => ({ setup: false, no_login: false, account: { a
 const folder = { dir: "/in", library: "family", delete_after_import: false, reachable: true, problem: null, imported: 0, duplicates: 0, skipped: [], failed: [], waiting: 0, notifications: null, last_scan: null };
 const running = { source: "immich", dir: "/export", library: "family", apply: true, started: "2026-12-29T10:00:00Z", stopping: false, bytes_read: 0, progress: { step: "read", done: 0, total: 0 } };
 
-type World = { role?: string; libraries?: unknown[]; folders?: unknown[]; moving?: unknown; watchStatus?: number };
+type World = { role?: string; libraries?: unknown[]; folders?: unknown[]; moving?: unknown; watchStatus?: number; asked?: boolean; similarStatus?: number };
 
-function open(path: string, { role = "administrator", libraries = [lib("family")], folders = [], moving, watchStatus = 200 }: World = {}) {
+function open(path: string, { role = "administrator", libraries = [lib("family")], folders = [], moving, watchStatus = 200, asked = true, similarStatus = 200 }: World = {}) {
   const calls: string[] = [];
   vi.stubGlobal(
     "fetch",
@@ -27,6 +27,9 @@ function open(path: string, { role = "administrator", libraries = [lib("family")
       if (url === "/api/v1/libraries") return json({ libraries });
       if (url === "/api/watch") return watchStatus === 200 ? json({ folders }) : json({ error: "no" }, watchStatus);
       if (url === "/api/admin/migrate") return json({ sources: [], ...(moving === undefined ? {} : { running: moving }) });
+      if (url === "/api/admin/similar") {
+        return similarStatus === 200 ? json({ asked, on: false, speed: "low", external: false, has_external: false, libraries: [] }) : json({ error: "no" }, similarStatus);
+      }
       if (url.endsWith("/months")) return json({ months: [] });
       return json({ error: "unknown" }, 404);
     }),
@@ -47,6 +50,7 @@ async function photos(router: ReturnType<typeof open>["router"]) {
 }
 
 afterEach(() => {
+  cleanup();
   vi.unstubAllGlobals();
   window.localStorage.clear();
 });
@@ -57,6 +61,36 @@ describe("a server without photos", () => {
     await screen.findByText("the wizard");
     expect(router.state.location.pathname).toBe("/welcome");
     expect(router.state.location.search).toEqual({ step: "photos" });
+  });
+
+  it("an administrator of a server the image set up is asked first, and then led to the photos", async () => {
+    const first = open("/", { asked: false });
+    await screen.findByText("the wizard");
+    expect(first.router.state.location.search).toEqual({ step: "duplicates" });
+    cleanup();
+    const then = open("/", { asked: true });
+    await screen.findByText("the wizard");
+    expect(then.router.state.location.search).toEqual({ step: "photos" });
+  });
+
+  it("leads to the photos step where the question cannot be read", async () => {
+    const { router } = open("/", { similarStatus: 500 });
+    await screen.findByText("the wizard");
+    expect(router.state.location.search).toEqual({ step: "photos" });
+  });
+
+  it("a server with photos is led nowhere", async () => {
+    const { router, calls } = open("/", { asked: false, libraries: [lib("family", { dated: 1 })] });
+    await photos(router);
+    expect(calls).not.toContain("/api/admin/similar");
+  });
+
+  it("a member is not asked and the settings are not read for them", async () => {
+    const { router, calls } = open("/", { role: "member", asked: false });
+    await photos(router);
+    await screen.findByText(t("timeline.emptyUpload"));
+    expect(screen.queryByText("the wizard")).toBeNull();
+    expect(calls).not.toContain("/api/admin/similar");
   });
 
   it.each([
