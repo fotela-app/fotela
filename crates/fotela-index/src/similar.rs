@@ -114,6 +114,24 @@ pub fn distinct_sets(conn: &Connection, lib: &LibraryId) -> Result<Vec<Distinct>
     Ok(out)
 }
 
+/// The groups of photos kept together, the newest first: of each, the decisions that hold exactly
+/// its photos, in the order they were made. The first says when it was kept and by whom.
+pub fn kept_groups(conn: &Connection, lib: &LibraryId) -> Result<Vec<Vec<Distinct>>> {
+    let mut groups: Vec<Vec<Distinct>> = Vec::new();
+    let mut places: HashMap<Vec<String>, usize> = HashMap::new();
+    for set in distinct_sets(conn, lib)? {
+        match places.get(&set.assets) {
+            Some(&at) => groups[at].push(set),
+            None => {
+                places.insert(set.assets.clone(), groups.len());
+                groups.push(vec![set]);
+            }
+        }
+    }
+    groups.reverse();
+    Ok(groups)
+}
+
 /// The journal number of the last decision that holds two or more of `assets`, or 0: whoever was
 /// shown these photos knows by it whether someone decided about them since.
 pub fn distinct_about(conn: &Connection, lib: &LibraryId, assets: &[String]) -> Result<u64> {
@@ -141,6 +159,7 @@ mod tests {
 
     const D1: &str = "01JDXV00000000000000000001";
     const D2: &str = "01JDXV00000000000000000002";
+    const D3: &str = "01JDXV00000000000000000003";
 
     fn lib() -> LibraryId {
         LibraryId::from_u128(7)
@@ -234,6 +253,20 @@ mod tests {
             }]
         );
         assert!(distinct_sets(ix.conn(), &LibraryId::from_u128(8)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn two_decisions_with_the_same_photos_are_one_kept_group() {
+        let ix = library(&["P1", "P2", "P3"]);
+        apply(&ix, 1, &keep(D1, &["P1", "P2"]));
+        apply(&ix, 2, &keep(D2, &["P2", "P3"]));
+        apply(&ix, 3, &keep(D3, &["P2", "P1"]));
+        let groups = kept_groups(ix.conn(), &lib()).unwrap();
+        let ids: Vec<Vec<&str>> = groups
+            .iter()
+            .map(|g| g.iter().map(|d| d.distinct_id.as_str()).collect())
+            .collect();
+        assert_eq!(ids, [vec![D2], vec![D1, D3]]);
     }
 
     #[test]

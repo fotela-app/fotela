@@ -9,6 +9,13 @@ mod library;
 mod rules;
 mod types;
 
-pub use fotela_index::{SimilarPhoto, Taken};
+pub use fotela_index::{Distinct, SimilarPhoto, Taken};
 pub use library::{Counts, Did, LibrarySimilar, near_limit};
 pub use types::{By, Choices, Cluster, Group, How, Kind, Match, Pair, Reason, Uncertain};
+
+impl crate::Instance {
+    /// As [`crate::IndexReader::kept_groups`], for whoever holds the writer.
+    pub fn kept_groups(&self, lib: &fotela_protocol::LibraryId) -> crate::Result<Vec<Vec<Distinct>>> {
+        Ok(fotela_index::kept_groups(self.index().conn(), lib)?)
+    }
+}

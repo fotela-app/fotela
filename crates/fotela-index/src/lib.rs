@@ -38,7 +38,7 @@ pub use query::{
     purges, rows_of, search_candidates, shown_albums, shown_albums_to, tags, timeline, timeline_counts, trash, trash_count,
     trashed_among, trashed_with, waiting_in_album,
 };
-pub use similar::{Distinct, SimilarPhoto, Taken, distinct_about, distinct_sets, similar_photos};
+pub use similar::{Distinct, SimilarPhoto, Taken, distinct_about, distinct_sets, kept_groups, similar_photos};
 
 use fotela_protocol::{ContentHash, Exif, Exposure, Gps, LibraryDoc, LibraryId, Locator, SidecarFile, SidecarKey, Timestamp};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};

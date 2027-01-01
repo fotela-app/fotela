@@ -49,7 +49,7 @@ pub(crate) fn similar_settings(app: &App) -> Option<SimilarSettings> {
 }
 
 /// What the administrator's routes answer with.
-fn answer(app: &App) -> Response {
+fn answer(app: &App) -> Value {
     let chosen = similar_settings(app);
     let shown = chosen.unwrap_or_default();
     let libraries = app.libraries.now();
@@ -64,20 +64,22 @@ fn answer(app: &App) -> Response {
             })
         })
         .collect();
-    let body = json!({
+    json!({
         "asked": chosen.is_some(),
         "on": shown.on,
         "speed": shown.speed.name(),
         "external": shown.external,
         "has_external": libraries.iter().any(|l| l.external_root.is_some()),
         "libraries": each,
-    });
-    ([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
+    })
 }
 
 /// `GET /api/admin/similar`.
 pub(crate) async fn show(State(app): State<Arc<App>>) -> Result<Response, Failure> {
-    Ok(answer(&app))
+    let body = tokio::task::spawn_blocking(move || answer(&app))
+        .await
+        .map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into()))?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response())
 }
 
 /// What a request changes: at least one of the three.
@@ -134,7 +136,7 @@ pub(crate) async fn change(State(app): State<Arc<App>>, body: Bytes) -> Result<R
     let change = Change::parse(&body).map_err(|why| Failure(StatusCode::BAD_REQUEST, why.into()))?;
     save_for(&app, move |s| s.similar = Some(change.of(s.similar))).await?;
     app.similar.changed();
-    Ok(answer(&app))
+    show(State(app)).await
 }
 
 #[cfg(test)]

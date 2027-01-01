@@ -64,6 +64,12 @@ impl IndexReader {
         Ok(index::face_settings(self.index.conn(), lib)?)
     }
 
+    /// The groups of similar photos kept together, the newest first: of each, the decisions that
+    /// hold exactly its photos, in the order they were made.
+    pub fn kept_groups(&self, lib: &LibraryId) -> Result<Vec<Vec<index::Distinct>>> {
+        Ok(index::kept_groups(self.index.conn(), lib)?)
+    }
+
     /// Every decision about the faces of a library's assets, those in the trash too.
     pub fn face_decisions(&self, lib: &LibraryId) -> Result<index::FaceDecisions> {
         Ok(index::face_decisions(self.index.conn(), lib)?)
