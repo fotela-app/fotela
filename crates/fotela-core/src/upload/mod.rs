@@ -30,7 +30,7 @@ use fotela_protocol::{
 pub use fotela_store::Promised;
 pub use fotela_store::{GuestMark, UploadEntry, UploadId, UploadState, UploadWrite};
 use fotela_store::{Known, UploadArea};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 
 /// The sources kind of an uploaded asset's sidecar.
 pub const SOURCE_KIND: &str = "upload";
@@ -216,6 +216,30 @@ impl UploadOutcome {
     }
 }
 
+/// What became of uploads that were settled before the request that completed them asked: the
+/// halves of a Live Photo can be complete together, and whichever is looked at first takes the
+/// other with it. In memory only, as the request is. The newest [`SETTLED_AT_MOST`] are kept: a
+/// half answered `held` long before is settled here too, and nobody asks about it again.
+#[derive(Default)]
+pub(crate) struct Settled(VecDeque<(UploadId, UploadOutcome)>);
+
+/// Far more than the requests that can be waiting at once.
+const SETTLED_AT_MOST: usize = 1024;
+
+impl Settled {
+    fn put(&mut self, id: &UploadId, outcome: UploadOutcome) {
+        if self.0.len() == SETTLED_AT_MOST {
+            self.0.pop_front();
+        }
+        self.0.push_back((id.clone(), outcome));
+    }
+
+    fn take(&mut self, id: &UploadId) -> Option<UploadOutcome> {
+        let at = self.0.iter().rposition(|(u, _)| u == id)?;
+        self.0.remove(at).map(|(_, outcome)| outcome)
+    }
+}
+
 /// An upload of a batch: its id, its early answer, its guest's mark, and the queue its file is in
 /// (`Some(true)`: a guest's, `Some(false)`: an account's; `None`: not batched).
 type Slot = (UploadId, Option<UploadOutcome>, Option<GuestMark>, Option<bool>);
@@ -244,7 +268,11 @@ impl Instance {
         let area = self.stores().upload_area();
         let state = match area.state(lib, id) {
             Ok(Some(state)) => state,
-            Ok(None) => return Ok(UploadOutcome::Failed("the upload is gone".into())),
+            // Settled with its other half, which was looked at first.
+            Ok(None) => {
+                return Ok((self.settled_uploads.borrow_mut().take(id))
+                    .unwrap_or_else(|| UploadOutcome::Failed("the upload is gone".into())));
+            }
             Err(e) => return Ok(UploadOutcome::Failed(format!("its state cannot be read: {e}"))),
         };
         if !state.complete {
@@ -271,9 +299,12 @@ impl Instance {
                 if &repeat == id {
                     return Ok(UploadOutcome::Held);
                 }
+                self.settled_uploads.borrow_mut().put(&repeat, UploadOutcome::Held);
             }
         }
         let outcomes = self.import_uploads(lib, vec![unit])?;
+        // This one is answered now.
+        self.settled_uploads.borrow_mut().take(id);
         Ok(outcomes
             .into_iter()
             .find(|(u, _)| u == id)
@@ -384,6 +415,7 @@ impl Instance {
                 // needed any more. Failing to remove it leaves work for the
                 // sweep, never a wrong answer.
                 let _ = area.remove(lib, &id);
+                self.settled_uploads.borrow_mut().put(&id, outcome.clone());
             }
             out.push((id, outcome));
         }

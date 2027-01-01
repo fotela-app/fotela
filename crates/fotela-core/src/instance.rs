@@ -63,6 +63,9 @@ pub struct Instance {
     pub(crate) watch_writes: std::cell::Cell<u64>,
     /// Files of purged assets that could not be removed, not yet on record.
     pub(crate) leftovers: RefCell<Vec<(LibraryId, fotela_protocol::Leftover)>>,
+    /// What became of uploads settled before their own request asked (see
+    /// [`crate::upload`]).
+    pub(crate) settled_uploads: RefCell<crate::upload::Settled>,
     pub(crate) read_only: bool,
     look_only: LookOnly,
     /// What recovery did while opening, for the curious.
@@ -593,6 +596,7 @@ impl Instance {
             appends: std::cell::Cell::new(0),
             watch_writes: std::cell::Cell::new(0),
             leftovers: RefCell::new(Vec::new()),
+            settled_uploads: RefCell::default(),
             read_only: false,
             look_only: LookOnly::default(),
             notes: Vec::new(),
@@ -678,6 +682,7 @@ impl Instance {
             appends: std::cell::Cell::new(0),
             watch_writes: std::cell::Cell::new(0),
             leftovers: RefCell::new(Vec::new()),
+            settled_uploads: RefCell::default(),
             read_only: true,
             look_only: LookOnly::default(),
             notes: Vec::new(),

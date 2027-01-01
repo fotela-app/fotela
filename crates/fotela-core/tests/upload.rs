@@ -244,6 +244,82 @@ fn a_half_whose_second_sending_arrived_before_the_first_was_looked_at_is_held_on
 }
 
 #[test]
+fn two_halves_that_arrive_together_are_both_answered_with_their_photo() {
+    for picture_first in [true, false] {
+        let sb = Sandbox::new();
+        let inst = sb.open();
+        let lib = family(&inst);
+        let group = |s: &mut UploadState| {
+            s.group = Some("live-1".into());
+            s.parts = 2;
+        };
+        // Both are complete before the writer looks at either.
+        let picture = arrive(&inst, 1, "IMG_0001.JPG", &photo(1), group);
+        let video = arrive(&inst, 2, "IMG_0001.MOV", &live_video(1), group);
+        let (first, second) = if picture_first { (picture, video) } else { (video, picture) };
+        let UploadOutcome::Imported { asset_id } = inst.complete_upload(&lib, &first).unwrap() else {
+            panic!("not imported")
+        };
+        assert_eq!(
+            inst.complete_upload(&lib, &second).unwrap(),
+            UploadOutcome::Imported {
+                asset_id: asset_id.clone()
+            },
+            "picture first: {picture_first}"
+        );
+        assert_eq!(sb.asset_ids(), vec![asset_id]);
+        assert_eq!(sidecar_facts(&sb)[0]["blobs"].as_array().unwrap().len(), 2);
+        assert!(staging(&sb).is_empty(), "{:?}", staging(&sb));
+        // Answered once: an upload nobody waits for is gone.
+        assert!(matches!(
+            inst.complete_upload(&lib, &second).unwrap(),
+            UploadOutcome::Failed(_)
+        ));
+    }
+}
+
+#[test]
+fn a_half_whose_second_sending_was_looked_at_first_is_answered_held_too() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let lib = family(&inst);
+    let group = |created_ms: i64| {
+        move |s: &mut UploadState| {
+            s.group = Some("live-1".into());
+            s.parts = 2;
+            s.created_ms = created_ms;
+        }
+    };
+    let first = arrive(&inst, 1, "a.jpg", &photo(1), group(1));
+    let second = arrive(&inst, 2, "a.jpg", &photo(1), group(2));
+    assert_eq!(inst.complete_upload(&lib, &second).unwrap(), UploadOutcome::Held);
+    assert_eq!(inst.complete_upload(&lib, &first).unwrap(), UploadOutcome::Held);
+    assert_eq!(staging(&sb), vec![format!("u-{second}.json"), format!("u-{second}.upload")]);
+}
+
+#[test]
+fn a_half_sent_again_after_its_photo_was_imported_waits_and_then_goes_without_a_second_photo() {
+    let sb = Sandbox::new();
+    let inst = sb.open();
+    let lib = family(&inst);
+    let group = |s: &mut UploadState| {
+        s.group = Some("live-1".into());
+        s.parts = 2;
+    };
+    let picture = arrive(&inst, 1, "IMG_0001.JPG", &photo(1), group);
+    let video = arrive(&inst, 2, "IMG_0001.MOV", &live_video(1), group);
+    inst.complete_upload(&lib, &picture).unwrap();
+    inst.complete_upload(&lib, &video).unwrap();
+    let (assets, facts) = (sb.asset_ids(), sidecar_facts(&sb));
+    let again = arrive(&inst, 3, "IMG_0001.MOV", &live_video(1), group);
+    assert_eq!(inst.complete_upload(&lib, &again).unwrap(), UploadOutcome::Held);
+    let report = inst.sweep_uploads(2 * 24 * 3600 * 1000, false).unwrap();
+    assert!(report.problems.is_empty(), "{report:?}");
+    assert_eq!((sb.asset_ids(), sidecar_facts(&sb)), (assets, facts));
+    assert!(staging(&sb).is_empty(), "{:?}", staging(&sb));
+}
+
+#[test]
 fn halves_of_the_same_group_key_from_two_accounts_are_not_paired() {
     let sb = Sandbox::new();
     let inst = sb.open();
