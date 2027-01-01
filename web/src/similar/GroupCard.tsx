@@ -237,7 +237,7 @@ export function GroupCard({
         <label className="-ml-3 inline-flex size-11 flex-none items-center justify-center rail:pointer-fine:ml-0 rail:pointer-fine:size-7">
           <input type="checkbox" checked={ticked} onChange={onTick} aria-label={t("similar.tick", { count: group.photos.length })} className="size-5 accent-accent rail:pointer-fine:size-4" />
         </label>
-        <h2 id={`${id}-count`} tabIndex={-1} data-format className="m-0 text-md font-bold">
+        <h2 id={`${id}-count`} tabIndex={-1} data-format className="m-0 scroll-mt-36 text-md font-bold">
           {t("similar.photos", { count: group.photos.length })}
         </h2>
         <span id={`${id}-name`} translate={group.photos[0]?.name === undefined ? undefined : "no"} className="sr-only">
@@ -261,7 +261,7 @@ export function GroupCard({
           </span>
         )}
       </header>
-      <ul ref={row} className="m-0 -mx-1.5 flex min-w-0 list-none snap-x items-start gap-4 overflow-x-auto p-1.5">
+      <ul ref={row} className="m-0 -mx-1.5 flex min-w-0 list-none snap-x scroll-px-1.5 items-start gap-4 overflow-x-auto p-1.5">
         {group.photos.map((photo) => (
           <PhotoCard
             key={photo.asset_id}
@@ -282,6 +282,7 @@ export function GroupCard({
       ))}
       <footer className="mt-3.5 flex min-w-0 flex-wrap items-center gap-x-3.5 gap-y-3">
         <Segmented
+          uneven
           label={t("similar.which")}
           value={pick.rule as Choice | undefined}
           options={choices.map(([value, label]) => ({ value, label: t(label) }))}

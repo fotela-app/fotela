@@ -16,7 +16,7 @@ export function RunResult({ slug, onShow }: { slug: string; onShow: (assets: str
       className={
         single
           ? "fixed inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom))] z-30 mx-auto block w-fit max-w-[calc(100vw-1rem)] rounded-xl bg-surface shadow-panel rail:bottom-4"
-          : "block"
+          : `block ${ended === null ? "" : "mt-2"}`
       }
     >
       {ended === null ? null : (
