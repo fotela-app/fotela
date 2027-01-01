@@ -157,6 +157,14 @@ describe("the face models page", () => {
     expect(screen.queryByText(/0 of 0/)).toBeNull();
   });
 
+  it("calls nothing missing while the models are checked as the server starts", async () => {
+    const libraries = [library("family", { model: "edgeface", progress: { done: 0, total: 0, running: false } })];
+    openAt(PATH, routes(() => state({ model: "edgeface", checking: true, models: [sface(), downloaded({ removable: false })], libraries })));
+    await heading("More accurate (EdgeFace) finds faces");
+    expect(screen.getByText("On in 1 of 1 libraries.")).toBeTruthy();
+    expect(screen.queryByText("Missing")).toBeNull();
+  });
+
   it("says when the chosen model is missing, and offers it again or the standard one", async () => {
     openAt(PATH, routes(() => state({ model: "edgeface", libraries: [library("family", { model: "edgeface", progress: { done: 0, total: 0, running: false } })] })));
     await heading("More accurate (EdgeFace) cannot be used");

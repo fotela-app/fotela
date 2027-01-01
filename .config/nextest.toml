@@ -64,8 +64,8 @@ binary_id(/^fotela-(media|worker)($|::)/)
 # then single tests of files whose others look at something that is the same in
 # both kinds (config.toml, sockets, permissions, restic's own folder). Left out as
 # well are files whose tests choose the kind themselves or have no data directory
-# (`encrypted`, `encrypted_backup`, `lease`, `cache`, `faces`): the first run did
-# those already. A new file or test that reads or writes the data directory in a way
+# (`encrypted`, `encrypted_backup`, `lease`, `cache`, `faces` but for one test): the
+# first run did those already. A new file or test that reads or writes the data directory in a way
 # of its own belongs here; one of a named file that cannot hold there is named
 # among the exceptions. The tests of the backup need restic, as everywhere
 # (FOTELA_TEST_BACKUP=works); `..._is_not_put_back_twice` needs one photo at two

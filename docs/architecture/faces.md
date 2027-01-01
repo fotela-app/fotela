@@ -553,7 +553,14 @@ and skipped again, the answer (sent right after another) ending the skip and lea
   list of questions, not among the skipped, `?person=`, the people list and a cover's
   crop, the trash, another model (EdgeFace) with the answers landing on its faces, and faces
   turned off; and `fotela faces` status, detect (twice: kept) and clear. `accounts.rs` holds the
-  routes to the table.
+  routes to the table. A downloaded model, with EdgeFace's file where a download puts it and the
+  real helper without it: used by `serve` and by `fotela faces` after a restart, refused to be
+  deleted while in use, then deleted with the names kept; also in an encrypted data directory.
+- `crates/fotela/src/face_models.rs`: which model is the server's, and, with a stand-in helper
+  (Unix), choosing, downloading, a download that fails, is cancelled or whose model fails its
+  check, deleting, libraries that differ, and bodies that are refused. Nothing there reaches the
+  network; the published file was downloaded by hand on 2027-01-01, through the page. Not tried:
+  a data directory in lease mode.
 - `crates/fotela-media/src/faces.rs`: reading and refusing answers, a missing helper, a picture
   too large, and stand-in helpers (Unix) that check the request they are sent, fail, hang, answer
   for another version, refuse one picture and answer the next (one start), or crash and hang and
