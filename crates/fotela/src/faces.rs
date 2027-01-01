@@ -168,6 +168,13 @@ impl FaceDesk {
         }
     }
 
+    /// Whether the helper beside fotela still has photos to look at.
+    #[allow(dead_code, reason = "similar-photos 10 asks it")]
+    pub(crate) fn is_looking(&self) -> bool {
+        let published = self.published.read().unwrap_or_else(|p| p.into_inner());
+        matches!(self.engine(), Engine::Ready(_)) && published.values().any(|p| p.done < p.total)
+    }
+
     fn published(&self, lib: &LibraryId) -> Option<Arc<Published>> {
         self.published.read().unwrap_or_else(|p| p.into_inner()).get(lib).cloned()
     }

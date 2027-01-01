@@ -37,6 +37,8 @@ getrandom = "0.4"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "pnm"] }
+# Corners, descriptors and the warp that line two pictures up (`fotela-media/src/similar/lineup.rs`).
+imageproc = { version = "0.27", default-features = false }
 infer = { version = "0.22", default-features = false }
 nom-exif = "3.8"
 # Below 9 on purpose: 9 needs BSL-1.0 (xxhash-rust) and Rust 1.91 (decided 2026-11-28).

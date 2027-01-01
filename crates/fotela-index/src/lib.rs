@@ -17,6 +17,7 @@ mod feed;
 mod file;
 mod place;
 mod query;
+mod similar;
 
 pub use apply::{Applied, apply_record, missing_assets, parse_field_value, prune_ops, validate_op};
 pub use brought::{Brought, brings, brought_album, brought_on};
@@ -37,6 +38,7 @@ pub use query::{
     purges, rows_of, search_candidates, shown_albums, shown_albums_to, tags, timeline, timeline_counts, trash, trash_count,
     trashed_among, trashed_with, waiting_in_album,
 };
+pub use similar::{SimilarPhoto, Taken, similar_photos};
 
 use fotela_protocol::{ContentHash, Exif, Exposure, Gps, LibraryDoc, LibraryId, Locator, SidecarFile, SidecarKey, Timestamp};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};

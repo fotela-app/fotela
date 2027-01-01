@@ -520,6 +520,12 @@ impl Viewer {
         self.store.read().unwrap()
     }
 
+    /// Bytes free for thumbnails and what else is made from the photos; `None` where that is not
+    /// known (not Unix).
+    pub fn derived_space(&self) -> Result<Option<u64>> {
+        Ok(self.stores().derived_space()?.map(|(free, _)| free))
+    }
+
     /// A read-only connection to the index of its own, for work that runs
     /// beside the requests (finding faces) and must not hold up theirs.
     pub fn reader(&self) -> Result<IndexReader> {

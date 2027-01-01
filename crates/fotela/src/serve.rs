@@ -208,6 +208,8 @@ pub(crate) struct App {
     pub(crate) search: crate::search::SearchDesk,
     /// Place names: the border files, the download as it goes, and what the worker has left.
     pub(crate) places: crate::places::PlacesDesk,
+    /// Similar photos: what the worker last found in each library.
+    pub(crate) similar: crate::similar::SimilarDesk,
     /// The photo workers of `config.toml`, and what the photos lack.
     pub(crate) workers: crate::workers::Workers,
     /// Whether a folder dialog is open on this computer: one at a time.
@@ -1072,6 +1074,7 @@ async fn submit_op(
     let actor = identity.actor();
     let result = tokio::task::spawn_blocking(move || writer.submit(&slug, op, Some(&op_id), &actor)).await;
     app.faces.changed();
+    app.similar.changed();
     match result {
         Ok(Ok(submitted)) => Ok(([(header::CACHE_CONTROL, "no-store")], Json(submitted)).into_response()),
         Ok(Err(Error::Rejected(message))) => Err(Failure(StatusCode::BAD_REQUEST, message.into())),
@@ -1093,6 +1096,7 @@ async fn submit_batch(
     let actor = identity.actor();
     let result = tokio::task::spawn_blocking(move || writer.run(move |inst| inst.submit_batch(&slug, op, &op_id, &actor))).await;
     app.faces.changed();
+    app.similar.changed();
     match result {
         Ok(Ok(batched)) => Ok(([(header::CACHE_CONTROL, "no-store")], Json(batched)).into_response()),
         Ok(Err(Error::Rejected(message))) => Err(Failure(StatusCode::BAD_REQUEST, message.into())),
@@ -1758,6 +1762,18 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
             Administrator,
             post(crate::search::indexing),
         ),
+        entry(
+            "GET",
+            "/api/admin/similar",
+            Administrator,
+            get(crate::similar::settings::show),
+        ),
+        entry(
+            "POST",
+            "/api/admin/similar",
+            Administrator,
+            post(crate::similar::settings::change),
+        ),
         entry("GET", "/api/admin/places", Administrator, get(crate::places::state)),
         fixed_by(
             Fixable::Places,
@@ -1946,6 +1962,36 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
             "/api/v1/libraries/{slug}/search/state",
             Reader(Slug),
             get(crate::search::state),
+        ),
+        entry(
+            "GET",
+            "/api/v1/libraries/{slug}/similar",
+            Writer(Slug),
+            get(crate::similar::list::list),
+        ),
+        entry(
+            "GET",
+            "/api/v1/libraries/{slug}/similar/state",
+            Writer(Slug),
+            get(crate::similar::state::state),
+        ),
+        entry(
+            "POST",
+            "/api/v1/libraries/{slug}/similar/keep",
+            Writer(Slug),
+            post(crate::similar::keep::keep),
+        ),
+        entry(
+            "GET",
+            "/api/v1/libraries/{slug}/similar/kept",
+            Writer(Slug),
+            get(crate::similar::kept::kept),
+        ),
+        entry(
+            "POST",
+            "/api/v1/libraries/{slug}/similar/kept/clear",
+            Writer(Slug),
+            post(crate::similar::kept::clear),
         ),
         entry("GET", "/api/v1/assets/{asset_id}", Shown(Asset), get(interface::asset)),
         entry("GET", "/api/v1/shared", Session, get(interface::shared)),
@@ -2453,6 +2499,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             faces: crate::faces::FaceDesk::new(),
             search: crate::search::SearchDesk::new(search_folder, search_helper).beside_workers(workers.are_set_up()),
             places: crate::places::PlacesDesk::new(places_folder),
+            similar: Default::default(),
             workers,
             folder_dialog: Default::default(),
             resources,
@@ -2490,6 +2537,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
         crate::faces::start(app.clone());
         crate::search::start(app.clone());
         crate::places::start(app.clone());
+        crate::similar::start(app.clone());
         crate::workers::start(&app);
         crate::moving::go_on(app.clone());
         // Served until the process is stopped, on whichever listener it has then.
@@ -2923,6 +2971,7 @@ pub(crate) mod tests {
                     }
                 },
                 places: crate::places::PlacesDesk::with(places_folder, known, fetch),
+                similar: Default::default(),
                 workers: crate::workers::Workers::new(
                     search.as_ref().map(|s| s.workers.clone()).unwrap_or_default(),
                     &quick_env().tuning,

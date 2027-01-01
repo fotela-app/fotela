@@ -25,6 +25,7 @@ use crate::console::Kind;
 use crate::interim::Peer;
 use crate::login::{bad_request, password_again};
 use crate::serve::{App, Failure, Message, Path, Query, blocking, only_keys};
+use crate::similar::Limited;
 use crate::workers::{Came, Desk, Key, Thing};
 use axum::Extension;
 use axum::Json;
@@ -140,9 +141,9 @@ pub(crate) enum Speed {
 }
 
 impl Speed {
-    const ALL: [Speed; 4] = [Speed::Paused, Speed::Low, Speed::Normal, Speed::Full];
+    pub(crate) const ALL: [Speed; 4] = [Speed::Paused, Speed::Low, Speed::Normal, Speed::Full];
 
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Speed::Paused => "paused",
             Speed::Low => "low",
@@ -151,12 +152,12 @@ impl Speed {
         }
     }
 
-    fn named(name: &str) -> Option<Speed> {
+    pub(crate) fn named(name: &str) -> Option<Speed> {
         Speed::ALL.into_iter().find(|s| s.name() == name)
     }
 
-    /// The helper's threads at this speed, on a computer of `cores`.
-    fn threads(self, cores: usize) -> usize {
+    /// The threads work takes at this speed, on a computer of `cores`.
+    pub(crate) fn threads(self, cores: usize) -> usize {
         match self {
             Speed::Paused | Speed::Low => 2.min(cores),
             Speed::Normal => (cores / 2).max(1),
@@ -1939,6 +1940,73 @@ fn standing(app: &App) -> serde_json::Value {
         body["checking"] = true.into();
     }
     body
+}
+
+/// What can be had of a library's vectors now.
+#[allow(dead_code, reason = "similar-photos 10 asks it")]
+pub(crate) struct VectorsNow {
+    /// The vectors searches are answered with; none while search cannot be used.
+    pub(crate) space: Option<VectorSpace>,
+    /// Photos that are given a vector without anyone doing anything more.
+    pub(crate) on_their_way: u64,
+    /// Why a photo that has no vector, and none on its way, gets none.
+    pub(crate) limited: Option<Limited>,
+}
+
+#[allow(dead_code, reason = "similar-photos 10 asks it")]
+pub(crate) fn vectors_now(app: &App, lib: &LibraryId) -> VectorsNow {
+    let desk = &app.search;
+    let none = |limited| VectorsNow {
+        space: None,
+        on_their_way: 0,
+        limited: Some(limited),
+    };
+    let engines = match desk.engine() {
+        Engine::Ready(engines) => engines,
+        // Soon known: until then the vectors are taken to be coming.
+        Engine::Checking => {
+            return VectorsNow {
+                space: None,
+                on_their_way: 1,
+                limited: None,
+            };
+        }
+        Engine::Off(Off::Unreachable | Off::NotPaired | Off::NoToken | Off::NoHousehold | Off::Before) => {
+            return none(Limited::SearchWaiting);
+        }
+        Engine::Off(Off::NoHelper | Off::Unknown | Off::NotInstalled | Off::Memory(_) | Off::Check | Off::Failing) => {
+            return none(Limited::SearchOff);
+        }
+    };
+    let Ok(space) = engines.serving.space() else {
+        return none(Limited::SearchOff);
+    };
+    let published = desk.progress(lib);
+    let (on_their_way, limited) = if desk.settings().speed == Speed::Paused {
+        (0, Some(Limited::SearchPaused))
+    } else if desk.describes() == Describes::Nobody || waiting(app, &engines.serving).is_some() {
+        (0, Some(Limited::SearchWaiting))
+    } else {
+        let left = |p: Progress| {
+            if p.left {
+                p.total.saturating_sub(p.done + p.passed_over).max(1)
+            } else {
+                0
+            }
+        };
+        let passed_over = published.is_some_and(|p| p.serving.passed_over > 0);
+        (
+            // Not looked at yet: whether any is left is not known. During a switch every photo is
+            // given another vector, and what is compared before that is compared again.
+            published.map_or(1, |p| left(p.serving).max(p.target.map_or(0, left))),
+            passed_over.then_some(Limited::SearchPassedOver),
+        )
+    };
+    VectorsNow {
+        space: Some(space),
+        on_their_way,
+        limited,
+    }
 }
 
 /// The switch under way, if any: the pack switched to with its `progress` (one library's, or every

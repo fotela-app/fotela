@@ -25,6 +25,7 @@ pub mod raw;
 pub mod remote;
 mod scratch;
 pub mod search;
+pub mod similar;
 mod sniff;
 mod source;
 #[cfg(any(test, feature = "testkit"))]
