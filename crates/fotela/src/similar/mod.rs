@@ -4,7 +4,6 @@
 //! The desk is between the two. The worker publishes what it knows of each library whole, so that
 //! no request waits for it; whoever changes something a group is made of says so
 //! ([`SimilarDesk::changed`]), and a list that must show it waits for it ([`SimilarDesk::fresh`]).
-#![allow(dead_code, reason = "similar-photos: until briefs 09 to 13 use it")]
 
 pub(crate) mod keep;
 pub(crate) mod kept;
@@ -15,8 +14,6 @@ mod worker;
 
 pub(crate) use worker::start;
 
-use crate::serve::Failure;
-use axum::http::StatusCode;
 use fotela_core::similar::{Group, SimilarPhoto};
 use fotela_protocol::{LibraryId, Timestamp};
 use std::collections::HashMap;
@@ -165,11 +162,6 @@ impl SimilarDesk {
             (wake, _) = self.turned.wait_timeout(wake, left).unwrap_or_else(PoisonError::into_inner);
         }
     }
-}
-
-/// What a route answers until its handler is written.
-fn not_yet() -> Failure {
-    Failure(StatusCode::NOT_IMPLEMENTED, "not written yet".into())
 }
 
 #[cfg(test)]
