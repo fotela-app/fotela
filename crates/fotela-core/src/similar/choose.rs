@@ -50,6 +50,8 @@ pub fn choose(photos: &[SimilarPhoto], cluster: &Cluster, quality: &dyn Fn(usize
 
     let mut left = cluster.photos.clone();
     let mut reason = Reason::ImportedFirst;
+    // The step that passed over the largest.
+    let mut smaller_for = None;
     for &step in if cluster.kind == Kind::Shots { SHOTS } else { COPIES } {
         let keep = |wanted: &dyn Fn(usize) -> bool| left.iter().copied().filter(|&i| wanted(i)).collect::<Vec<_>>();
         let kept = match step {
@@ -85,11 +87,19 @@ pub fn choose(photos: &[SimilarPhoto], cluster: &Cluster, quality: &dyn Fn(usize
         // A step that would leave nobody is passed over.
         if !kept.is_empty() {
             left = kept;
+            if smaller_for.is_none() && !left.contains(&largest) {
+                smaller_for = Some(step);
+            }
         }
         if left.len() == 1 {
             reason = step;
             break;
         }
+    }
+
+    // "Alike, but larger" would be wrong beside a larger one: what spoke against that one is said.
+    if let (Reason::OnlyDifferenceIsSize, Some(step)) = (reason, smaller_for) {
+        reason = step;
     }
 
     Choices {
@@ -197,6 +207,13 @@ mod tests {
     }
 
     #[test]
+    fn a_smaller_photo_is_not_said_to_be_larger() {
+        let photos = [sized(1, 2400, 1600, 900), sized(2, 1200, 800, 500), sized(3, 900, 600, 100)];
+        let qualities = [quality(20, true), quality(20, false), quality(20, false)];
+        recommends(chosen(&photos, &copies(&photos), &qualities), 1, Reason::MostDetail);
+    }
+
+    #[test]
     fn an_original_that_cannot_be_decoded_goes_by_pixels() {
         let photos = [sized(1, 2000, 1500, 900), sized(2, 4000, 3000, 500), photo(3)];
         let qualities = [quality(30, false), quality(10, true), None];
@@ -270,11 +287,12 @@ mod tests {
         assert_eq!((choices.best, choices.largest), (2, 0));
         recommends(choices, 2, Reason::Raw);
 
-        // Of two RAWs the larger is the best, and the later steps choose between them.
+        // Of two RAWs the larger is the best, and the later steps choose between them: that it is a
+        // RAW is what speaks for it beside a larger JPEG.
         cluster.raw_pairs = vec![(1, 0), (2, 0)];
         let choices = alike(&photos, &cluster);
         assert_eq!(choices.best, 1);
-        recommends(choices, 1, Reason::OnlyDifferenceIsSize);
+        recommends(choices, 1, Reason::Raw);
     }
 
     #[test]
