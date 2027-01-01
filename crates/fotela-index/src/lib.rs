@@ -38,7 +38,7 @@ pub use query::{
     purges, rows_of, search_candidates, shown_albums, shown_albums_to, tags, timeline, timeline_counts, trash, trash_count,
     trashed_among, trashed_with, waiting_in_album,
 };
-pub use similar::{SimilarPhoto, Taken, similar_photos};
+pub use similar::{Distinct, SimilarPhoto, Taken, distinct_about, distinct_sets, similar_photos};
 
 use fotela_protocol::{ContentHash, Exif, Exposure, Gps, LibraryDoc, LibraryId, Locator, SidecarFile, SidecarKey, Timestamp};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
@@ -47,7 +47,7 @@ use std::path::Path;
 /// Bump on any schema change, and on any change to what a journal record does to the index:
 /// a build that skips a record must not keep an index made by one that applied it. A mismatch
 /// means "rebuild", never "migrate".
-pub const SCHEMA_VERSION: i32 = 20;
+pub const SCHEMA_VERSION: i32 = 21;
 
 /// `asset_field.source` / `asset_tag.source`.
 pub mod source {
@@ -90,6 +90,8 @@ const REBUILT: &[&str] = &[
     "face_decision",
     "face_ignored",
     "face_skipped",
+    "distinct_set",
+    "distinct_asset",
     "brought_asset",
     "brought_album",
     "purged",

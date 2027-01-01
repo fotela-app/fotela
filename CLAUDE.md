@@ -29,7 +29,7 @@ cargo deny check                         # licence allow-list and advisories; CI
 Slow, not run by default:
 
 ```sh
-cargo test --release -p fotela-core --test equivalence -- --ignored   # ~16 min property run
+cargo test --release -p fotela-core --test equivalence -- --ignored   # the long property run, four side by side
 cargo run --release -p fotela-core --example bench -- rebuild 100000 100000
 ```
 
@@ -66,7 +66,7 @@ Running the program (every command, the data-directory variables `FOTELA_CACHE`,
 
 ## Architecture in brief
 
-Two things are the truth: the originals (`originals/<slug>/YYYY/MM/<time>-<hash8>.<ext>`) and the files under `meta/<slug>/` (one JSON sidecar per asset, written by the importer; and the journal, append-only JSON Lines in sealed segments chained by hash, holding everything a person decides). `db/index.db` (SQLite) and `derived/` (thumbnails) are caches: the index is a deterministic function of sidecars + journal, has no migrations (a schema change bumps `SCHEMA_VERSION`, now 20, and rebuilds) and can be deleted.
+Two things are the truth: the originals (`originals/<slug>/YYYY/MM/<time>-<hash8>.<ext>`) and the files under `meta/<slug>/` (one JSON sidecar per asset, written by the importer; and the journal, append-only JSON Lines in sealed segments chained by hash, holding everything a person decides). `db/index.db` (SQLite) and `derived/` (thumbnails) are caches: the index is a deterministic function of sidecars + journal, has no migrations (a schema change bumps `SCHEMA_VERSION`, now 21, and rebuilds) and can be deleted.
 
 Layers: `fotela-protocol` (formats, no IO) ← `fotela-store`, `fotela-media`, `fotela-index` ← `fotela-core` ← `fotela` (CLI and HTTP). `fotela-sources` (reading another photo service) depends on `fotela-protocol` and on no other crate of fotela; `fotela-core` depends on it. `fotela-seal` (the encrypted mode's format, a draft) depends on `fotela-protocol` alone; `fotela-store` depends on it for its encrypted store (`fotela init --encrypted`). `fotela-raw` is a separate program, the only crate that may depend on the LGPL `rawler`. Code above `fotela-store` never sees a path inside the data directory, only opaque `Locator`s and `SidecarKey`s. A sidecar becomes rows only through `fotela_index::put_sidecar` and a journal record only through `fotela_index::apply_record` (the `equivalence` test holds live index == rebuilt index). Import writes in a fixed order: content flushed in staging → renamed into place → sidecar (the commit point) → index; `crates/fotela/tests/crash.rs` kills the real binary at each failpoint. `serve` holds the data directory alone and hands its `Instance` to one writer thread (`fotela-core/src/writer.rs`); reads go through `Viewer`. The decoders (HEIC, video, DNG) and restic are separate programs that ship beside the executable; each decoder is used only after it decodes an embedded known file correctly.
 

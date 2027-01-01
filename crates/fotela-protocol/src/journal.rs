@@ -138,6 +138,9 @@ impl Record {
 /// The most faces one record may name: as many as the assets of one batch.
 pub const MAX_FACES: usize = 1000;
 
+/// The most photos one `asset.distinct` may name.
+pub const MAX_DISTINCT: usize = 1000;
+
 /// The longest name a person may have, in characters, once trimmed.
 pub const MAX_PERSON_NAME: usize = 200;
 
@@ -432,6 +435,18 @@ pub enum Op {
     FacesModel {
         model: String,
     },
+    /// These photos were seen together and are all to stay: they are not asked about as similar
+    /// again. Added in similar-photos (2026-12-31), as is taking it back.
+    AssetDistinct {
+        /// Given by whoever records it; taking it back names it.
+        distinct_id: String,
+        assets: Vec<String>,
+    },
+    /// Takes back that `asset.distinct` and no other (written as the same operation with `value`
+    /// false).
+    AssetDistinctClear {
+        distinct_id: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -569,6 +584,11 @@ struct ValueOnly {
 #[derive(Deserialize)]
 struct ModelOnly {
     model: String,
+}
+#[derive(Deserialize)]
+struct DistinctValue {
+    distinct_id: String,
+    value: bool,
 }
 
 impl Op {
@@ -809,6 +829,17 @@ impl Op {
             "faces.model" => Op::FacesModel {
                 model: de::<ModelOnly>(args)?.model,
             },
+            "asset.distinct" => {
+                let DistinctValue { distinct_id, value } = de(args)?;
+                if value {
+                    Op::AssetDistinct {
+                        distinct_id,
+                        assets: de::<AssetsOnly>(args)?.assets,
+                    }
+                } else {
+                    Op::AssetDistinctClear { distinct_id }
+                }
+            }
             _ => return Ok(None),
         };
         match parsed.malformed() {
@@ -817,8 +848,9 @@ impl Op {
         }
     }
 
-    /// Why the operation can be neither recorded nor applied, for the people
-    /// and faces operations, whose arguments are checked when they are read:
+    /// Why the operation can be neither recorded nor applied, for
+    /// `asset.distinct` (an id that is not a ULID, fewer than two different
+    /// photos or more than [`MAX_DISTINCT`]) and for the people and faces operations, whose arguments are checked when they are read:
     /// an id that is not 1 to 64 of `[A-Za-z0-9_-]`, a name that is blank or
     /// longer than [`MAX_PERSON_NAME`] characters once trimmed, no faces or
     /// more than [`MAX_FACES`], or a face model that is not 1 to
@@ -832,6 +864,7 @@ impl Op {
             (n == 0 || n > MAX_PERSON_NAME).then(|| format!("a person's name must be 1 to {MAX_PERSON_NAME} characters"))
         };
         let link = |link_id: &str| (!crate::ids::is_ulid(link_id)).then(|| format!("{link_id:?} is not a link id"));
+        let distinct = |id: &str| (!crate::ids::is_ulid(id)).then(|| format!("{id:?} is not a distinct id"));
         let faces = |faces: &[FaceRef]| {
             (faces.is_empty() || faces.len() > MAX_FACES)
                 .then(|| format!("{} faces; an operation names 1 to {MAX_FACES}", faces.len()))
@@ -870,6 +903,12 @@ impl Op {
             Op::FacesModel { model } => {
                 (!valid_face_model(model)).then(|| format!("{model:?} is not 1 to {MAX_FACE_MODEL} characters of [a-z0-9-]"))
             }
+            Op::AssetDistinct { distinct_id, assets } => distinct(distinct_id).or_else(|| {
+                let different = assets.iter().collect::<std::collections::HashSet<_>>().len();
+                (different < 2 || assets.len() > MAX_DISTINCT)
+                    .then(|| format!("asset.distinct names 2 to {MAX_DISTINCT} different photos"))
+            }),
+            Op::AssetDistinctClear { distinct_id } => distinct(distinct_id),
             Op::FacesEnable { .. }
             | Op::TagAdd { .. }
             | Op::TagRemove { .. }
@@ -931,6 +970,7 @@ impl Op {
             Op::FaceSkip { .. } => "face.skip",
             Op::FacesEnable { .. } => "faces.enable",
             Op::FacesModel { .. } => "faces.model",
+            Op::AssetDistinct { .. } | Op::AssetDistinctClear { .. } => "asset.distinct",
         }
     }
 
@@ -998,6 +1038,10 @@ impl Op {
             Op::FaceIgnore { faces, value } | Op::FaceSkip { faces, value } => json!({"faces": faces, "value": value}),
             Op::FacesEnable { value } => json!({"value": value}),
             Op::FacesModel { model } => json!({"model": model}),
+            Op::AssetDistinct { distinct_id, assets } => {
+                json!({"distinct_id": distinct_id, "assets": assets, "value": true})
+            }
+            Op::AssetDistinctClear { distinct_id } => json!({"distinct_id": distinct_id, "value": false}),
         }
     }
 
@@ -1010,7 +1054,8 @@ impl Op {
             | Op::AlbumAdd { assets, .. }
             | Op::AlbumRemove { assets, .. }
             | Op::AssetTrash { assets }
-            | Op::AssetRestore { assets } => assets.iter().map(String::as_str).collect(),
+            | Op::AssetRestore { assets }
+            | Op::AssetDistinct { assets, .. } => assets.iter().map(String::as_str).collect(),
             Op::FieldSet { asset, .. } | Op::FieldClear { asset, .. } | Op::AssetPurge { asset, .. } => {
                 vec![asset.as_str()]
             }
@@ -1038,7 +1083,8 @@ impl Op {
             | Op::PersonLink { .. }
             | Op::PersonUnlink { .. }
             | Op::FacesEnable { .. }
-            | Op::FacesModel { .. } => Vec::new(),
+            | Op::FacesModel { .. }
+            | Op::AssetDistinctClear { .. } => Vec::new(),
         }
     }
 }
@@ -1816,6 +1862,61 @@ mod tests {
         assert_eq!(actor_link(&link_actor(link)), Some(link));
         assert_eq!(actor_link("user:01JDXK3M8Q4T7W2N5R9B6C0FHZ"), None);
         assert_eq!(actor_link("link:nope"), None);
+    }
+
+    /// `asset.distinct` as it is on disk: changing a byte of these means
+    /// journals written since no longer read back the same.
+    #[test]
+    fn keeping_photos_together_and_taking_it_back_are_written_byte_for_byte_as_pinned() {
+        let id = "01JDXV00000000000000000001";
+        let pinned = [
+            (
+                Op::AssetDistinct {
+                    distinct_id: id.into(),
+                    assets: vec!["01JDXK3M8Q4T7W2N5R9B6C0FHZ".into(), "01JDXK3M8Q4T7W2N5R9B6C0FJ0".into()],
+                },
+                r#"{"v":1,"seq":1,"ts":"2026-12-31T10:00:00Z","actor":"user:01JDXK3M8Q4T7W2N5R9B6C0FHZ","op_id":"01JDXM00000000000000000000","op":"asset.distinct","args":{"assets":["01JDXK3M8Q4T7W2N5R9B6C0FHZ","01JDXK3M8Q4T7W2N5R9B6C0FJ0"],"distinct_id":"01JDXV00000000000000000001","value":true}}"#,
+            ),
+            (
+                Op::AssetDistinctClear { distinct_id: id.into() },
+                r#"{"v":1,"seq":2,"ts":"2026-12-31T10:00:00Z","actor":"user:01JDXK3M8Q4T7W2N5R9B6C0FHZ","op_id":"01JDXM00000000000000000000","op":"asset.distinct","args":{"distinct_id":"01JDXV00000000000000000001","value":false}}"#,
+            ),
+        ];
+        for (n, (op, line)) in pinned.into_iter().enumerate() {
+            let r = Record {
+                v: 1,
+                seq: n as u64 + 1,
+                ts: Timestamp::parse("2026-12-31T10:00:00Z").unwrap(),
+                actor: "user:01JDXK3M8Q4T7W2N5R9B6C0FHZ".into(),
+                op_id: "01JDXM00000000000000000000".into(),
+                op: op.name().into(),
+                args: op.args(),
+            };
+            assert_eq!(String::from_utf8(r.to_line()).unwrap(), line);
+            assert_eq!(Record::parse(line.as_bytes()).unwrap().parsed_op().unwrap(), Some(op));
+        }
+    }
+
+    #[test]
+    fn keeping_photos_together_names_two_to_a_thousand_different_photos_and_a_ulid() {
+        let id = "01JDXV00000000000000000001";
+        let parse = |args: Value| Op::parse("asset.distinct", &args);
+        let many = |n: usize| (0..n).map(|i| format!("P{i}")).collect::<Vec<_>>();
+        for n in [2, MAX_DISTINCT] {
+            assert!(parse(json!({"distinct_id": id, "assets": many(n), "value": true})).is_ok());
+        }
+        for bad in [
+            json!({"distinct_id": id, "assets": many(1), "value": true}),
+            json!({"distinct_id": id, "assets": ["A", "A"], "value": true}),
+            json!({"distinct_id": id, "assets": many(MAX_DISTINCT + 1), "value": true}),
+            json!({"distinct_id": "mine", "assets": many(2), "value": true}),
+            json!({"distinct_id": id, "value": true}),
+            json!({"distinct_id": id, "assets": many(2)}),
+            json!({"assets": many(2), "value": true}),
+            json!({"distinct_id": "mine", "value": false}),
+        ] {
+            assert!(parse(bad.clone()).is_err(), "{bad}");
+        }
     }
 
     #[test]

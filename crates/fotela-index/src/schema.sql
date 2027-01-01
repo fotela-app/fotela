@@ -183,6 +183,25 @@ CREATE TABLE face_skipped (
   PRIMARY KEY (asset_id, x, y, w, h)
 ) STRICT;
 
+-- photos that were seen together and are all to stay (asset.distinct): one row per decision, known
+-- by its id, as a purged photo leaves its decisions; one of fewer than two photos is gone
+CREATE TABLE distinct_set (
+  library_id  TEXT NOT NULL,
+  distinct_id TEXT NOT NULL,
+  seq         INTEGER NOT NULL,                 -- of the record that made it
+  at          TEXT NOT NULL,                    -- its ts
+  actor       TEXT NOT NULL,
+  PRIMARY KEY (library_id, distinct_id)
+) STRICT;
+CREATE TABLE distinct_asset (
+  library_id  TEXT NOT NULL,
+  distinct_id TEXT NOT NULL,
+  asset_id    TEXT NOT NULL REFERENCES asset ON DELETE CASCADE,
+  PRIMARY KEY (library_id, distinct_id, asset_id),
+  FOREIGN KEY (library_id, distinct_id) REFERENCES distinct_set ON DELETE CASCADE
+) STRICT;
+CREATE INDEX distinct_asset_asset ON distinct_asset (asset_id);
+
 -- what an importer from another service recorded (actors `takeout` and `migrate:<source>`), kept
 -- when a person undoes it, so that the importer does not record it a second time
 CREATE TABLE brought_asset (

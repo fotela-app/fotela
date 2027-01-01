@@ -82,6 +82,14 @@ const TABLES: &[(&str, &str)] = &[
         "SELECT asset_id, x, y, w, h FROM face_skipped ORDER BY asset_id, x, y, w, h",
     ),
     (
+        "distinct_set",
+        "SELECT library_id, distinct_id, seq, at, actor FROM distinct_set ORDER BY library_id, distinct_id",
+    ),
+    (
+        "distinct_asset",
+        "SELECT library_id, distinct_id, asset_id FROM distinct_asset ORDER BY library_id, distinct_id, asset_id",
+    ),
+    (
         "brought_asset",
         "SELECT asset_id, actor, what, detail FROM brought_asset ORDER BY asset_id, actor, what, detail",
     ),

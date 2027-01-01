@@ -1,7 +1,7 @@
 ---
 title: The on-disk format (plaintext mode)
 status: current
-last_reviewed: 2026-12-30
+last_reviewed: 2026-12-31
 applies_to: [crates/fotela-protocol/src/, crates/fotela-store/src/plain.rs, crates/fotela-store/src/places.rs, crates/fotela/tests/fixtures/plain-v1/]
 ---
 
@@ -252,7 +252,7 @@ meta/<slug>/journal/
 | `op_id` | An idempotency id (a ULID) made by the client. An `op_id` is appended at most once |
 | `op` / `args` | See the table below |
 
-**Operations** (from P0, apart from the three album-sharing operations added in `share-albums`, the three added in `family-and-friends` (`album.grant_group`, `album.revoke_group`, `album.leave`, 2026-12), the four collect operations added in `family-and-friends` (`album.collect`, `album.collect_remove`, `asset.guest`, `asset.release`, 2026-12) and the ten people and faces operations added in `face-clustering`, both 2026-12)
+**Operations** (from P0, apart from the three album-sharing operations added in `share-albums`, the three added in `family-and-friends` (`album.grant_group`, `album.revoke_group`, `album.leave`, 2026-12), the four collect operations added in `family-and-friends` (`album.collect`, `album.collect_remove`, `asset.guest`, `asset.release`, 2026-12), the ten people and faces operations added in `face-clustering`, both 2026-12, and `asset.distinct`, added in `similar-photos` on 2026-12-31)
 
 | op | args | Meaning |
 |---|---|---|
@@ -287,6 +287,7 @@ meta/<slug>/journal/
 | `faces.enable` | `value` | The library's face switch. The later one wins |
 | `faces.model` | `model` | The library's face model: `sface` (the default) or `edgeface`. The later one wins |
 | `face.skip` | `faces[]`, `value` | These faces were asked about and left to be asked again later. `value` false takes that back; a later `face.assign`, `face.reject` or `face.ignore` with `value` true of a face ends its skip, and `face.clear` or `face.ignore` false does not bring it back. Leaves every decision about the face as it is (added in `face-clustering` on 2026-12-07, after the ten above, with the user's approval) |
+| `asset.distinct` | `distinct_id`, `assets[]`, `value` | `value` true: these photos (2 to 1000 different ids) were seen together and are all to stay, so they are not asked about as similar again. `distinct_id` is a ULID given by whoever records it. `value` false, without `assets`: takes back the decision of that id and no other (added in `similar-photos` on 2026-12-31, with the user's approval) |
 
 The fields `field.set` can change, and the shape of each value:
 
@@ -315,6 +316,7 @@ Other details:
   keep one that holds, or lacks, the ratings.
 - `album.grant_group` and `album.revoke_group` behave as `album.grant` and `album.revoke` do, for a group: `album.grant_group` of a group already named, and `album.revoke_group` of one that is not, change nothing. A live submission through the write route is refused unless a group has that id, while replay keeps any well-formed one, because the group may have been removed since. `album.leave` of an account that already left changes nothing; `album.grant` of that account undoes it. A build older than `family-and-friends` skips the three, so it shows an album to no one through a group and to a person who left it as it did before they left. The grants of a group on a *library* are not operations: they are in the account document (§5.5), and a grant there may carry `since`.
 - The four collect operations (added in `family-and-friends`; each has a golden test, byte for byte) are written with their `args` keys sorted. `album.collect` of a link id that was removed, that is another album's or whose album does not exist, and `album.collect_remove` of one that is not live, are skipped on replay; a new link on an album removes the one it had. A live submission through the write route is refused for all four, which have routes of their own. `asset.guest` and `asset.release` of an asset that is gone are skipped. `asset.restore` does not clear `waiting`: a file left out and restored waits again. A build older than `family-and-friends` does not know the four and skips them on replay.
+- `asset.distinct` (a golden test, byte for byte, for each of its two forms) is written with its `args` keys sorted. A decision is known by its id and not by its photos, because a purged photo is missing from the start of a replay: had {A, B, C} been kept, {A, B} been taken back and C purged, a decision known by its photos would be {A, B} on a live index and nothing on a rebuilt one. An old id of a merged asset stands for the one it was merged into, a purged photo leaves its decisions, and a decision of fewer than two photos is gone. A later record with the same id replaces the decision. A live submission is refused when the id is in use, or when `value` is false and no decision has it; on replay the second changes nothing. A build older than `similar-photos` does not know the operation and skips it on replay: `verify` says so as a warning and every other record applies as before (run on 2026-12-31 with the binary of 0.2.0).
 - The state of an upload of a guest (`originals/<slug>/.staging/u-<id>.json`, not truth) has one key more, `guest`: `{"link_id", "guest_id", "name"}`, the link, the guest and the name they gave, never the token. An account's upload has no such key, and its state is as it always was; a state whose `guest` is not an object of three strings is refused.
 - `album.grant` of an account already named, and `album.revoke` of one that is not, change
   nothing. A grant names an account by its id; a live submission is refused unless an enabled

@@ -1,7 +1,7 @@
 ---
 title: The index (SQLite)
 status: current
-last_reviewed: 2026-12-30
+last_reviewed: 2026-12-31
 applies_to: [crates/fotela-index/src/, crates/fotela-core/tests/equivalence.rs, third_party/libsqlite3-sys/]
 ---
 
@@ -29,7 +29,7 @@ So it is a single `db/index.db` (under the cache folder when `FOTELA_CACHE` is s
 
 ### 7.2 Schema
 
-Below is the text of `crates/fotela-index/src/schema.sql` as it was at version 15 (what version 16 added for the family is described under "People linked to family members" below, and is not in the copy; what version 17 added for collect links is described under "Collect links and waiting files" below, and is not in the copy either; nor is what version 18 added, described under "What importers from other services recorded" below; nor is `asset_place` of version 20, described under "Where photos were taken" below); `SCHEMA_VERSION` (`fotela-index/src/lib.rs`) is 20, and `user_version` records it. `Index::open` sets `journal_mode = WAL`, `foreign_keys = ON` and `synchronous` (`FULL`, or `OFF` when `Tuning.durable` is off, which only tests and benchmarks do), and runs `quick_check`; a file that fails it, or has another `user_version`, counts as no index and is rebuilt. A rebuild writes a new file with `journal_mode` and `synchronous` both `OFF`, flushes it once, and renames it over `index.db` (`Instance::rebuild_index`). `Index::open_read_only` sets nothing.
+Below is the text of `crates/fotela-index/src/schema.sql` as it was at version 15 (what version 16 added for the family is described under "People linked to family members" below, and is not in the copy; what version 17 added for collect links is described under "Collect links and waiting files" below, and is not in the copy either; nor is what version 18 added, described under "What importers from other services recorded" below; nor is `asset_place` of version 20, described under "Where photos were taken" below; nor are the two tables of version 21, described under "Photos kept together" below); `SCHEMA_VERSION` (`fotela-index/src/lib.rs`) is 21, and `user_version` records it. `Index::open` sets `journal_mode = WAL`, `foreign_keys = ON` and `synchronous` (`FULL`, or `OFF` when `Tuning.durable` is off, which only tests and benchmarks do), and runs `quick_check`; a file that fails it, or has another `user_version`, counts as no index and is rebuilt. A rebuild writes a new file with `journal_mode` and `synchronous` both `OFF`, flushes it once, and renames it over `index.db` (`Instance::rebuild_index`). `Index::open_read_only` sets nothing.
 
 ```sql
 CREATE TABLE library (
@@ -311,6 +311,8 @@ For search (the semantic-search change, no schema change): `search_candidates(co
 **How often a content was purged** (version 19, 2026-12-25): `purged.times` counts the `asset.purge` records that name the content, since it may be imported again after a purge. `times_purged` gives it to the store with every new original (`NameHint::purged`) and to `Stores::find_original`; the plaintext store does not use it. A store that names an original by its content needs it, so that a name is not used again after a purge.
 
 There is no full-text search table yet. The plan is an FTS5 table filled from the tables above; it would not be a new truth.
+
+**Photos kept together** (`similar.rs`, `apply.rs`, version 21, OpenSpec `similar-photos`). `distinct_set` has one row per `asset.distinct` decision (`library_id`, `distinct_id`, and `seq`, `at` and `actor` of the record that made it) and `distinct_asset` its photos, two or more. A decision is stored as a set under its id, not as pairs, so that it can be shown as it was made. A record with an id that is there replaces the set; one that names fewer than two photos that exist leaves none. A purge takes the photo out of its sets and removes those left with one, which is what a rebuild arrives at, as the photo was never there then. `distinct_sets` lists the decisions, and `distinct_about` gives the journal number of the last one that holds two or more of some photos. The assets are not stamped in the changes feed: no answer about an asset says anything of this. `similar_photos` is what the search for similar photos reads: the library's pictures that are neither in the trash nor waiting, with the capture time as the file records it (`asset_field`, source 1), not as a person corrected it.
 
 **Where photos were taken** (`place.rs`, version 20, OpenSpec `place-names`; [place names](place-names.md)). A table `asset_place` has one row per looked-up asset: `asset_id` (primary key), `library_id`, the position it was found for (`lat`, `lon`), `file` (the border file's id) and `town`, `region` and `country` (rows of that file, all null where nothing holds the position). It is a cache outside the canonical dump, filled by the worker in `serve` after the photos are there, not by `put_sidecar` or `apply_record`; a purge deletes the asset's row. A row counts only while the asset has that position and that file is the one open. `put_places` and `clear_places` stamp the asset in the changes feed when it has a name or had one. Going from 19 to 20 rebuilds an existing index the first time it is opened.
 
