@@ -17,6 +17,8 @@ export type ManyRun = {
   done: number;
   settled: number;
   trashed: number;
+  /** Whether a kept photo may have gained something, which Undo leaves. */
+  merged: boolean;
   /** The groups the server refused, by the photos they held. */
   changed: string[][];
   phase: "running" | "finished" | "undoing" | "undone";
@@ -99,7 +101,7 @@ async function answered(current: Job, groups: KeepGroup[]): Promise<SimilarAnswe
 }
 
 function take(current: Job, sent: KeepGroup[], answer: SimilarAnswer) {
-  let { settled, trashed } = run!;
+  let { settled, trashed, merged } = run!;
   const changed = [...run!.changed];
   for (const one of answer.groups) {
     const group = sent.find((g) => g.op_id === one.op_id);
@@ -110,10 +112,11 @@ function take(current: Job, sent: KeepGroup[], answer: SimilarAnswer) {
     }
     settled += 1;
     trashed += group.trash.length;
+    merged ||= group.merge;
     current.trashed.push(...group.trash);
     if (one.distinct_id !== undefined) current.distinct.push(one.distinct_id);
   }
-  patch({ done: run!.done + sent.length, settled, trashed, changed });
+  patch({ done: run!.done + sent.length, settled, trashed, merged, changed });
 }
 
 async function send(current: Job) {
@@ -194,7 +197,7 @@ export function useManyRun(): Running {
       const requests: KeepGroup[][] = [];
       for (let i = 0; i < groups.length; i += PER_REQUEST) requests.push(groups.slice(i, i + PER_REQUEST));
       job = { client, requests, next: 0, inDoubt: false, photos, trashed: [], distinct: [], stopping: false, undoing: false };
-      set({ slug, kind, rule, total: groups.length, done: 0, settled: 0, trashed: 0, changed: [], phase: "running", stopped: false });
+      set({ slug, kind, rule, total: groups.length, done: 0, settled: 0, trashed: 0, merged: false, changed: [], phase: "running", stopped: false });
       await send(job);
     },
     stop() {
