@@ -505,6 +505,9 @@ fn the_feed_gives_a_photo_again_when_its_landmark_comes_changes_or_goes() {
     for (n, called) in [(1, "King's Park"), (2, "Queen's Park")] {
         viewer.replace_landmarks(Some(marks(n)));
         look_up_landmarks(&inst, &viewer);
+        let reader = viewer.reader().unwrap();
+        let towns = reader.positions_to_look_count(Looked::Places, "small.1").unwrap();
+        assert_eq!(towns, 0, "the towns are not looked up again");
         let came = follow(&viewer, &mut position);
         assert_eq!(came.len(), 1);
         assert_eq!(
