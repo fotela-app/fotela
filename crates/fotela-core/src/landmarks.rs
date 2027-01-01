@@ -31,9 +31,9 @@ pub fn known() -> PlacesFile {
         id: "landmarks-2026-12-16.1".to_owned(),
         url: "https://github.com/fotela-app/fotela/releases/download/landmarks-2026-12-16.1/landmarks-2026-12-16.1.db.gz"
             .to_owned(),
-        size: 0,
-        sha256: String::new(),
-        unpacked: 0,
+        size: 294_802_198,
+        sha256: "53924e37f762dfbd4ae5edf70c84446de4e9320531bfaf19efe65efc70dd63b5".to_owned(),
+        unpacked: 521_576_448,
     }
 }
 

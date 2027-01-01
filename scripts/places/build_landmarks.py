@@ -24,8 +24,10 @@ CORRECTIONS = os.path.join(HERE, "corrections.tsv")
 LARGEST_KM2, LARGEST_PARK_KM2 = 2_000, 25_000
 # Whose outlines may be in it, all under ODbL or in the public domain: Overture has buildings under other licences too.
 SOURCES = {"OpenStreetMap", "Microsoft ML Buildings", "USGS Lidar"}
-# Degrees: about 11 m for areas, 2 m for buildings and for what is a point or a line.
+# Degrees: about 11 m for large areas, 2 m for small ones and buildings, and for what is a point or a line.
+# A photo is often taken a few metres inside a small park or beach, which the rough outline cuts off.
 ROUGH, FINE = (borders.SCALE, 0.0001), (100_000, 0.00002)
+SMALL_KM2 = 1
 
 
 def sha256(path):
@@ -76,7 +78,7 @@ def one_file(path):
             continue
         if size is not None and size > (LARGEST_PARK_KM2 if cls == "national_park" else LARGEST_KM2):
             continue
-        scale, tolerance = FINE if part == "building" or size is None else ROUGH
+        scale, tolerance = FINE if part == "building" or size is None or size < SMALL_KM2 else ROUGH
         rings = outline(g, scale, tolerance)
         if rings is None and scale != FINE[0]:
             scale, tolerance = FINE

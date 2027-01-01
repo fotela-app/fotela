@@ -9,8 +9,7 @@ import os
 import sqlite3
 
 from borders import KM_PER_DEGREE, holds, km_away, pack
-from borders import unpack as unpack_at_borders_scale
-from borders import SCALE as BORDERS_SCALE
+from borders import unpack as unpack_rings
 
 FORMAT = 1
 KIND = "landmarks"
@@ -73,9 +72,7 @@ def write(path, about, landmarks, sights, page_size=8192):
 
 def unpack(blob, scale):
     """Rings in degrees. A single point is a side of no length, so that it has a distance."""
-    k = BORDERS_SCALE / scale
-    rings = [[(x * k, y * k) for x, y in ring] for ring in unpack_at_borders_scale(blob)] if k != 1 else unpack_at_borders_scale(blob)
-    return [ring * 2 if len(ring) == 1 else ring for ring in rings]
+    return [ring * 2 if len(ring) == 1 else ring for ring in unpack_rings(blob, scale)]
 
 
 class Landmarks:

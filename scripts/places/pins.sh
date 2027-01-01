@@ -8,4 +8,4 @@ PLACES_ID=2026-12-16.1
 LANDMARKS_ID=landmarks-2026-12-16.1
 # So many of the places in expected-landmarks.tsv have to be named, or the file is refused. Raise it
 # with each file that does better.
-LANDMARKS_AT_LEAST=63
+LANDMARKS_AT_LEAST=67

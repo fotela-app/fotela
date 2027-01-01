@@ -47,7 +47,7 @@ def pack(rings):
     return bytes(out)
 
 
-def unpack(blob):
+def unpack(blob, scale=SCALE):
     numbers, n, shift = [], 0, 0
     for b in blob:
         n |= (b & 127) << shift
@@ -64,7 +64,7 @@ def unpack(blob):
             a, b = numbers[i], numbers[i + 1]
             x += (a >> 1) ^ -(a & 1)
             y += (b >> 1) ^ -(b & 1)
-            ring.append((x / SCALE, y / SCALE))
+            ring.append((x / scale, y / scale))
             i += 2
         rings.append(ring)
     return rings

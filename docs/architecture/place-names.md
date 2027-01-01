@@ -140,7 +140,8 @@ own, and a switch of its own on the same page. What the sections above say of th
 update, of a damaged file and of the start holds for it too, with these differences:
 
 - Its files are in `db/places/landmarks/` (`PlacesFolder::landmarks`), and this build knows one
-  (`fotela_core::known_landmarks`).
+  (`fotela_core::known_landmarks`): 295 MB to download and 522 MB on the disk, with 2.1 million
+  landmarks and 3.5 million sights.
 - **Landmarks are a part of place names.** They can be turned on only while place names are on, and
   turning place names off deletes both files. With a landmark file and no border file (its download
   was interrupted, or it is damaged) no landmark is shown.
@@ -161,8 +162,9 @@ read-only.
 | `box` | `id`, `x0`, `x1`, `y0`, `y1` | An R*Tree of each landmark's bounding box |
 | `sight` | `id`, `x`, `y`, `name`, `en`, `zh` | Single points: museums, monuments, places of worship, viewpoints. `x`, `y` in 1/100000 degree |
 
-An outline is written as in the border file. It is in 1/10000 degree for areas, and in 1/100000
-(about 1 m) for buildings, points and lines. A sight's id is the number of its square of 1/100
+An outline is written as in the border file. It is in 1/10000 degree for areas of
+1 km² and more, and in 1/100000 (about 1 m) for smaller ones, buildings, points and lines: a photo
+is often taken a few metres inside a small park, and the rough outline put it outside. A sight's id is the number of its square of 1/100
 degree times 4096, plus a counter, so that the sights near a point are read without an index.
 
 ### Which landmark, and which sight
@@ -201,7 +203,9 @@ language, and its places of the kinds in `scripts/places/sights.py`, all of the 
 `scripts/places/corrections.tsv` adds, renames and drops single places by hand. The file is made
 better there, and the next file has it. `scripts/places/expected-landmarks.tsv` holds 73 public
 places with what each is to be called. The build refuses a file that names fewer of them than
-`LANDMARKS_AT_LEAST` in `pins.sh`, so that a new file is never worse than the last.
+`LANDMARKS_AT_LEAST` in `pins.sh`, so that a new file is never worse than the last. The first file
+names 67 of them, 65 by the landmark alone. Known to be weak: in an ordinary street of a city there
+is often nothing to name, and then the town stands alone as before.
 
 ## What is stored, and when it counts
 
@@ -234,7 +238,9 @@ While the server is [look only](operator-channel.md) it writes nothing.
 
 Measured on 2026-12-30 (release build, a Mac, `cargo run --release -p fotela-core --example bench
 -- places <border file> <points> 100000`; `landmarks` with the landmark file does the same for it): 100,000 photos took 114 s on the background thread,
-1.1 ms each. The writer thread was held 7.9 ms at most at a time. Removing them took 0.4 s in all.
+1.1 ms each. The writer thread was held 7.9 ms at most at a time. Removing them took 0.4 s in all. Landmarks, measured on
+2027-01-01 at points beside landmarks and sights: 4.0 s for 100,000 photos, 3.6 ms for the slowest
+lookup, and the writer thread held 6.7 ms at most at a time.
 
 ## The routes
 
