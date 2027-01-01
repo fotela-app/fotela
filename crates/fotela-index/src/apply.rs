@@ -6,6 +6,7 @@ use fotela_protocol::journal::{FaceRef, field, valid_id};
 use fotela_protocol::{AccountId, GroupId, LibraryId, LocalDateTime, Op, Record};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 /// What applying one record did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -344,6 +345,22 @@ pub fn validate_op(conn: &Connection, lib: &LibraryId, op: &Op) -> Result<std::r
             }
         }
         Op::AlbumCollectRemove { album_id, .. } => need_album(album_id)?,
+        Op::AssetDistinct { distinct_id, assets } => {
+            if distinct_there(conn, lib, distinct_id)? {
+                Err(format!("decision {distinct_id} is already there"))
+            } else if distinct_members(conn, lib, assets)?.0.len() < 2 {
+                Err("these are one photo".into())
+            } else {
+                Ok(())
+            }
+        }
+        Op::AssetDistinctClear { distinct_id } => {
+            if distinct_there(conn, lib, distinct_id)? {
+                Ok(())
+            } else {
+                Err(format!("no decision {distinct_id} in this library"))
+            }
+        }
         Op::AssetGuest { .. }
         | Op::AssetRelease { .. }
         | Op::FavoriteSet { .. }
@@ -393,6 +410,33 @@ pub fn prune_ops(conn: &Connection, lib: &LibraryId, window: u64) -> Result<()> 
         "DELETE FROM applied_op WHERE library_id = ?1 AND seq <= ?2",
         params![lib.as_str(), seq.saturating_sub(window) as i64],
     )?;
+    Ok(())
+}
+
+/// Whether the decision `distinct_id` to keep photos together is there.
+fn distinct_there(conn: &Connection, lib: &LibraryId, distinct_id: &str) -> Result<bool> {
+    Ok(conn
+        .prepare_cached("SELECT 1 FROM distinct_set WHERE library_id = ?1 AND distinct_id = ?2")?
+        .exists(params![lib.as_str(), distinct_id])?)
+}
+
+/// The assets named that are there, an old id standing for the one it was merged into, and how
+/// many named are not.
+fn distinct_members(conn: &Connection, lib: &LibraryId, assets: &[String]) -> Result<(BTreeSet<String>, u32)> {
+    let mut members = BTreeSet::new();
+    let mut gone = 0;
+    for asset in assets {
+        match existing_asset(conn, lib, asset)? {
+            Some(id) => drop(members.insert(id)),
+            None => gone += 1,
+        }
+    }
+    Ok((members, gone))
+}
+
+fn forget_distinct(conn: &Connection, lib: &LibraryId, distinct_id: &str) -> Result<()> {
+    conn.prepare_cached("DELETE FROM distinct_set WHERE library_id = ?1 AND distinct_id = ?2")?
+        .execute(params![lib.as_str(), distinct_id])?;
     Ok(())
 }
 
@@ -776,6 +820,15 @@ fn apply_op(conn: &Connection, lib: &LibraryId, record: &Record, op: &Op, out: &
                     .execute([id])?;
                 conn.prepare_cached("DELETE FROM asset_place WHERE asset_id = ?1")?
                     .execute([id])?;
+                // In a rebuild the asset was never there, so a decision it leaves with one photo
+                // has to be gone now as it would be then.
+                conn.prepare_cached(
+                    "DELETE FROM distinct_set WHERE (library_id, distinct_id) IN (
+                       SELECT library_id, distinct_id FROM distinct_asset
+                       WHERE (library_id, distinct_id) IN (SELECT library_id, distinct_id FROM distinct_asset WHERE asset_id = ?1)
+                       GROUP BY library_id, distinct_id HAVING count(*) < 3)",
+                )?
+                .execute([id])?;
                 conn.prepare_cached("DELETE FROM asset WHERE asset_id = ?1")?.execute([id])?;
                 Ok(())
             })?;
@@ -891,6 +944,29 @@ fn apply_op(conn: &Connection, lib: &LibraryId, record: &Record, op: &Op, out: &
             conn.prepare_cached("UPDATE library SET faces = ?2 WHERE library_id = ?1")?
                 .execute(params![lib.as_str(), *value as i64])?;
         }
+        // The assets are not stamped: no answer about one says anything of this.
+        Op::AssetDistinct { distinct_id, assets } => {
+            forget_distinct(conn, lib, distinct_id)?;
+            let (members, gone) = distinct_members(conn, lib, assets)?;
+            out.skipped_refs += gone;
+            if members.len() >= 2 {
+                conn.prepare_cached(
+                    "INSERT INTO distinct_set (library_id, distinct_id, seq, at, actor) VALUES (?1, ?2, ?3, ?4, ?5)",
+                )?
+                .execute(params![
+                    lib.as_str(),
+                    distinct_id,
+                    record.seq as i64,
+                    record.ts.to_string(),
+                    record.actor
+                ])?;
+                for id in members {
+                    conn.prepare_cached("INSERT INTO distinct_asset (library_id, distinct_id, asset_id) VALUES (?1, ?2, ?3)")?
+                        .execute(params![lib.as_str(), distinct_id, id])?;
+                }
+            }
+        }
+        Op::AssetDistinctClear { distinct_id } => forget_distinct(conn, lib, distinct_id)?,
         Op::FacesModel { model } => {
             conn.prepare_cached("UPDATE library SET face_model = ?2 WHERE library_id = ?1")?
                 .execute(params![lib.as_str(), model])?;

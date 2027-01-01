@@ -25,6 +25,8 @@ use crate::console::Kind;
 use crate::interim::Peer;
 use crate::login::{bad_request, password_again};
 use crate::serve::{App, Failure, Message, Path, Query, blocking, only_keys};
+use crate::similar::Limited;
+use crate::similar::settings::SimilarSettings;
 use crate::workers::{Came, Desk, Key, Thing};
 use axum::Extension;
 use axum::Json;
@@ -140,9 +142,9 @@ pub(crate) enum Speed {
 }
 
 impl Speed {
-    const ALL: [Speed; 4] = [Speed::Paused, Speed::Low, Speed::Normal, Speed::Full];
+    pub(crate) const ALL: [Speed; 4] = [Speed::Paused, Speed::Low, Speed::Normal, Speed::Full];
 
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Speed::Paused => "paused",
             Speed::Low => "low",
@@ -151,12 +153,12 @@ impl Speed {
         }
     }
 
-    fn named(name: &str) -> Option<Speed> {
+    pub(crate) fn named(name: &str) -> Option<Speed> {
         Speed::ALL.into_iter().find(|s| s.name() == name)
     }
 
-    /// The helper's threads at this speed, on a computer of `cores`.
-    fn threads(self, cores: usize) -> usize {
+    /// The threads work takes at this speed, on a computer of `cores`.
+    pub(crate) fn threads(self, cores: usize) -> usize {
         match self {
             Speed::Paused | Speed::Low => 2.min(cores),
             Speed::Normal => (cores / 2).max(1),
@@ -179,7 +181,7 @@ struct Serving {
 /// `settings.json`, as read: the keys this build knows, and the whole object, so that a key a
 /// later build wrote is kept when the file is written again.
 #[derive(Debug, Clone, Default)]
-struct Settings {
+pub(crate) struct Settings {
     /// `model`: the pack chosen.
     pack: Option<String>,
     speed: Speed,
@@ -187,6 +189,9 @@ struct Settings {
     serving: Option<Serving>,
     /// `helper`: a paired helper on another computer; none is the one here.
     helper: Option<Pairing>,
+    /// `similar`: what an administrator chose for similar photos, kept here as this file is
+    /// written whole.
+    pub(crate) similar: Option<SimilarSettings>,
     object: serde_json::Map<String, serde_json::Value>,
 }
 
@@ -224,6 +229,7 @@ impl Settings {
             pack: text(object.get("model")),
             speed: text(object.get("speed")).and_then(|s| Speed::named(&s)).unwrap_or_default(),
             serving,
+            similar: object.get("similar").and_then(SimilarSettings::read),
             object,
         }
     }
@@ -261,6 +267,12 @@ impl Settings {
             }
             None => o.remove("helper"),
         };
+        // Only when it changed, for the same reason.
+        if s.similar != self.similar
+            && let Some(similar) = &s.similar
+        {
+            similar.write(o);
+        }
         s
     }
 
@@ -595,7 +607,7 @@ impl SearchDesk {
         *self.engine.write().unwrap_or_else(|p| p.into_inner()) = engine;
     }
 
-    fn settings(&self) -> Settings {
+    pub(crate) fn settings(&self) -> Settings {
         self.settings.read().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
@@ -1903,7 +1915,7 @@ fn operators_only() -> Failure {
 }
 
 /// Writes a change of the settings for a route.
-async fn save_for(app: &Arc<App>, change: impl FnOnce(&mut Settings) + Send + 'static) -> Result<(), Failure> {
+pub(crate) async fn save_for(app: &Arc<App>, change: impl FnOnce(&mut Settings) + Send + 'static) -> Result<(), Failure> {
     let on = app.clone();
     match tokio::task::spawn_blocking(move || save(&on, change)).await {
         Ok(Ok(())) => Ok(()),
@@ -1939,6 +1951,71 @@ fn standing(app: &App) -> serde_json::Value {
         body["checking"] = true.into();
     }
     body
+}
+
+/// What can be had of a library's vectors now.
+pub(crate) struct VectorsNow {
+    /// The vectors searches are answered with; none while search cannot be used.
+    pub(crate) space: Option<VectorSpace>,
+    /// Photos that are given a vector without anyone doing anything more.
+    pub(crate) on_their_way: u64,
+    /// Why a photo that has no vector, and none on its way, gets none.
+    pub(crate) limited: Option<Limited>,
+}
+
+pub(crate) fn vectors_now(app: &App, lib: &LibraryId) -> VectorsNow {
+    let desk = &app.search;
+    let none = |limited| VectorsNow {
+        space: None,
+        on_their_way: 0,
+        limited: Some(limited),
+    };
+    let engines = match desk.engine() {
+        Engine::Ready(engines) => engines,
+        // Soon known: until then the vectors are taken to be coming.
+        Engine::Checking => {
+            return VectorsNow {
+                space: None,
+                on_their_way: 1,
+                limited: None,
+            };
+        }
+        Engine::Off(Off::Unreachable | Off::NotPaired | Off::NoToken | Off::NoHousehold | Off::Before) => {
+            return none(Limited::SearchWaiting);
+        }
+        Engine::Off(Off::NoHelper | Off::Unknown | Off::NotInstalled | Off::Memory(_) | Off::Check | Off::Failing) => {
+            return none(Limited::SearchOff);
+        }
+    };
+    let Ok(space) = engines.serving.space() else {
+        return none(Limited::SearchOff);
+    };
+    let published = desk.progress(lib);
+    let (on_their_way, limited) = if desk.settings().speed == Speed::Paused {
+        (0, Some(Limited::SearchPaused))
+    } else if desk.describes() == Describes::Nobody || waiting(app, &engines.serving).is_some() {
+        (0, Some(Limited::SearchWaiting))
+    } else {
+        let left = |p: Progress| {
+            if p.left {
+                p.total.saturating_sub(p.done + p.passed_over).max(1)
+            } else {
+                0
+            }
+        };
+        let passed_over = published.is_some_and(|p| p.serving.passed_over > 0);
+        (
+            // Not looked at yet: whether any is left is not known. During a switch every photo is
+            // given another vector, and what is compared before that is compared again.
+            published.map_or(1, |p| left(p.serving).max(p.target.map_or(0, left))),
+            passed_over.then_some(Limited::SearchPassedOver),
+        )
+    };
+    VectorsNow {
+        space: Some(space),
+        on_their_way,
+        limited,
+    }
 }
 
 /// The switch under way, if any: the pack switched to with its `progress` (one library's, or every

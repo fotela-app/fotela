@@ -47,6 +47,8 @@ mod restore_to_storage;
 mod scan;
 mod search;
 mod sharing;
+mod similar;
+mod similar_keep;
 mod source_kit;
 mod stored;
 mod stored_backup;

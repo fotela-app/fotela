@@ -5,7 +5,7 @@ import { opId } from "../src/api/opId.ts";
 import type { Report } from "./report.ts";
 import { copyFileSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
-import { freePort, madeUpTakeout, makeData, savePort, start, type Running } from "./server.ts";
+import { freePort, madeUpTakeout, makeData, makeSimilar, savePort, start, type Running } from "./server.ts";
 
 /** Optional fields no answer here has, or always has, and why. Key: `<shape>.<path>`; a list's items add no `[]`. */
 export const NEVER_SEEN_HERE: Record<string, string> = {
@@ -86,6 +86,19 @@ export const NEVER_SEEN_HERE: Record<string, string> = {
   "jobs.last.trash.library": "emptying the trash is of every library",
   "jobs.last.trash.findings": "nothing has been in the trash long enough to be removed, so no file is left over",
   "watchState.problem": "the watcher of the contract follows watch.json",
+  "similarKept.kept.by": "every decision of the contract is made by a signed-in account",
+  "similarPage.groups.photos.width": "every made-up photo has a size",
+  "similarPage.groups.photos.height": "every made-up photo has a size",
+  "similarPage.groups.photos.name": "every made-up photo was imported from a file, which gives it a name",
+  "similarPage.groups.photos.matches": "similar shots name no matches, and they need search, which the contract has not",
+  "similarState.step": "said only while the looking is at work, which an answer may or may not catch",
+  "similarState.seconds_left": "said only while the looking is at work, which an answer may or may not catch",
+  "similarState.waiting": "the contract's server has nothing else to do that the looking would wait for; the Rust tests do",
+  "similarState.limited.photos": "the contract has no search, so the limit is always one that counts photos; only an unmeasured model has no count",
+  "similarSettings.libraries.state.step": "said only while the looking is at work, which an answer may or may not catch",
+  "similarSettings.libraries.state.seconds_left": "said only while the looking is at work, which an answer may or may not catch",
+  "similarSettings.libraries.state.waiting": "the contract's server has nothing else to do that the looking would wait for; the Rust tests do",
+  "similarSettings.libraries.state.limited.photos": "the contract has no search, so the limit is always one that counts photos; only an unmeasured model has no count",
   "trashPlan.refused": "no backup folder is set up in the contract",
   "serverState.origins.flag": "the contract starts servers with --port alone, or with nothing, never with --origin",
   "serverState.trust_proxy.flag": "the contract starts servers with --port alone, or with nothing, never with --trust-proxy",
@@ -441,6 +454,145 @@ async function stoppedFrom(server: Running, fn: () => Promise<void>): Promise<vo
   }
 }
 
+/** The routes of similar photos, off, paused and done, on the photos that have copies among them. */
+async function similarChecks(report: Report, dir: string, bin: string, password: string): Promise<void> {
+  const server = await start(makeSimilar(dir, bin), bin);
+  const api = client(server.url);
+  const library = "/api/v1/libraries/family";
+  type Settings = shapes.Infer<typeof shapes.similarSettings>;
+  type State = shapes.Infer<typeof shapes.similarState>;
+  type Groups = shapes.Infer<typeof shapes.similarPage>;
+  type Group = Groups["groups"][number];
+  const settings = async (what: string): Promise<Settings> => {
+    const answer = await ok(api.get("/api/admin/similar"), what);
+    expectShape(what, shapes.similarSettings, answer);
+    return answer as Settings;
+  };
+  const state = async (what: string): Promise<State> => {
+    const answer = await ok(api.get(`${library}/similar/state`), what);
+    expectShape(what, shapes.similarState, answer);
+    return answer as State;
+  };
+  const listed = async (what: string, query = ""): Promise<Groups> => {
+    const answer = await ok(api.get(`${library}/similar${query}`), what);
+    expectShape(what, shapes.similarPage, answer);
+    return answer as Groups;
+  };
+  const kept = async (what: string, query = ""): Promise<shapes.Infer<typeof shapes.similarKept>> => {
+    const answer = await ok(api.get(`${library}/similar/kept${query}`), what);
+    expectShape(what, shapes.similarKept, answer);
+    return answer as shapes.Infer<typeof shapes.similarKept>;
+  };
+  // The answer to a change says how far the looking is at that moment, so it does not count for which fields were seen.
+  const turn = async (change: Record<string, unknown>) => {
+    const wrong = mismatch(shapes.similarSettings, await ok(api.post("/api/admin/similar", change), "similar settings"));
+    if (wrong !== null) throw new Error(`similar settings (changed): ${wrong}`);
+  };
+  /** Waits without holding the answers on the way to the shapes: what they carry depends on the moment. */
+  const until = async (want: string) => {
+    let last = "";
+    for (let n = 0; n < 1200; n++) {
+      const answer = await ok(api.get(`${library}/similar/state`), "similar state");
+      const wrong = mismatch(shapes.similarState, answer);
+      if (wrong !== null) throw new Error(`similar state: ${wrong}`);
+      last = (answer as State).state;
+      if (last === want && (want !== "paused" || (answer as State).progress !== undefined)) return;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    throw new Error(`the state stayed ${last} and did not come to ${want}`);
+  };
+  const holding = (page: Groups, name: string): Group => {
+    const found = page.groups.find((group) => group.photos.some((photo) => photo.name === name));
+    if (found === undefined) throw new Error(`no group holds ${name}`);
+    return found;
+  };
+  const idOf = (group: Group, name: string): string => group.photos.find((photo) => photo.name === name)?.asset_id ?? "";
+  const op = (name: string, assets: string[]) => ok(api.post(`${library}/ops`, { op_id: opId(), op: name, args: { assets } }), name);
+  try {
+    await report.check("similar photos: off, every route fits its shape", () =>
+      stoppedFrom(server, async () => {
+        await ok(api.post("/api/setup", { login: "anna", name: "Anna", password }), "setup");
+        const external = mkdtempSync(join(dir, "similar-external-"));
+        await ok(api.post("/api/admin/libraries", { slug: "outside", external_root: external }), "an external library");
+        if ((await settings("similar settings (never asked)")).asked) throw new Error("the question counts as answered");
+        await state("similar state (never asked)");
+        await listed("similar groups (off)");
+        await listed("similar shots (off)", "?kind=shots");
+        await kept("kept groups (none)");
+      }),
+    );
+    await report.check("similar photos: paused before anything was looked at, every answer fits its shape", () =>
+      stoppedFrom(server, async () => {
+        await turn({ on: true, speed: "paused" });
+        await until("paused");
+        await state("similar state (paused)");
+        expectShape("similar state (external, left out)", shapes.similarState, await ok(api.get("/api/v1/libraries/outside/similar/state"), "external state"));
+        const now = await settings("similar settings (paused)");
+        if (now.libraries.find((one) => one.slug === "outside")?.state.external_left_out !== true) throw new Error("the external library is not said to be left out");
+      }),
+    );
+    await report.check("similar photos: looked at, the groups and the state fit their shapes", () =>
+      stoppedFrom(server, async () => {
+        await turn({ speed: "full" });
+        await until("done");
+        await state("similar state (done)");
+        await settings("similar settings (done)");
+        const all = await listed("similar groups");
+        if (all.total !== 6) throw new Error(`${all.total} groups, not 6`);
+        const first = await listed("similar groups (a first page)", "?limit=1");
+        if (first.next === undefined) throw new Error("a first page of one group names no next one");
+        await listed("similar groups (a second page)", `?limit=1&after=${encodeURIComponent(first.next)}`);
+        await listed("similar groups (RAW and JPEG)", "?only=raw_pair");
+        await listed("similar shots", "?kind=shots");
+      }),
+    );
+    await report.check("similar photos: keeping, refusing, the kept groups and clearing them fit their shapes", () =>
+      stoppedFrom(server, async () => {
+        const all = await listed("similar groups (before keeping)");
+        const chain = holding(all, "chain-first.jpg");
+        const harbour = holding(all, "harbour.jpg");
+        const third = idOf(chain, "chain-third.jpg");
+        const group = (of: Group, keep: string[], trash: string[]) => ({ op_id: opId(), keep, trash, merge: false, decided: of.decided });
+        const two = [idOf(chain, "chain-first.jpg"), idOf(chain, "chain-middle.jpg")];
+        const whole = harbour.photos.map((photo) => photo.asset_id);
+        const answer = await ok(api.post(`${library}/similar/keep`, { groups: [group(chain, two, [third]), group(harbour, whole, [])] }), "keep");
+        expectShape("keep", shapes.similarAnswer, answer);
+        // The third photo is in the trash by now, so the group is not as it says.
+        const refused = await ok(api.post(`${library}/similar/keep`, { groups: [group(chain, two, [third])] }), "keep again");
+        expectShape("keep (refused)", shapes.similarAnswer, refused);
+        if ((refused as shapes.Infer<typeof shapes.similarAnswer>).groups[0]?.kept !== false) throw new Error("a group that had changed was settled");
+
+        // Back from the trash, it is asked about with the two that were kept together.
+        await op("asset.restore", [third]);
+        let again: Groups | undefined;
+        for (let n = 0; n < 100 && again === undefined; n++) {
+          const now = await listed("similar groups (after a restore)");
+          if (now.groups.some((one) => one.photos.some((photo) => photo.asset_id === third))) again = now;
+          else await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+        const back = again === undefined ? undefined : holding(again, "chain-third.jpg");
+        if (back === undefined || !back.photos.some((photo) => (photo.kept_with?.length ?? 0) > 0)) throw new Error("the group does not say what was kept together");
+
+        await op("asset.trash", [whole[0] ?? ""]);
+        const both = await kept("kept groups");
+        if (both.total !== 2) throw new Error(`${both.total} kept groups, not 2`);
+        const page = await kept("kept groups (a first page)", "?limit=1");
+        const one = page.kept[0];
+        if (page.next === undefined || one === undefined) throw new Error("a first page of one kept group names no next one");
+        await state("similar state (with kept groups)");
+        expectShape("clear one", shapes.similarCleared, await ok(api.post(`${library}/similar/kept/clear`, { ids: one.distinct_ids }), "clear one"));
+        expectShape("clear all", shapes.similarCleared, await ok(api.post(`${library}/similar/kept/clear`, { all: true }), "clear all"));
+        // Off, the answer holds nothing that depends on the moment.
+        expectShape("similar settings (turned off)", shapes.similarSettings, await ok(api.post("/api/admin/similar", { on: false }), "turn off"));
+        await state("similar state (turned off again)");
+        await listed("similar groups (turned off again)");
+      }),
+    );
+  } finally {
+    await server.stop();
+  }
+}
+
 /** The whole contract: without accounts, with accounts, with an address for phones, and with `--no-login`. */
 export async function contract(report: Report, dir: string, bin: string): Promise<void> {
   const password = "correct horse battery";
@@ -653,6 +805,8 @@ export async function contract(report: Report, dir: string, bin: string): Promis
       await server.stop();
     }
   }
+
+  await similarChecks(report, dir, bin, password);
 
   await report.check("every optional field was seen present and absent, or is listed as never seen here", () => {
     const lost: string[] = [];

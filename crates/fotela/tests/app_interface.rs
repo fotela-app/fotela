@@ -110,7 +110,7 @@ fn what_is_supported_is_said_to_anyone_and_a_request_that_cannot_be_answered_get
         json!({
             "versions": [1],
             "limits": { "timeline": 500, "changes": 500 },
-            "features": ["timeline", "ops", "uploads", "assets", "changes", "months", "collections", "sharing", "archive", "jpeg", "faces", "server", "found", "search"],
+            "features": ["timeline", "ops", "uploads", "assets", "changes", "months", "collections", "sharing", "archive", "jpeg", "faces", "server", "found", "search", "similar"],
         })
     );
     assert_eq!(reply.header("cache-control"), Some("no-store"));
@@ -715,6 +715,172 @@ fn fields(value: &Value) -> BTreeSet<String> {
     out
 }
 
+/// A picture of blocks of grey that `seed` decides: the same seed at another size is a copy.
+fn png(seed: u64, width: u32, height: u32) -> Vec<u8> {
+    let grey = |column: u32, row: u32| {
+        let cell = seed * 64 + u64::from(row * 8 + column);
+        (blake3::hash(&cell.to_le_bytes()).as_bytes()[0] / 2) + 60
+    };
+    let mut raw = Vec::new();
+    for y in 0..height {
+        raw.push(0);
+        for x in 0..width {
+            let g = grey(x * 8 / width, y * 6 / height);
+            raw.extend_from_slice(&[g, g, g]);
+        }
+    }
+    let mut packed = vec![0x78, 0x01];
+    let blocks = raw.chunks(65_535).count();
+    for (i, block) in raw.chunks(65_535).enumerate() {
+        packed.push(u8::from(i + 1 == blocks));
+        let length = block.len() as u16;
+        packed.extend_from_slice(&length.to_le_bytes());
+        packed.extend_from_slice(&(!length).to_le_bytes());
+        packed.extend_from_slice(block);
+    }
+    let (a, b) = raw.iter().fold((1u32, 0u32), |(a, b), &byte| {
+        let a = (a + u32::from(byte)) % 65_521;
+        (a, (b + a) % 65_521)
+    });
+    packed.extend_from_slice(&(b << 16 | a).to_be_bytes());
+
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut chunk = |kind: &[u8], data: &[u8]| {
+        png.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let body = [kind, data].concat();
+        let crc = !body.iter().fold(!0u32, |mut crc, &byte| {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xedb8_8320 & (crc & 1).wrapping_neg());
+            }
+            crc
+        });
+        png.extend_from_slice(&body);
+        png.extend_from_slice(&crc.to_be_bytes());
+    };
+    let header = [&width.to_be_bytes()[..], &height.to_be_bytes(), &[8, 2, 0, 0, 0]].concat();
+    chunk(b"IHDR", &header);
+    chunk(b"IDAT", &packed);
+    chunk(b"IEND", &[]);
+    png
+}
+
+const SIMILAR: &str = "/api/v1/libraries/family/similar";
+
+/// The five answers about similar photos, from a library of one picture and its half-size copy,
+/// once the looking is done: the list, the state, a keep, the kept list and a clearing.
+fn similar_answers() -> Vec<(&'static str, Value, String)> {
+    let cli = Cli::new();
+    // Without the usual files, which would be looked through too.
+    std::fs::remove_dir_all(cli.src()).unwrap();
+    cli.write("full/full.png", &png(1, 640, 480));
+    cli.write("half/half.png", &png(1, 320, 240));
+    cli.import().ok();
+    // A server without search, so that plain copies are looked for.
+    let none = tempfile::tempdir().unwrap();
+    let env: [(&str, &OsStr); 1] = [("FOTELA_SEARCH_DIR", none.path().as_os_str())];
+    let server = Server::start_plain(&cli, &env).0;
+    let cookie = server.setup("anna", "Anna", "correct horse");
+    let c = with(&cookie);
+    let turned_on = server.post(
+        "/api/admin/similar",
+        &json!({ "on": true, "speed": "full", "external": true }).to_string(),
+        &c,
+    );
+    assert_eq!(turned_on.status, 200, "{}", text(&turned_on));
+    let began = Instant::now();
+    loop {
+        let state = server.request(&format!("{SIMILAR}/state"), &c).json();
+        if state["state"] == "done" {
+            break;
+        }
+        assert!(
+            began.elapsed() < Duration::from_secs(120),
+            "gave up waiting for the looking: {state}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let list = server.request(SIMILAR, &c).json();
+    let state = server.request(&format!("{SIMILAR}/state"), &c).json();
+    let group = &list["groups"][0];
+    let ids: Vec<String> = group["photos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["asset_id"].as_str().unwrap().to_owned())
+        .collect();
+    // The second group is refused, which is where `why` comes.
+    let keep = json!({ "groups": [{
+        "op_id": "01JDXN00000000000000000901",
+        "keep": ids,
+        "trash": [],
+        "merge": true,
+        "decided": group["decided"],
+    }, {
+        "op_id": "01JDXN00000000000000000902",
+        "keep": ["01JDXV0000000000000000ZZZZ"],
+        "trash": [],
+        "merge": true,
+        "decided": 0,
+    }] });
+    let kept_group = server.post(&format!("{SIMILAR}/keep"), &keep.to_string(), &c);
+    assert_eq!(kept_group.status, 200, "{}", text(&kept_group));
+    let kept_group = kept_group.json();
+    let kept = server.request(&format!("{SIMILAR}/kept"), &c).json();
+    assert_eq!(kept_group["groups"][0]["kept"], true, "{kept_group} {kept}");
+    let distinct = kept["kept"][0]["distinct_ids"][0].as_str().unwrap().to_owned();
+    let cleared = server.post(
+        &format!("{SIMILAR}/kept/clear"),
+        &json!({ "ids": [distinct] }).to_string(),
+        &c,
+    );
+    assert_eq!(cleared.status, 200, "{}", text(&cleared));
+    let cleared = cleared.json();
+    vec![
+        (
+            "a list of similar photos",
+            list,
+            "total: number; less_certain.lined_up: number; less_certain.same_second: number; \
+             less_certain.kept_before: number; less_certain.raw_pair: number; less_certain.not_measured: number; external: bool; \
+             groups: array; groups[].id: string; groups[].kind: string; groups[].photos: array; \
+             groups[].photos[].asset_id: string; groups[].photos[].v: string; groups[].photos[].width: number; \
+             groups[].photos[].height: number; groups[].photos[].bytes: number; groups[].photos[].mime: string; \
+             groups[].photos[].name: string; groups[].photos[].position: bool; groups[].photos[].video: bool; groups[].photos[].named_faces: number; \
+             groups[].photos[].matches: array; groups[].photos[].matches[].asset_id: string; \
+             groups[].photos[].matches[].how: string; groups[].choices.recommended: string; \
+             groups[].choices.largest: string; groups[].choices.smallest: string; groups[].choices.best: string; \
+             groups[].reason: string; groups[].less_certain: array; groups[].decided: number"
+                .to_owned(),
+        ),
+        (
+            "the state of the looking",
+            state,
+            "state: string; speed: string; progress.done: number; progress.total: number; \
+             progress.passed_over: number; without_vector: number; limited.reason: string; \
+             limited.photos: number; found.copies: number; found.shots: number; found.raw_pairs: number; \
+             found.bytes: number; kept: number; last_looked: string"
+                .to_owned(),
+        ),
+        (
+            "a group settled",
+            kept_group,
+            "groups: array; groups[].op_id: string; groups[].kept: bool; groups[].distinct_id: string; \
+             groups[].why: string"
+                .to_owned(),
+        ),
+        (
+            "the kept groups",
+            kept,
+            "kept: array; kept[].distinct_ids: array; kept[].distinct_ids[]: string; kept[].at: string; \
+             kept[].by.account_id: string; kept[].by.name: string; kept[].photos: array; \
+             kept[].photos[].asset_id: string; kept[].photos[].v: string; \
+             total: number"
+                .to_owned(),
+        ),
+        ("a clearing of kept groups", cleared, "cleared: number".to_owned()),
+    ]
+}
+
 #[test]
 fn version_1_answers_have_exactly_these_fields() {
     let cli = Cli::new();
@@ -975,7 +1141,7 @@ fn version_1_answers_have_exactly_these_fields() {
             "code: string; error: string; start_over: bool".to_owned(),
         ),
     ];
-    for (what, answer, expected) in answers {
+    for (what, answer, expected) in answers.into_iter().chain(similar_answers()) {
         let expected: BTreeSet<String> = expected.split("; ").map(str::to_owned).collect();
         assert_eq!(fields(&answer), expected, "{what}");
     }

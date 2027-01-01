@@ -74,7 +74,7 @@ export function ConsolePage<T>({
   }
   return (
     <SettingsPage title={title} translate={translate} actions={actions?.(query.data)} back={back}>
-      {lead === undefined ? null : <p className="-mt-4 text-muted">{lead}</p>}
+      {lead === undefined ? null : <p className="text-muted">{lead}</p>}
       {children(query.data)}
     </SettingsPage>
   );

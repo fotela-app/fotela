@@ -51,7 +51,7 @@ use tokio::sync::Semaphore;
 
 /// The page's own addresses: its router decides in the browser what each of
 /// them shows, so all are answered with the one document.
-pub(crate) const PAGE_PATHS: [&str; 34] = [
+pub(crate) const PAGE_PATHS: [&str; 36] = [
     "/",
     "/welcome",
     "/login",
@@ -72,6 +72,8 @@ pub(crate) const PAGE_PATHS: [&str; 34] = [
     "/faces/{slug}",
     "/no-date/{slug}",
     "/no-date/{slug}/{asset_id}",
+    "/duplicates/{slug}",
+    "/duplicates/{slug}/kept",
     "/trash/{slug}",
     "/trash/{slug}/{asset_id}",
     "/settings/{section}",
@@ -210,6 +212,8 @@ pub(crate) struct App {
     pub(crate) search: crate::search::SearchDesk,
     /// Place names: the border files, the download as it goes, and what the worker has left.
     pub(crate) places: crate::places::PlacesDesk,
+    /// Similar photos: what the worker last found in each library.
+    pub(crate) similar: crate::similar::SimilarDesk,
     /// The photo workers of `config.toml`, and what the photos lack.
     pub(crate) workers: crate::workers::Workers,
     /// Whether a folder dialog is open on this computer: one at a time.
@@ -692,8 +696,9 @@ async fn supported() -> Response {
             // `faces`: people and faces (`/api/v1/libraries/{slug}/faces`, `…/people`, `…/faces/queue`,
             // `?person=`, the detail's `faces`, `/t/{asset_id}/face`). `server`: `/api/v1/server`, the
             // server's resources for an administrator. `search`: `/api/v1/libraries/{slug}/search` and
-            // `…/search/state`.
-            "features": ["timeline", "ops", "uploads", "assets", "changes", "months", "collections", "sharing", "archive", "jpeg", "faces", "server", "found", "search"],
+            // `…/search/state`. `similar`: similar photos, their groups, the settling of them and the
+            // kept list (`/api/v1/libraries/{slug}/similar…`).
+            "features": ["timeline", "ops", "uploads", "assets", "changes", "months", "collections", "sharing", "archive", "jpeg", "faces", "server", "found", "search", "similar"],
         })),
     )
         .into_response()
@@ -1074,6 +1079,7 @@ async fn submit_op(
     let actor = identity.actor();
     let result = tokio::task::spawn_blocking(move || writer.submit(&slug, op, Some(&op_id), &actor)).await;
     app.faces.changed();
+    app.similar.changed();
     match result {
         Ok(Ok(submitted)) => Ok(([(header::CACHE_CONTROL, "no-store")], Json(submitted)).into_response()),
         Ok(Err(Error::Rejected(message))) => Err(Failure(StatusCode::BAD_REQUEST, message.into())),
@@ -1095,6 +1101,7 @@ async fn submit_batch(
     let actor = identity.actor();
     let result = tokio::task::spawn_blocking(move || writer.run(move |inst| inst.submit_batch(&slug, op, &op_id, &actor))).await;
     app.faces.changed();
+    app.similar.changed();
     match result {
         Ok(Ok(batched)) => Ok(([(header::CACHE_CONTROL, "no-store")], Json(batched)).into_response()),
         Ok(Err(Error::Rejected(message))) => Err(Failure(StatusCode::BAD_REQUEST, message.into())),
@@ -1788,6 +1795,18 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
                 post(crate::face_models::delete),
             ),
         ),
+        entry(
+            "GET",
+            "/api/admin/similar",
+            Administrator,
+            get(crate::similar::settings::show),
+        ),
+        entry(
+            "POST",
+            "/api/admin/similar",
+            Administrator,
+            post(crate::similar::settings::change),
+        ),
         entry("GET", "/api/admin/places", Administrator, get(crate::places::state)),
         fixed_by(
             Fixable::Places,
@@ -1976,6 +1995,36 @@ fn table() -> Vec<(Route, MethodRouter<Arc<App>>)> {
             "/api/v1/libraries/{slug}/search/state",
             Reader(Slug),
             get(crate::search::state),
+        ),
+        entry(
+            "GET",
+            "/api/v1/libraries/{slug}/similar",
+            Writer(Slug),
+            get(crate::similar::list::list),
+        ),
+        entry(
+            "GET",
+            "/api/v1/libraries/{slug}/similar/state",
+            Writer(Slug),
+            get(crate::similar::state::state),
+        ),
+        entry(
+            "POST",
+            "/api/v1/libraries/{slug}/similar/keep",
+            Writer(Slug),
+            post(crate::similar::keep::keep),
+        ),
+        entry(
+            "GET",
+            "/api/v1/libraries/{slug}/similar/kept",
+            Writer(Slug),
+            get(crate::similar::kept::kept),
+        ),
+        entry(
+            "POST",
+            "/api/v1/libraries/{slug}/similar/kept/clear",
+            Writer(Slug),
+            post(crate::similar::kept::clear),
         ),
         entry("GET", "/api/v1/assets/{asset_id}", Shown(Asset), get(interface::asset)),
         entry("GET", "/api/v1/shared", Session, get(interface::shared)),
@@ -2485,6 +2534,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
             face_models: crate::face_models::ModelsDesk::new(face_models_folder),
             search: crate::search::SearchDesk::new(search_folder, search_helper).beside_workers(workers.are_set_up()),
             places: crate::places::PlacesDesk::new(places_folder),
+            similar: Default::default(),
             workers,
             folder_dialog: Default::default(),
             resources,
@@ -2522,6 +2572,7 @@ pub fn serve(instance: Instance, options: Options, ready: impl FnOnce(&Announcem
         crate::faces::start(app.clone());
         crate::search::start(app.clone());
         crate::places::start(app.clone());
+        crate::similar::start(app.clone());
         crate::workers::start(&app);
         crate::moving::go_on(app.clone());
         // Served until the process is stopped, on whichever listener it has then.
@@ -2987,6 +3038,7 @@ pub(crate) mod tests {
                     }
                 },
                 places: crate::places::PlacesDesk::with(places_folder, known, fetch),
+                similar: Default::default(),
                 workers: crate::workers::Workers::new(
                     search.as_ref().map(|s| s.workers.clone()).unwrap_or_default(),
                     &quick_env().tuning,
@@ -3646,7 +3698,7 @@ pub(crate) mod tests {
             assert_eq!(lib.journal(), before);
             assert!(lib.derived().is_empty(), "{:?}", lib.derived());
         }
-        assert_eq!(cases, 183 * 4 + 183 * 3);
+        assert_eq!(cases, 192 * 4 + 192 * 3);
         assert!(with.app.routes.iter().any(|r| r.needs == Needs::Nothing && r.method == "GET"));
         // The control: without a token the server without accounts is open.
         assert_eq!(without.send_lines("GET", "/api/v1/libraries", &[], None).0, 200);
@@ -3760,7 +3812,7 @@ pub(crate) mod tests {
                 changes += 1;
             }
         }
-        assert_eq!((changes, for_devices), (82, 2));
+        assert_eq!((changes, for_devices), (85, 2));
         assert_eq!(lib.journal(), before);
     }
 
@@ -3888,7 +3940,7 @@ pub(crate) mod tests {
                 "{a:?} twice"
             );
         }
-        assert_eq!(listed.len(), 183);
+        assert_eq!(listed.len(), 192);
     }
 
     #[test]

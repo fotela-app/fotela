@@ -433,7 +433,7 @@ describe("the sidebar", () => {
     const nav = screen.getAllByRole("navigation", { name: "Views" })[0]!;
     await within(nav).findByRole("link", { name: "Shared with me" });
     await within(nav).findByRole("link", { name: "People" });
-    expect(outline(nav)).toEqual(["# Photos", "Library", "Favourites", "# Collections", "People", "Tags", "No date", "Trash", "# Albums", "All albums", "# Sharing", "Family & friends", "Shared with me"]);
+    expect(outline(nav)).toEqual(["# Photos", "Library", "Favourites", "# Collections", "People", "Tags", "No date", "Duplicates", "Trash", "# Albums", "All albums", "# Sharing", "Family & friends", "Shared with me"]);
     expect(within(nav).getByRole("link", { name: "Library" }).textContent).toContain(formatNumber(1234));
     expect(within(nav).getByRole("link", { name: "No date" }).textContent).toContain("5");
     expect(within(nav).getByRole("link", { name: "Trash" }).textContent).toContain("7");
@@ -446,7 +446,7 @@ describe("the sidebar", () => {
     await waitFor(() => expect(calls).toContain("/api/v1/shared"));
     await waitFor(() => expect(calls).toContain("/api/v1/libraries/family/faces"));
     const nav = screen.getAllByRole("navigation", { name: "Views" })[0]!;
-    expect(outline(nav)).toEqual(["# Photos", "Library", "Favourites", "# Collections", "Tags", "No date", "Trash", "# Albums", "All albums", "# Sharing", "Family & friends"]);
+    expect(outline(nav)).toEqual(["# Photos", "Library", "Favourites", "# Collections", "Tags", "No date", "Duplicates", "Trash", "# Albums", "All albums", "# Sharing", "Family & friends"]);
   });
 
   it("offers Shared with me when only a library is shared", async () => {

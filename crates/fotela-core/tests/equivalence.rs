@@ -25,6 +25,11 @@ static RATINGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize:
 static RATINGS_CLEARED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// How many operations an importer from another service recorded: the index keeps what those were.
 static BROUGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// How many decisions to keep photos together they recorded, how many they took back, and how many
+/// the rebuilt indexes held.
+static DISTINCT_KEPT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static DISTINCT_CLEARED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static DISTINCT_ROWS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// How many rows the rebuilt indexes held of what importers brought: to assets, and albums.
 static BROUGHT_ASSET_ROWS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static BROUGHT_ALBUM_ROWS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -54,6 +59,8 @@ fn recorded(op: &Op, actor: &str, rated: &mut Vec<String>) {
         PERSON_MERGES.fetch_add(1, Relaxed);
     }
     match op {
+        Op::AssetDistinct { .. } => drop(DISTINCT_KEPT.fetch_add(1, Relaxed)),
+        Op::AssetDistinctClear { .. } => drop(DISTINCT_CLEARED.fetch_add(1, Relaxed)),
         Op::FieldSet { asset, name, .. } if name == "rating" => {
             RATINGS.fetch_add(1, Relaxed);
             if !rated.contains(asset) {
@@ -110,6 +117,12 @@ const LINKS: [&str; 3] = [
     "01JDXT00000000000000000002",
     "01JDXT00000000000000000003",
 ];
+const DISTINCT: [&str; 4] = [
+    "01JDXV00000000000000000001",
+    "01JDXV00000000000000000002",
+    "01JDXV00000000000000000003",
+    "01JDXV00000000000000000004",
+];
 const BOXES: [[u16; 4]; 3] = [[0, 0, 5000, 5000], [5000, 5000, 5000, 5000], [1200, 800, 950, 1300]];
 /// The two models this build knows and one it does not, which is kept all the same.
 const FACE_MODELS: [&str; 3] = ["sface", "edgeface", "arcface-r100"];
@@ -131,7 +144,7 @@ fn random_op(rng: &mut Rng, assets: &[String], gone: &[String], rated: &[String]
         .iter()
         .map(|asset| json!({"asset": asset, "box": BOXES[rng.below(BOXES.len())]}))
         .collect();
-    let (name, args) = match rng.below(45) {
+    let (name, args) = match rng.below(49) {
         0 | 1 => ("tag.add", json!({"assets": some, "tag": tag})),
         2 => ("tag.remove", json!({"assets": some, "tag": tag})),
         3 => ("favorite.set", json!({"assets": some, "value": rng.below(2) == 0})),
@@ -237,6 +250,26 @@ fn random_op(rng: &mut Rng, assets: &[String], gone: &[String], rated: &[String]
                    "name": "Rose", "waiting": rng.below(3) != 0}),
         ),
         42 => ("asset.release", json!({"asset_id": one})),
+        // Few ids, so that a decision is cleared, and an id used again once a purge took its
+        // decision; few of the assets, so that decisions share photos and lose them to purges.
+        43..=45 => {
+            let few = &pool[..pool.len().min(6)];
+            let mut assets = rng.some(few, 4);
+            assets.extend(rng.pick(few).cloned());
+            assets.sort();
+            assets.dedup();
+            if assets.len() < 2 {
+                return None;
+            }
+            (
+                "asset.distinct",
+                json!({"distinct_id": DISTINCT[rng.below(DISTINCT.len())], "assets": assets, "value": true}),
+            )
+        }
+        46 => (
+            "asset.distinct",
+            json!({"distinct_id": DISTINCT[rng.below(DISTINCT.len())], "value": false}),
+        ),
         _ => ("asset.purge", json!({"asset": one})),
     };
     Some(Op::parse(name, &args).unwrap().unwrap())
@@ -377,7 +410,11 @@ fn run(seed: u64, steps: usize) {
     i.rebuild_index().unwrap();
     assert_eq!(first, i.dump().unwrap(), "seed {seed}: rebuilding twice gives the same index");
     assert_eq!(live, first, "seed {seed}: the live index equals the rebuilt one");
-    for (table, count) in [("brought_asset", &BROUGHT_ASSET_ROWS), ("brought_album", &BROUGHT_ALBUM_ROWS)] {
+    for (table, count) in [
+        ("brought_asset", &BROUGHT_ASSET_ROWS),
+        ("brought_album", &BROUGHT_ALBUM_ROWS),
+        ("distinct_set", &DISTINCT_ROWS),
+    ] {
         count.fetch_add(rows(&first, table), std::sync::atomic::Ordering::Relaxed);
     }
 }
@@ -388,6 +425,9 @@ const PERSON_MERGES_AT_LEAST: usize = 10;
 const RATINGS_AT_LEAST: usize = 20;
 const RATINGS_CLEARED_AT_LEAST: usize = 8;
 const BROUGHT_AT_LEAST: usize = 200;
+const DISTINCT_KEPT_AT_LEAST: usize = 40;
+const DISTINCT_CLEARED_AT_LEAST: usize = 8;
+const DISTINCT_ROWS_AT_LEAST: usize = 10;
 const BROUGHT_ASSET_ROWS_AT_LEAST: usize = 100;
 const BROUGHT_ALBUM_ROWS_AT_LEAST: usize = 10;
 
@@ -422,6 +462,16 @@ fn live_index_equals_rebuilt_index() {
         cleared >= RATINGS_CLEARED_AT_LEAST,
         "only {cleared}: the runs no longer clear a rating"
     );
+    let (kept, cleared, held) = (
+        DISTINCT_KEPT.load(std::sync::atomic::Ordering::Relaxed),
+        DISTINCT_CLEARED.load(std::sync::atomic::Ordering::Relaxed),
+        DISTINCT_ROWS.load(std::sync::atomic::Ordering::Relaxed),
+    );
+    eprintln!("they kept photos together {kept} times and took {cleared} back; the rebuilt indexes hold {held}");
+    assert!(
+        kept >= DISTINCT_KEPT_AT_LEAST && cleared >= DISTINCT_CLEARED_AT_LEAST && held >= DISTINCT_ROWS_AT_LEAST,
+        "only {kept}, {cleared} and {held}: the runs no longer exercise keeping photos together"
+    );
     let brought = BROUGHT.load(std::sync::atomic::Ordering::Relaxed);
     eprintln!("an importer recorded {brought} of the operations");
     assert!(
@@ -443,9 +493,12 @@ fn live_index_equals_rebuilt_index() {
 #[test]
 #[ignore]
 fn live_index_equals_rebuilt_index_long() {
-    for seed in 100..=400 {
-        run(seed, 250);
-    }
+    // Each run has a data directory of its own, so they can go side by side.
+    std::thread::scope(|s| {
+        for first in 100..104 {
+            s.spawn(move || (first..=400).step_by(4).for_each(|seed| run(seed, 250)));
+        }
+    });
     eprintln!(
         "the long run made {} merges, and recorded {} people and faces operations, {} of them merges of two people",
         MERGES.load(std::sync::atomic::Ordering::Relaxed),

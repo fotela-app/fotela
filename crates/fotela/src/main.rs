@@ -48,6 +48,7 @@ mod session;
 mod sharing;
 mod sign_in;
 mod signals;
+mod similar;
 mod throttle;
 mod upload;
 mod wanted;

@@ -164,6 +164,7 @@ describe("the rest of the page", () => {
       "/admin/imports",
       "/admin/search",
       "/admin/faces",
+      "/admin/duplicates",
       "/admin/places",
       "/admin/backup",
       "/admin/maintenance",

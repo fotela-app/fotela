@@ -22,7 +22,7 @@ const ALWAYS: Allowed[] = [{ path: /^\/api\/v1\/libraries\/[^/]+\/faces$/, statu
 export const LOGGED_OUT: Allowed[] = [
   { path: /^\/api\/v1\/libraries$/, status: 401 },
   { path: /^\/api\/v1\/shared$/, status: 401 },
-  { path: /^\/api\/v1\/libraries\/[^/]+\/(timeline|months(\/\d{4}-\d{2})?|faces)$/, status: 401 },
+  { path: /^\/api\/v1\/libraries\/[^/]+\/(timeline|months(\/\d{4}-\d{2})?|faces|similar\/state)$/, status: 401 },
   { path: /^\/api\/libraries\/[^/]+\/time-zone$/, status: 401 },
   // The sidebar's albums.
   { path: /^\/api\/v1\/libraries\/[^/]+\/albums$/, status: 401 },

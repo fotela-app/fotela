@@ -2,7 +2,7 @@
 import { Link, type LinkProps } from "@tanstack/react-router";
 import { Fragment } from "react";
 import { t } from "../i18n";
-import { BackIcon, Dot, DownloadIcon, DriveIcon, FaceBoxIcon, GlobeIcon, PhotosIcon, PinIcon, ProcessorIcon, SearchIcon, ServerIcon, ShieldIcon } from "../ui";
+import { BackIcon, Dot, DownloadIcon, DriveIcon, DuplicatesIcon, FaceBoxIcon, GlobeIcon, PhotosIcon, PinIcon, ProcessorIcon, SearchIcon, ServerIcon, ShieldIcon } from "../ui";
 import { useAdministrator } from "./SettingsFrame";
 import { type AdminSection, backupState, StandingLine, toneOf, useStanding, worstOf } from "./standing";
 import { useCurrentLibrary } from "./useCurrentLibrary";
@@ -17,6 +17,7 @@ export const ADMIN_PAGES = [
       { section: "imports", name: "admin.imports", Icon: DownloadIcon },
       { section: "search", name: "shell.search", Icon: SearchIcon },
       { section: "faces", name: "faces.consoleTitle", Icon: FaceBoxIcon },
+      { section: "duplicates", name: "similar.title", Icon: DuplicatesIcon },
       { section: "places", name: "places.title", Icon: PinIcon },
     ],
   },

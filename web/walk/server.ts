@@ -149,6 +149,22 @@ export function makeLarge(dir: string, bin: string, count: number): string {
   return data;
 }
 
+/**
+ * A new data directory under `dir` with one library, `family`, of the made-up photos that have copies among them (the
+ * `similar_photos` example's); its path.
+ */
+export function makeSimilar(dir: string, bin: string): string {
+  const folder = join(mkdtempSync(join(dir, "similar-")), "photos");
+  const said = run("cargo", ["run", "-q", "-p", "fotela", "--example", "similar_photos", "--", folder], environment({}), repoRoot);
+  const wrote = JSON.parse(said.trim().split("\n").at(-1) ?? "") as { files: number };
+  const data = mkdtempSync(join(dir, "similar-data-"));
+  const env = environment({ FOTELA_DATA: data, FOTELA_DEBUG_TUNING: TUNING });
+  for (const step of [["init", data], ["library", "create", "family"]]) run(bin, step, env);
+  const imported = JSON.parse(run(bin, ["import", folder, "--library", "family", "--json"], env)) as { assets: number };
+  if (imported.assets !== wrote.files) throw new Error(`the import of ${wrote.files} files made ${imported.assets} assets`);
+  return data;
+}
+
 export type Running = {
   url: string;
   stop(): Promise<void>;

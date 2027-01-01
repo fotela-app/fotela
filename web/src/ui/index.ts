@@ -62,6 +62,8 @@ export {
   UpDownIcon,
   MinusIcon,
   PlusIcon,
+  DuplicatesIcon,
+  ExpandIcon,
 } from "./icons";
 export { Disclosure, Dot, Group, Pill, progressBar, RadioRow, Row, rowLook, Rows, Segmented, SettingsPage, StatusCard, Switch, type Tone } from "./Settings";
 export { Notice } from "./Notice";

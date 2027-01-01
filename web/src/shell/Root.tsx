@@ -1,7 +1,7 @@
 import { Navigate, Outlet, useRouterState } from "@tanstack/react-router";
 import { useEffect } from "react";
 import { ApiError } from "../api/client";
-import { useLibraries, useLoggedOut, useMoving, useSession, useWatch } from "../api/queries";
+import { useLibraries, useLoggedOut, useMoving, useSession, useSimilarSettings, useWatch } from "../api/queries";
 import { language, t } from "../i18n";
 import { Login } from "../screens/Login";
 import { AdminNav, AdminRow } from "./AdminNav";
@@ -33,6 +33,8 @@ export function Root() {
   // Photos that are on their way, from a watched folder or another service, are not asked for.
   const watch = useWatch({ enabled: bare });
   const moving = useMoving({ enabled: bare });
+  // Whether somebody answered the question about duplicates, which the wizard asks before photos are brought in.
+  const similar = useSimilarSettings({ enabled: bare });
   const welcome = pathname === "/welcome";
   // Files being sent wait while nobody is logged in, and are the same person's only.
   const here = session.data === undefined ? undefined : (session.data.account?.account_id ?? (session.data.setup || session.data.no_login ? "" : null));
@@ -66,9 +68,10 @@ export function Root() {
   }
   // Waited for, because the start page goes on to the photos by itself. A read that fails leaves it to do so.
   if (atStart) {
-    if (libraries.isPending || (bare && (watch.isPending || moving.isPending))) return <LoadingPage />;
+    if (libraries.isPending || (bare && (watch.isPending || moving.isPending || similar.isPending))) return <LoadingPage />;
     if (bare && !watch.isError && !moving.isError && watch.data?.folders.length === 0 && moving.data?.running === undefined) {
-      return <Navigate to="/welcome" search={{ step: "photos" }} replace />;
+      // A read that fails counts as answered.
+      return <Navigate to="/welcome" search={{ step: similar.data?.asked === false ? "duplicates" : "photos" }} replace />;
     }
   }
   // The address stays, so that after logging in the person is where they wanted to be.

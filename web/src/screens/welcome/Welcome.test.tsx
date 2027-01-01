@@ -26,11 +26,13 @@ type Fake = {
   last?: object;
   /** What whoever runs it has fixed; without it the server's state is not answered. */
   fixed?: string[];
+  /** Whether somebody answered the question about duplicates; `unreadable` where the server does not say. */
+  duplicates: boolean | "unreadable";
   sent: Sent[];
 };
 
 function fake(over: Partial<Fake> = {}): Fake {
-  return { noLogin: false, libraries: [], devices: [], folders: [], sent: [], ...over };
+  return { noLogin: false, libraries: [], devices: [], folders: [], duplicates: false, sent: [], ...over };
 }
 
 const anna = { account_id: "A1", login: "anna", name: "Anna", role: "administrator" };
@@ -41,6 +43,7 @@ const family = { slug: "family", name: "Family" };
 /** The list of ways, and one of its rows. */
 const list = () => heading("Bring your photos in");
 const row = (title: string) => screen.findByRole("button", { name: new RegExp(`^${title}`) });
+const question = () => heading("Look for duplicates?");
 const LATER = "fotela.photos.later";
 
 function open(path: string, server: Fake) {
@@ -73,6 +76,11 @@ function open(path: string, server: Fake) {
         return json({ folders: server.folders.map((dir) => ({ ...folder, dir })) });
       }
       if (url === "/api/v1/devices") return json({ devices: server.devices });
+      if (url === "/api/admin/similar") {
+        if (server.duplicates === "unreadable") return json({ error: "no" }, 500);
+        if (method === "POST") server.duplicates = true;
+        return json({ asked: server.duplicates, on: false, speed: "low", external: false, has_external: false, libraries: [] });
+      }
       if (url === "/api/admin/migrate") {
         if (method === "GET") {
           const { running, last } = server;
@@ -118,7 +126,7 @@ describe("the first-run wizard", () => {
     const router = open("/photos/elsewhere", server);
 
     await heading("Create the first administrator");
-    expect(screen.getByText("Step 1 of 3")).toBeTruthy();
+    expect(screen.getByText("Step 1 of 4")).toBeTruthy();
     expect(screen.getByText(/From then on everyone logs in, on this computer too\./)).toBeTruthy();
     fill("Login", " anna ");
     fill("Name", " Anna ");
@@ -127,7 +135,7 @@ describe("the first-run wizard", () => {
 
     await heading("Name your library");
     expect(posted(server, "/api/setup")).toEqual([{ login: "anna", name: "Anna", password: PASSWORD }]);
-    expect(screen.getByText("Step 2 of 3")).toBeTruthy();
+    expect(screen.getByText("Step 2 of 4")).toBeTruthy();
     fill("Name", "Família Fotos");
     expect((screen.getByLabelText("Folder name") as HTMLInputElement).value).toBe("familia-fotos");
     fill("Folder name", "family");
@@ -135,10 +143,16 @@ describe("the first-run wizard", () => {
     expect((screen.getByLabelText("Folder name") as HTMLInputElement).value).toBe("family");
     press("Continue");
 
+    const asks = await question();
+    expect(document.activeElement).toBe(asks);
+    expect(screen.getByText("Step 3 of 4")).toBeTruthy();
+    press("Continue");
+
     const title = await list();
     expect(document.activeElement).toBe(title);
     expect(posted(server, "/api/admin/libraries")).toEqual([{ slug: "family", name: "Família Fotos de Casa" }]);
-    expect(screen.getByText("Step 3 of 3")).toBeTruthy();
+    expect(posted(server, "/api/admin/similar")).toEqual([{ on: true, speed: "low", external: false }]);
+    expect(screen.getByText("Step 4 of 4")).toBeTruthy();
     expect(screen.getByText("Start with one. You can add the others afterwards.")).toBeTruthy();
     await row("Google Photos");
     for (const one of ["From your phone", "From a folder on the server", "Upload from this computer"]) await row(one);
@@ -158,14 +172,18 @@ describe("the first-run wizard", () => {
     open("/", server);
 
     await heading("Create the first administrator");
-    expect(screen.getByText("Step 1 of 2")).toBeTruthy();
+    expect(screen.getByText("Step 1 of 3")).toBeTruthy();
     fill("Login", "anna");
     fill("Name", "Anna");
     fill("Password", PASSWORD);
     press("Create administrator");
 
+    await question();
+    expect(screen.getByText("Step 2 of 3")).toBeTruthy();
+    press("Continue");
+
     await list();
-    expect(screen.getByText("Step 2 of 2")).toBeTruthy();
+    expect(screen.getByText("Step 3 of 3")).toBeTruthy();
     expect(posted(server, "/api/admin/libraries")).toEqual([]);
     expect(posted(server, "/api/admin/watch")).toEqual([]);
   });
@@ -350,7 +368,7 @@ describe("the first-run wizard", () => {
     const server = fake({ account: anna });
     open("/welcome", server);
     await heading("Name your library");
-    expect(screen.getByText("Step 1 of 2")).toBeTruthy();
+    expect(screen.getByText("Step 1 of 3")).toBeTruthy();
     fill("Name", "家庭照片");
     expect((screen.getByLabelText("Folder name") as HTMLInputElement).value).toBe("");
     press("Continue");
@@ -362,7 +380,7 @@ describe("the first-run wizard", () => {
   });
 
   it("opens at the step the address names, and never at one whose work the server already has", async () => {
-    const server = fake({ account: anna, libraries: [{ slug: "family", name: "Family" }] });
+    const server = fake({ account: anna, libraries: [{ slug: "family", name: "Family" }], duplicates: true });
     open("/welcome?step=account&library=family", server);
     await list();
     expect(screen.queryByText(/^Step /)).toBeNull();
@@ -414,7 +432,7 @@ describe("the first-run wizard", () => {
     fireEvent.click(screen.getByRole("link", { name: "Set up accounts" }));
 
     await heading("Create the first administrator");
-    expect(screen.getByText("Step 1 of 1")).toBeTruthy();
+    expect(screen.getByText("Step 1 of 2")).toBeTruthy();
     expect(screen.getByText(/Login is off for now \(--no-login\)/)).toBeTruthy();
     expect(screen.queryByText(/From then on everyone logs in/)).toBeNull();
     fill("Login", "anna");
@@ -422,10 +440,116 @@ describe("the first-run wizard", () => {
     fill("Password", PASSWORD);
     press("Create administrator");
 
+    await question();
+    expect(screen.getByText("Step 2 of 2")).toBeTruthy();
+    press("Continue");
+
     await heading("fotela is ready");
     expect(summary("Photos come from")).toBe("Nothing yet");
     expect(within(screen.getByRole("main")).queryByRole("button", { name: /^From / })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Bring your photos in" })).toBeNull();
+  });
+});
+
+describe("the question about duplicates among the steps", () => {
+  const ready = (over: Partial<Fake> = {}) => fake({ account: anna, libraries: [family], ...over });
+
+  it("a new server is asked about duplicates before its photos", async () => {
+    open("/welcome", ready());
+    await question();
+    expect(screen.getByText("Step 1 of 2")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Bring your photos in" })).toBeNull();
+  });
+
+  it("it is asked before a run can leave for an upload", async () => {
+    open("/welcome", ready());
+    await question();
+    expect(screen.queryByRole("button", { name: /^Upload/ })).toBeNull();
+    expect(screen.queryByTestId("upload-files")).toBeNull();
+    press("Continue");
+    await list();
+    await row("Upload from this computer");
+  });
+
+  it("a link to the photos step opens it though nobody has answered", async () => {
+    const server = ready();
+    open("/welcome?step=photos&library=family", server);
+    await list();
+    expect(screen.queryByRole("heading", { name: "Look for duplicates?" })).toBeNull();
+    expect(screen.queryByText(/^Step /)).toBeNull();
+    expect(server.sent).toEqual([]);
+  });
+
+  it.each(["/welcome", "/welcome?step=duplicates"])("an answered question is passed over at %s", async (path) => {
+    open(path, ready({ duplicates: true }));
+    await list();
+    expect(screen.queryByRole("heading", { name: "Look for duplicates?" })).toBeNull();
+    expect(screen.queryByText(/^Step /)).toBeNull();
+  });
+
+  it("the count of steps is right from the first step and after a reload", async () => {
+    const server = fake();
+    const router = open("/welcome", server);
+    const reload = () => {
+      const { href } = router.state.location;
+      cleanup();
+      return open(href, server);
+    };
+    await heading("Create the first administrator");
+    expect(screen.getByText("Step 1 of 4")).toBeTruthy();
+    fill("Login", "anna");
+    fill("Name", "Anna");
+    fill("Password", PASSWORD);
+    press("Create administrator");
+    await heading("Name your library");
+    fill("Name", "Family");
+    press("Continue");
+    await question();
+    const second = reload();
+    await question();
+    expect(screen.getByText("Step 3 of 4")).toBeTruthy();
+    press("Continue");
+    await list();
+    expect(screen.getByText("Step 4 of 4")).toBeTruthy();
+    const { href } = second.state.location;
+    cleanup();
+    open(href, server);
+    await list();
+    expect(screen.getByText("Step 4 of 4")).toBeTruthy();
+  });
+
+  it("not now is kept and the photos step follows", async () => {
+    const server = ready();
+    open("/welcome", server);
+    await question();
+    fireEvent.click(screen.getByRole("radio", { name: "Not now" }));
+    press("Continue");
+    await list();
+    expect(screen.getByText("Step 2 of 2")).toBeTruthy();
+    expect(posted(server, "/api/admin/similar")).toEqual([{ on: false }]);
+    cleanup();
+    open("/welcome?step=duplicates", server);
+    await list();
+  });
+
+  it("settings that cannot be read do not stop the wizard", async () => {
+    open("/welcome", ready({ duplicates: "unreadable" }));
+    await list();
+    cleanup();
+    // Before there is an administrator they cannot be read yet, so the step is counted and then passed over.
+    const server = fake({ duplicates: "unreadable" });
+    open("/welcome", server);
+    await heading("Create the first administrator");
+    fill("Login", "anna");
+    fill("Name", "Anna");
+    fill("Password", PASSWORD);
+    press("Create administrator");
+    await heading("Name your library");
+    fill("Name", "Family");
+    press("Continue");
+    await list();
+    expect(screen.getByText("Step 4 of 4")).toBeTruthy();
+    expect(posted(server, "/api/admin/similar")).toEqual([]);
   });
 });
 

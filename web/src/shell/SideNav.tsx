@@ -1,8 +1,8 @@
 import { Link, useRouterState } from "@tanstack/react-router";
 import { useId } from "react";
-import { useFacesOn, useSession, useShared } from "../api/queries";
+import { useFacesOn, useSession, useShared, useSimilarState } from "../api/queries";
 import { formatNumber, t } from "../i18n";
-import { AlbumIcon, FamilyIcon, HeartIcon, MoreIcon, NoDateIcon, PeopleIcon, TagIcon, PhotosIcon, SharedIcon, TrashIcon } from "../ui";
+import { AlbumIcon, DuplicatesIcon, FamilyIcon, HeartIcon, MoreIcon, NoDateIcon, PeopleIcon, TagIcon, PhotosIcon, SharedIcon, TrashIcon } from "../ui";
 import { AlbumRows, AlbumsMenu } from "./AlbumRows";
 import { Fold } from "./Fold";
 import { useAdministrator } from "./SettingsFrame";
@@ -45,6 +45,9 @@ export function SideNav() {
   const onTag = useRouterState({ select: (state) => state.location.pathname.startsWith("/tag/") });
   // Shown only where the library finds faces and the account may see them (a 404 says it may not).
   const people = useFacesOn(current?.slug);
+  // The number of groups that wait for a decision; a reader is not asked for them.
+  const similar = useSimilarState(current?.slug ?? "", { enabled: current !== undefined && current.level !== "reader" }).data;
+  const copies = similar && similar.state !== "off" ? similar.found?.copies : undefined;
   // The review of faces is under People, at an address of its own.
   const onReview = useRouterState({ select: (state) => state.location.pathname.startsWith("/faces/") });
   return (
@@ -119,6 +122,20 @@ export function SideNav() {
               <NoDateIcon size={18} />
               <Label name={t("shell.noDate")} count={current.undated} />
             </Link>
+            {current.level !== "reader" ? (
+              <Link
+                to="/duplicates/$slug"
+                params={{ slug: current.slug }}
+                aria-label={t("similar.title")}
+                title={t("similar.title")}
+                className={navLink}
+                activeProps={navActive}
+                inactiveProps={navInactive}
+              >
+                <DuplicatesIcon size={18} />
+                <Label name={t("similar.title")} count={copies} />
+              </Link>
+            ) : null}
             <Link
               to="/trash/$slug"
               params={{ slug: current.slug }}

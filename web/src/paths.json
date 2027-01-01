@@ -19,6 +19,8 @@
   "/faces/{slug}",
   "/no-date/{slug}",
   "/no-date/{slug}/{asset_id}",
+  "/duplicates/{slug}",
+  "/duplicates/{slug}/kept",
   "/trash/{slug}",
   "/trash/{slug}/{asset_id}",
   "/settings/{section}",

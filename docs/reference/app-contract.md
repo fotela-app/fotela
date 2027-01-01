@@ -1,8 +1,8 @@
 ---
 title: The app contract
 status: current
-last_reviewed: 2026-12-30
-applies_to: [crates/fotela/src/serve.rs, crates/fotela/src/resources.rs, crates/fotela/src/collect.rs, crates/fotela/src/invitations.rs, crates/fotela/src/sharing.rs, crates/fotela/src/family.rs, crates/fotela/src/admin.rs, crates/fotela/src/interface.rs, crates/fotela/src/upload.rs, crates/fotela/src/devices.rs, crates/fotela/src/device_code.rs, crates/fotela/src/login.rs, crates/fotela/src/archive.rs, crates/fotela/src/faces.rs, crates/fotela/src/guest.rs, crates/fotela/src/auth.rs, crates/fotela-core/src/view.rs, crates/fotela-core/src/detail.rs, crates/fotela-core/src/changes.rs, crates/fotela-protocol/src/journal.rs, crates/fotela/tests/app_interface.rs]
+last_reviewed: 2027-01-01
+applies_to: [crates/fotela/src/serve.rs, crates/fotela/src/similar/, crates/fotela-core/src/similar/, crates/fotela/src/resources.rs, crates/fotela/src/collect.rs, crates/fotela/src/invitations.rs, crates/fotela/src/sharing.rs, crates/fotela/src/family.rs, crates/fotela/src/admin.rs, crates/fotela/src/interface.rs, crates/fotela/src/upload.rs, crates/fotela/src/devices.rs, crates/fotela/src/device_code.rs, crates/fotela/src/login.rs, crates/fotela/src/archive.rs, crates/fotela/src/faces.rs, crates/fotela/src/guest.rs, crates/fotela/src/auth.rs, crates/fotela-core/src/view.rs, crates/fotela-core/src/detail.rs, crates/fotela-core/src/changes.rs, crates/fotela-protocol/src/journal.rs, crates/fotela/tests/app_interface.rs]
 ---
 
 # The app contract
@@ -49,7 +49,7 @@ A client follows four rules:
 
 ```json
 { "versions": [1], "limits": { "timeline": 500, "changes": 500 },
-  "features": ["timeline", "ops", "uploads", "assets", "changes", "months", "collections", "sharing", "archive", "jpeg", "faces", "server", "found", "search"] }
+  "features": ["timeline", "ops", "uploads", "assets", "changes", "months", "collections", "sharing", "archive", "jpeg", "faces", "server", "found", "search", "similar"] }
 ```
 
 It does not give the software version, the libraries or the accounts. A feature word appears
@@ -60,7 +60,9 @@ library (`/api/v1/shared`, `/api/v1/people`, `/api/v1/albums/…`, and the opera
 copy; `faces` people and faces (the face routes below, `person=`, the asset's `faces`, and
 `/t/{asset_id}/face`); `server` the server's resources for an administrator (below); `found`
 the asset ids in the answer of `has` (below); `search` finding photos by describing them
-(`/api/v1/libraries/{slug}/search` and `…/search/state`, below).
+(`/api/v1/libraries/{slug}/search` and `…/search/state`, below); `similar` the groups of similar
+photos and settling them (`/api/v1/libraries/{slug}/similar` and its `…/similar/…` routes,
+below).
 
 **TLS.** `serve` does no TLS. A reverse proxy in front of it does. Use Caddy or Tailscale serve
 for phones; both forward the upload `104`. nginx turns the `104` into a final answer, so Apple's
@@ -628,6 +630,104 @@ Every answer is `Cache-Control: no-store`; thumbnails are `private, no-store`.
   meanwhile gives 403 with its code and the bytes are removed.
 - A file that a link which reviews takes waits (`"waiting": true` in `/c/mine`) until a writer
   lets it in, and no other read of the library shows it.
+
+## Similar photos
+
+Similar photos are groups of photos that look alike: copies of one picture (`kind` `copies`), or
+different shots of one moment (`kind` `shots`). The server looks for them only after an
+administrator turns it on. Until then `state` is `off` and the list is empty. Every route below
+needs `writer` on the library. A request that is not as asked is 400, and an unknown library is
+404, each with its `code` as in the errors table above.
+
+| Route | Needs | Answer |
+|---|---|---|
+| `GET /api/v1/libraries/{slug}/similar?kind=&only=&after=&limit=` | writer | `{"groups", "total", "less_certain", "external", "next"?}` ([the list](#the-list-of-groups)) |
+| `GET /api/v1/libraries/{slug}/similar/state` | writer | `{"state", "kept", …}` ([how far the looking is](#how-far-the-looking-is)) |
+| `POST /api/v1/libraries/{slug}/similar/keep` | writer | `{"groups": [{"op_id", "kept", "distinct_id"?, "why"?}]}` ([settling groups](#settling-groups)) |
+| `GET /api/v1/libraries/{slug}/similar/kept?after=&limit=` | writer | `{"kept": [{"distinct_ids", "at", "by"?, "photos"}], "total", "next"?}` ([kept groups](#kept-groups)) |
+| `POST /api/v1/libraries/{slug}/similar/kept/clear` | writer | `{"cleared"}` ([kept groups](#kept-groups)) |
+
+The two lists here page differently from the others: they have no `more` (there is another page
+when there is `next`), and `limit` is 1 to 200, 50 when left out. A number outside that range is
+brought into it.
+
+An unknown `reason` (of a group), `how`, `step`, `waiting.reason` or `limited.reason` may come
+later. Show it as nothing in particular, and do not fail on it.
+
+### The list of groups
+
+`kind` is `copies` (the default) or `shots`. `only` is `raw_pair`, `lined_up`, `same_second`,
+`kept_before` or `not_measured`, and shows the groups that are less certain for that reason. Leave it out for all.
+`total` counts the whole list as `kind` and `only` narrow it. `less_certain` counts, in the same
+list, the groups that are less certain for each of the five words. `external` is true for an
+external library. After a change, the list waits up to two seconds for its groups to be made
+again before it answers.
+
+Each group has:
+
+- `id`, `kind` and `photos`.
+- `label`, only when the group holds a RAW paired with a picture (`"raw_and_jpeg"`).
+- `choices`: the ids of the `recommended`, `largest`, `smallest` and `best` photos.
+- `reason`, why that photo is recommended: `most_detail`, `raw`, `has_details`, `has_video`,
+  `whole_picture`, `sharpest`, `only_difference_is_size` or `imported_first`.
+- `less_certain`: the words of `only` that apply to the group, often none. `not_measured` is for
+  `shots` alone: the sharpness of one or more of them cannot be measured (a RAW), so `best` is only
+  the largest, or the first imported. Do not call that photo the sharpest.
+- `decided`: a number to send back when the group is settled.
+
+Each photo has `asset_id`, `v`, `bytes`, `mime`, `position`, `video` and `named_faces`, and
+`width`, `height`, `name`, `captured` and `camera` when they are known. `matches` lists the
+photos it matches, each as `{"asset_id", "how"}` with `how` `fingerprint`, `lined_up`,
+`same_second` or `raw`. It is left out for `shots`. `kept_with` lists the photos of the group it
+was kept together with before, and is left out when there are none.
+
+### How far the looking is
+
+Only `state` and `kept` are always there. `state` is `off`, `paused`, `looking`, `waiting` or
+`done`, and `kept` counts the kept groups. The other fields are left out when they say nothing.
+
+| Field | When it is there |
+|---|---|
+| `speed` | Once an administrator has chosen: `paused`, `low`, `normal` or `full` |
+| `external_left_out` | `true` for an external library while the looking is on and leaves such libraries out. `state` is then `off` |
+| `progress` | `{"done", "total", "passed_over"}`, unless `state` is `off` or nothing is counted yet. `done` and `total` count the step that runs; `passed_over` are the photos that could not be looked at |
+| `step` | While `looking`, with `progress`: `fingerprints`, `comparing` or `measuring` (the photos in groups, which the choices go by) |
+| `seconds_left` | While `looking`, when it can be told: the time for this library and those the server looks through before it |
+| `waiting` | While `waiting`: `{"reason", "photos"?}`. `reason` is `search_indexing`, `faces`, `backup`, `look_only` or `disk_full`. `photos` comes with `search_indexing` only |
+| `without_vector` | The photos that were not compared because they have no search vector and none is on its way |
+| `limited` | When only plain copies are looked for: `{"reason", "photos"?}`. `reason` is `search_off`, `search_paused`, `search_waiting`, `search_passed_over` or `model_unmeasured`. `photos` counts the photos this holds for, and is left out for `model_unmeasured`, which holds for all |
+| `found` | With `progress`: `{"copies", "shots", "raw_pairs", "bytes"}`. `copies` and `shots` count the groups that wait for a person, and `raw_pairs` the RAW files paired with a picture in them. `bytes` is what taking every recommendation for copies frees, and 0 for an external library |
+| `last_looked` | The time the library was last looked through to the end, once that has happened since the server started |
+
+### Settling groups
+
+The body is `{"groups": [{"op_id", "keep", "trash", "merge", "decided"}]}`, with 1 to 200 groups.
+All five keys are needed, and another key is refused. `op_id` is a ULID the client makes. `keep`
+and `trash` are lists of asset ids; `keep` holds at least one. `merge` asks that, when one photo
+is kept, it gains what the trashed ones had (albums, tags and the like). `decided` is the group's
+`decided` as the client was shown it.
+
+The answer has one entry for each group, in the same order. A group that is refused does not stop
+the others. `kept` is true when the group was settled. When it is false, `why` is a sentence for
+people (for example, one of the photos is in the trash, or somebody decided about these photos
+since). `distinct_id` is there only when this group recorded that its photos stay together, which
+needs two or more photos in `keep` that were not kept together before.
+
+A repeated request is harmless: a group whose `op_id` was recorded before is answered as kept,
+with its `distinct_id`, and nothing is done again. So give each new decision a new `op_id`. A
+second group with the same `op_id` in one request is refused when the first one records anything.
+
+### Kept groups
+
+The list is the newest first. `distinct_ids` are the decisions that keep these photos together.
+`at` is when they were first kept. `by` holds the `account_id` and `name` of who kept them, and is
+left out when that was not an account or the account was removed. Each photo has `asset_id` and
+`v`, and `trashed` is `true` only when it is in the trash. `total` counts the kept groups, and
+`after` takes the `next` of the answer before.
+
+The body of a clearing is `{"ids": ["<distinct_id>", …]}`, with 1 to 1,000 ids, or
+`{"all": true}`, and not both. An id clears its whole group. `cleared` counts the groups cleared,
+not the ids.
 
 ## Changing things
 

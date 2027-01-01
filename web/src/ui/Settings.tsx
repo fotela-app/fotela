@@ -277,9 +277,12 @@ export function Segmented<V extends string>({
   onChange,
   disabled = false,
   describedBy,
+  uneven = false,
 }: {
   label: string;
   describedBy?: string | undefined;
+  /** On a phone each is as wide as its words, where equal parts would break a long one. */
+  uneven?: boolean;
   value: V | undefined;
   options: readonly { value: V; label: string; disabled?: boolean }[];
   onChange: (value: V) => void;
@@ -289,7 +292,7 @@ export function Segmented<V extends string>({
   return (
     <div role="radiogroup" aria-label={label} aria-describedby={describedBy} className="flex w-full max-w-full gap-0.5 rounded-full bg-field p-0.5 rail:inline-flex rail:w-auto">
       {options.map((option) => (
-        <label key={option.value} className="relative flex min-w-0 flex-1 rail:flex-initial">
+        <label key={option.value} className={`relative flex min-w-0 rail:flex-initial ${uneven ? "flex-auto" : "flex-1"}`}>
           <input
             type="radio"
             name={name}
@@ -299,7 +302,9 @@ export function Segmented<V extends string>({
             onChange={() => onChange(option.value)}
             className="peer absolute inset-0 m-0 cursor-pointer appearance-none bg-transparent outline-none disabled:cursor-default"
           />
-          <span className="pointer-events-none flex min-h-11 w-full items-center justify-center rounded-full px-3 py-0.5 text-center text-base [overflow-wrap:anywhere] rail:pointer-fine:min-h-6 text-muted peer-checked:bg-raised peer-checked:font-semibold peer-checked:text-ink peer-checked:shadow-raised peer-focus-visible:outline-2 peer-focus-visible:outline-offset-1 peer-focus-visible:outline-accent peer-disabled:opacity-45">
+          <span
+            className={`pointer-events-none flex min-h-11 w-full items-center justify-center rounded-full py-0.5 text-center text-base [overflow-wrap:anywhere] rail:px-3 rail:pointer-fine:min-h-6 text-muted in-[.glass]:text-ink peer-checked:bg-raised peer-checked:font-semibold peer-checked:text-ink peer-checked:shadow-raised peer-focus-visible:outline-2 peer-focus-visible:outline-offset-1 peer-focus-visible:outline-accent peer-disabled:opacity-45 ${uneven ? "px-1.5" : "px-3"}`}
+          >
             {option.label}
           </span>
         </label>

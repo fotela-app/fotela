@@ -604,3 +604,22 @@ export function PlusIcon({ size = 12 }: { size?: number }) {
     </Icon>
   );
 }
+
+/** Two alike, one behind the other. */
+export function DuplicatesIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size} {...LINE}>
+      <rect x="3.2" y="7.6" width="13.2" height="13.2" rx="2.6" />
+      <path d="M7.6 4.6a2.6 2.6 0 0 1 1.6-1.4h9a2.6 2.6 0 0 1 2.6 2.6v9a2.6 2.6 0 0 1-1.4 1.6" />
+    </Icon>
+  );
+}
+
+/** To see it large: arrows to two corners. */
+export function ExpandIcon({ size = 20 }: { size?: number }) {
+  return (
+    <Icon size={size} viewBox="0 0 24 24" strokeWidth={1.8}>
+      <path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7" />
+    </Icon>
+  );
+}

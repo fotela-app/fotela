@@ -891,3 +891,44 @@ export const placesState = object({
   removing: bool,
 });
 export type PlacesState = Infer<typeof placesState>;
+
+// ---- similar photos -----------------------------------------------------------
+
+export const similarPhoto = object({
+  asset_id: str, v: str, "width?": num, "height?": num, bytes: num, mime: str, "name?": str,
+  /** The photo's own local time, "2022-05-06T07:08:09". */
+  "captured?": str, "camera?": str, position: bool, video: bool, named_faces: num,
+  /** Those it matches directly; not for similar shots. */
+  "matches?": list(object({ asset_id: str, how: str })),       // fingerprint, lined_up, same_second, raw
+  "kept_with?": list(str),                                      // those a decision holds it together with
+});
+export const similarGroup = object({
+  id: str, kind: str, "label?": str, photos: list(similarPhoto),
+  choices: object({ recommended: str, largest: str, smallest: str, best: str }),
+  reason: str,                                                  // most_detail, raw, has_details, has_video, whole_picture, sharpest, only_difference_is_size, imported_first
+  less_certain: list(str), decided: num,
+});
+export const similarPage = object({ groups: list(similarGroup), total: num,
+  less_certain: object({ lined_up: num, same_second: num, kept_before: num, raw_pair: num, not_measured: num }), external: bool, "next?": str });
+export const similarState = object({
+  state: str,                                                   // off, paused, looking, waiting, done
+  "speed?": str, "step?": str,                                  // step: fingerprints, comparing
+  "progress?": object({ done: num, total: num, passed_over: num }), "without_vector?": num, "seconds_left?": num,
+  "waiting?": object({ reason: str, "photos?": num }),          // search_indexing, faces, backup, look_only, disk_full
+  "limited?": object({ reason: str, "photos?": num }),          // search_off, search_paused, search_waiting, search_passed_over, model_unmeasured
+  "found?": object({ copies: num, shots: num, raw_pairs: num, bytes: num }),
+  kept: num, "last_looked?": str, "external_left_out?": bool,
+});
+export const similarAnswer = object({ groups: list(object({ op_id: str, kept: bool, "distinct_id?": str, "why?": str })) });
+export const similarKept = object({ kept: list(object({ distinct_ids: list(str), at: str, "by?": object({ account_id: str, name: str }),
+  photos: list(object({ asset_id: str, v: str, "trashed?": bool })) })), total: num, "next?": str });
+export const similarCleared = object({ cleared: num });
+export const similarSettings = object({ asked: bool, on: bool, speed: str, external: bool, has_external: bool,
+  libraries: list(object({ slug: str, name: str, external: bool, state: similarState })) });
+export type SimilarPhoto = Infer<typeof similarPhoto>;
+export type SimilarGroup = Infer<typeof similarGroup>;
+export type SimilarPage = Infer<typeof similarPage>;
+export type SimilarState = Infer<typeof similarState>;
+export type SimilarAnswer = Infer<typeof similarAnswer>;
+export type SimilarKept = Infer<typeof similarKept>;
+export type SimilarSettings = Infer<typeof similarSettings>;

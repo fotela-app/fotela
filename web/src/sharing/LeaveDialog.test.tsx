@@ -84,7 +84,7 @@ describe("the leave dialog", () => {
   });
 
   it("goes to the start after leaving from any of the library's addresses", async () => {
-    for (const area of ["favorites", "tag", "faces", "trash"]) {
+    for (const area of ["favorites", "tag", "faces", "duplicates", "trash"]) {
       start(`/${area}/ben`, { kind: "library", slug: "ben", name: "Ben's photos", onClose: () => void (closed += 1) });
       const dialog = await screen.findByRole("dialog", { name: "Leave Ben's photos?", hidden: true });
       fireEvent.click(within(dialog).getByRole("button", { name: "Leave", hidden: true }));

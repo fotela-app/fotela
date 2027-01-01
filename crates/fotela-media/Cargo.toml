@@ -21,6 +21,7 @@ fotela-job.workspace = true
 fotela-protocol.workspace = true
 chrono.workspace = true
 image.workspace = true
+imageproc.workspace = true
 infer.workspace = true
 nom-exif.workspace = true
 serde.workspace = true

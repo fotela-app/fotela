@@ -6,6 +6,7 @@ import { devices as deviceWords } from "../../src/i18n/en/devices.ts";
 import { join as joinWords } from "../../src/i18n/en/join.ts";
 import { phoneWay as phoneWords } from "../../src/i18n/en/phoneWay.ts";
 import { shell as shellWords } from "../../src/i18n/en/shell.ts";
+import { similar as similarWords } from "../../src/i18n/en/similar.ts";
 import { timeline as timelineWords } from "../../src/i18n/en/timeline.ts";
 import { watched as watchedWords } from "../../src/i18n/en/watched.ts";
 import { welcome as words } from "../../src/i18n/en/welcome.ts";
@@ -29,6 +30,13 @@ function emptyData(ctx: Ctx): string {
 const way = (page: RecordingPage, title: string) => page.getByRole("button", { name: new RegExp(`^${title}`) });
 const theList = (page: RecordingPage) => page.getByRole("heading", { level: 1, name: words.photosTitle }).waitFor();
 const at = (page: RecordingPage, path: string) => until(`the address ${path}`, () => new URL(page.url()).pathname === path);
+
+/** The question about duplicates, asked before the ways to bring photos in. */
+async function lookForDuplicates(page: RecordingPage): Promise<void> {
+  await page.getByRole("heading", { level: 1, name: similarWords.askTitle }).waitFor();
+  await page.getByRole("radio", { name: similarWords.yes }).check();
+  await page.getByRole("button", { name: similarWords.proceed }).click();
+}
 
 /** What the page is told when it asks for a code. */
 async function codeAfter(page: RecordingPage, press: () => Promise<void>): Promise<string> {
@@ -76,8 +84,11 @@ export async function firstPhotos(report: Report, ctx: Ctx): Promise<void> {
             await page.getByRole("button", { name: joinWords.setPassword }).click();
             await page.getByRole("link", { name: joinWords.logIn }).click();
             await logIn(page, "admin", PASSWORD);
+            await lookForDuplicates(page);
             await theList(page);
             await at(page, "/welcome");
+            const similar = await page.evaluate(async () => (await (await fetch("/api/admin/similar")).json()) as { on: boolean; speed: string });
+            if (!similar.on || similar.speed !== "low") throw new Error(`looking for duplicates is ${JSON.stringify(similar)}`);
             await page.getByText(words.photosLead, { exact: true }).waitFor();
 
             // The phone: the app first, and only then a code.
@@ -132,6 +143,7 @@ export async function firstPhotos(report: Report, ctx: Ctx): Promise<void> {
             const page = await pageOf(browser, server.url, "not now");
             await withSessionOf(page, server.url, anna);
             await page.goto(`${server.url}/`);
+            await lookForDuplicates(page);
             await theList(page);
             await page.getByRole("button", { name: words.notNow }).click();
             await page.getByRole("heading", { level: 2, name: timelineWords.noPhotosTitle }).waitFor();
@@ -162,6 +174,9 @@ export async function firstPhotos(report: Report, ctx: Ctx): Promise<void> {
             const page = await pageOf(browser, server.url, "on a phone", { viewport: { width: 375, height: 700 }, hasTouch: true, isMobile: true });
             await withSessionOf(page, server.url, anna);
             await page.goto(`${server.url}/`);
+            await page.getByRole("heading", { level: 1, name: similarWords.askTitle }).waitFor();
+            await fits(page, "the question about duplicates");
+            await lookForDuplicates(page);
             await theList(page);
             await way(page, words.uploadPhone).waitFor();
             await fits(page, "the list");

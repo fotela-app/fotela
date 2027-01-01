@@ -162,6 +162,15 @@ impl Stores {
             .sum()
     }
 
+    /// `(free, total)` bytes of the file system of `derived/`, free as for an unprivileged writer;
+    /// `None` where that is not known (not Unix).
+    pub fn derived_space(&self) -> Result<Option<(u64, u64)>> {
+        // The folder is made with its first entry.
+        let root = self.own().derived_root();
+        let there = root.ancestors().find(|p| p.is_dir()).unwrap_or(root);
+        crate::upload::space_at(there)
+    }
+
     /// Every library described under `meta/`, sorted by slug (delegates).
     pub fn libraries(&self) -> Result<Vec<LibraryDoc>> {
         self.own().libraries()
