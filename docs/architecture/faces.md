@@ -246,8 +246,9 @@ thousands came back one question at a time.
 - **Written by the faces worker** after each proposal (`Library::keep_matches`), before what the
   routes read is published: only the difference to what is stored, 2,000 at a time, each in a short
   `Writer::run` closure. A similarity that moved by less than 0.01 is left. A rebuilt index gets its
-  matches back with the first proposal; one that cannot be written (the server is look only) is
-  tried again a minute later. Turning faces off removes the library's.
+  matches back with the first proposal; one that cannot be written is
+  tried again a minute later. They are written while the server is look only too, as finding faces
+  goes on then. With no helper or model nothing is compared, and the matches stored stay. Turning faces off removes the library's.
 - **What is kept though the proposal no longer has it**: the match of a photo not looked at yet
   under another model, so that nobody leaves a person's page while it is being looked at, and the
   match of a face with a decision of its own, which counts for nothing meanwhile.
@@ -274,7 +275,7 @@ Said of each person's three least sure matches, between 0 and 385 others left: f
 with the most photos (1,701 and 1,462) 62 to 385, and for one of 325 about 200. They are faces more
 like the one refused than like any that was named: the same wrong person, or the right one at
 another age or angle, which the numbers cannot tell. So the page says how many left, with Undo.
-A release build stored the 4,751 matches within 3 s of
+A release build stored the 4,751 matches within 6 s of
 starting, kept a "no" in 13 ms, and had compared everything again 1 to 2.5 s later.
 
 ## The routes

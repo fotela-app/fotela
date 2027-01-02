@@ -113,7 +113,7 @@ an error of its own, since `Rejected` becomes a 400, which a phone counts agains
 | [Emptying the trash](trash.md) | Ends after its present step and records what it removed; the daily one does not begin |
 | A scan, moving in, putting back | Ends, and says why |
 
-Thumbnails, faces, search, sessions and the hourly tidying of links go on: none of them changes a library.
+Thumbnails, faces (with the [matches](faces.md#matches) of people), search, sessions and the hourly tidying of links go on: none of them changes a library.
 The commands that open the data directory while `serve` is stopped do not ask: whoever can run them can also
 edit the file.
 

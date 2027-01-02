@@ -802,15 +802,9 @@ fn released_with_a_download(cli: &Cli) -> Option<tempfile::TempDir> {
     Some(dir)
 }
 
-#[test]
-fn matches_are_there_at_once_after_a_restart_come_back_in_a_rebuilt_index_and_go_with_their_person() {
-    if working_helper().is_none() {
-        return;
-    }
-    let cli = world();
-    let folder = helper_folder();
-    let env: [(&str, &OsStr); 1] = [(DIR_ENV, folder.as_os_str())];
-    let (server, _log) = Server::start_captured(&cli, &[], &env);
+/// A library with one face named Sunita and, once it is matched, her other photo: her id, both photos.
+fn sunita_matched(cli: &Cli, env: &[(&str, &OsStr)]) -> (&'static str, String, String) {
+    let (server, _log) = Server::start_captured(cli, &[], env);
     let who = accounts(&server);
     let w2004 = named(&server, &who.owner, "williams-2004.jpg");
     let w2018 = named(&server, &who.owner, "williams-2018.jpg");
@@ -823,24 +817,61 @@ fn matches_are_there_at_once_after_a_restart_come_back_in_a_rebuilt_index_and_go
     let face = json!({"asset": w2004, "box": faces_of(&server, &who.owner, &w2004)[0]["box"]});
     let assign = json!({"person_id": person, "faces": [face]});
     assert_eq!(send_op(&server, &who.owner, "face.assign", assign).status, 200);
-    let count = |server: &Server, owner: &str| {
-        let people = get_ok(server, "/api/v1/libraries/family/people", owner);
-        people["people"][0]["faces"].as_u64().unwrap()
-    };
-    let wait_for_two = |server: &Server, owner: &str| {
-        let started = Instant::now();
-        while count(server, owner) != 2 {
-            assert!(started.elapsed() < Duration::from_secs(120), "{}", count(server, owner));
-            std::thread::sleep(Duration::from_millis(25));
-        }
-    };
     wait_for_two(&server, &who.owner);
-    drop(server);
+    (person, w2004, w2018)
+}
+
+/// How many photos the one person has.
+fn photos_of_her(server: &Server, owner: &str) -> u64 {
+    let people = get_ok(server, "/api/v1/libraries/family/people", owner);
+    people["people"][0]["faces"].as_u64().unwrap()
+}
+
+fn wait_for_two(server: &Server, owner: &str) {
+    let started = Instant::now();
+    while photos_of_her(server, owner) != 2 {
+        assert!(
+            started.elapsed() < Duration::from_secs(120),
+            "{}",
+            photos_of_her(server, owner)
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[test]
+fn matches_are_there_at_once_after_a_restart_come_back_in_a_rebuilt_index_and_go_with_their_person() {
+    if working_helper().is_none() {
+        return;
+    }
+    let cli = world();
+    let folder = helper_folder();
+    let env: [(&str, &OsStr); 1] = [(DIR_ENV, folder.as_os_str())];
+    let (person, _, w2018) = sunita_matched(&cli, &env);
 
     // At once, before any face is compared again: they are in the index.
     let (server, _log) = Server::start_captured(&cli, &[], &env);
     let owner = server.login("olga", "olga-password-1");
-    assert_eq!(count(&server, &owner), 2);
+    assert_eq!(photos_of_her(&server, &owner), 2);
+    drop(server);
+
+    // With no helper nothing is compared, and nobody leaves.
+    let empty = tempfile::tempdir().unwrap();
+    let (server, _log) = Server::start_captured(&cli, &[], &[(DIR_ENV, empty.path().as_os_str())]);
+    let owner = server.login("olga", "olga-password-1");
+    let started = Instant::now();
+    let reason = loop {
+        let now = get_ok(&server, "/api/v1/libraries/family/faces", &owner);
+        let reason = &now["models"][0]["reason"];
+        if !reason.is_null() {
+            break reason.clone();
+        }
+        assert!(started.elapsed() < Duration::from_secs(60), "{now}");
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    // Long enough for the worker's next round to have taken them, if it did.
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(photos_of_her(&server, &owner), 2, "{reason}");
     drop(server);
 
     cli.run(&["rebuild"]).ok();
@@ -850,6 +881,33 @@ fn matches_are_there_at_once_after_a_restart_come_back_in_a_rebuilt_index_and_go
     let gone = json!({"person_id": person});
     assert_eq!(send_op(&server, &owner, "person.delete", gone).status, 200);
     assert_eq!(faces_of(&server, &owner, &w2018)[0]["state"], "unknown");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_server_that_is_look_only_matches_faces_again_after_its_index_was_rebuilt() {
+    if working_helper().is_none() {
+        return;
+    }
+    let cli = world();
+    let folder = helper_folder();
+    let env: [(&str, &OsStr); 1] = [(DIR_ENV, folder.as_os_str())];
+    let (person, w2004, _) = sunita_matched(&cli, &env);
+    cli.run(&["rebuild"]).ok();
+    let config = cli.data().join("config.toml");
+    let kept = std::fs::read_to_string(&config).unwrap_or_default();
+    let socket = cli.dir.path().join("op.sock");
+    std::fs::write(
+        &config,
+        format!("{kept}\n[operator]\nsocket = {socket:?}\nlook_only = true\n"),
+    )
+    .unwrap();
+    let (server, _log) = Server::start_captured(&cli, &[], &env);
+    let owner = server.login("olga", "olga-password-1");
+    wait_for_two(&server, &owner);
+    let face = json!({"asset": w2004, "box": faces_of(&server, &owner, &w2004)[0]["box"]});
+    let no = json!({"person_id": person, "faces": [face]});
+    assert_eq!(send_op(&server, &owner, "face.reject", no).status, 503);
 }
 
 #[test]

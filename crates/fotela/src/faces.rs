@@ -445,7 +445,7 @@ impl Worker {
             let settings = reader.face_settings(lib)?;
             if !settings.enabled && reader.has_face_matches(lib)? {
                 let of = lib.clone();
-                // Refused while the server is look only: they stay until it is not.
+                // One that fails is tried again the next round: a cache.
                 let _ = on_writer(app, move |inst| inst.face_matches_clear(&of));
             }
             let model = model_of(settings.model.as_deref());

@@ -261,6 +261,25 @@ mod tests {
         assert_eq!(photos(c, "MUM"), ["A", "E"]);
     }
 
+    /// What the proposal compares faces with is read from the decisions: a match never brings in the next.
+    #[test]
+    fn a_match_is_never_a_reference() {
+        let ix = world();
+        let c = ix.conn();
+        let all = ["A", "B", "C"].map(String::from);
+        let before = (
+            crate::face_decisions(c, &lib()).unwrap(),
+            crate::face_decisions_on(c, &lib(), &all).unwrap(),
+        );
+        put_face_matches(c, &lib(), &[], &[matched("B", 0, "MUM", 900_000)]).unwrap();
+        assert_eq!(photos(c, "MUM"), ["A", "B"]);
+        let after = (
+            crate::face_decisions(c, &lib()).unwrap(),
+            crate::face_decisions_on(c, &lib(), &all).unwrap(),
+        );
+        assert_eq!(after, before);
+    }
+
     #[test]
     fn a_cover_is_a_named_face() {
         let ix = world();

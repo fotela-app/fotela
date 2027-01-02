@@ -936,14 +936,16 @@ impl Instance {
     }
 
     /// Stores the faces matched to people of the library, and removes the matches of the faces `gone`.
+    /// Also while look only, as finding faces goes on then: without them a matched face would be on
+    /// nobody's page and among no questions after the index was built again.
     pub fn face_matches_put(&self, lib: &LibraryId, gone: &[FaceRef], found: &[index::FaceMatch]) -> Result<()> {
-        self.changeable()?;
+        self.writable()?;
         Ok(self.index().tx(|conn| index::put_face_matches(conn, lib, gone, found))?)
     }
 
     /// Removes every match stored for the library; how many there were.
     pub fn face_matches_clear(&self, lib: &LibraryId) -> Result<usize> {
-        self.changeable()?;
+        self.writable()?;
         Ok(self.index().tx(|conn| index::clear_face_matches(conn, lib))?)
     }
 
