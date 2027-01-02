@@ -1254,7 +1254,7 @@ describe("the information card", () => {
           { id: "a", name: "a.jpg" },
           {
             gps: { lat: 1.5, lon: 2.25 },
-            place: { town: { name: "Hafen", en: "Harbour" }, region: { name: "Upper Westland", en: "Upper Westland" }, country: { name: "Westland", en: "Westland" } },
+            place: { landmark: { name: "Königspark", en: "King's Park" }, town: { name: "Hafen", en: "Harbour" }, region: { name: "Upper Westland", en: "Upper Westland" }, country: { name: "Westland", en: "Westland" } },
           },
         ),
       },
@@ -1263,12 +1263,15 @@ describe("the information card", () => {
     await screen.findByRole("img", { name: "a.jpg" });
     info();
     await waitFor(() => expect(terms()).toContain("Place"));
-    expect(within(card()).getByText("Harbour, Upper Westland, Westland").getAttribute("translate")).toBe("no");
-    const position = within(card()).getByText("Position").closest("details");
-    expect(position?.textContent).toContain("1.5, 2.25");
-    expect(position?.open).toBe(false);
-    fireEvent.click(within(card()).getByText("Position"));
-    expect(position?.open).toBe(true);
+    const name = within(card()).getByText("King's Park");
+    expect(name.closest("[translate]")?.getAttribute("translate")).toBe("no");
+    expect(within(card()).getByText("Harbour, Westland")).toBeTruthy();
+    const more = name.closest("details");
+    expect(more?.textContent).toContain("King's Park, Harbour, Upper Westland, Westland");
+    expect(more?.textContent).toContain("1.5, 2.25");
+    expect(more?.open).toBe(false);
+    fireEvent.click(name);
+    expect(more?.open).toBe(true);
   });
 
   it("shows the position in numbers when there are no names", async () => {
@@ -1280,7 +1283,7 @@ describe("the information card", () => {
     info();
     await waitFor(() => expect(terms()).toContain("Place"));
     expect(within(card()).getByText("1.5, 2.25")).toBeTruthy();
-    expect(within(card()).queryByText("Position")).toBeNull();
+    expect(within(card()).getByText("Position").closest("details")).toBeNull();
   });
 
   it("shows no place for a photo without a position, even if names came with it", async () => {

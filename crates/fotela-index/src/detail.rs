@@ -1,7 +1,7 @@
 //! Everything the index holds about one asset, for showing it alone. Nothing here writes, and
 //! nothing here selects where a file is stored.
 
-use crate::{Placed, Result};
+use crate::{Marked, Placed, Result};
 use fotela_protocol::{Exposure, LibraryId, sidecar::role};
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -32,6 +32,8 @@ pub struct DetailRow {
     pub lon: Option<f64>,
     /// What was found for this very position, in the border file `file` names.
     pub place: Option<Placed>,
+    /// What the landmark file says of it, likewise.
+    pub landmark: Option<Marked>,
     pub camera_make: Option<String>,
     pub camera_model: Option<String>,
     pub exposure: Exposure,
@@ -65,9 +67,11 @@ pub fn asset_detail(conn: &Connection, lib: &LibraryId, asset_id: &str) -> Resul
                     a.rating,
                     a.lens_model, a.focal_length_mm, a.focal_length_35mm, a.f_number, a.exposure_time, a.iso,
                     a.exposure_bias_ev, a.waiting, a.guest_name,
-                    p.file, p.town, p.region, p.country
+                    p.file, p.town, p.region, p.country,
+                    m.file, m.landmark, m.sight
              FROM asset a
              LEFT JOIN asset_place p ON p.asset_id = a.asset_id AND p.lat = a.lat AND p.lon = a.lon
+             LEFT JOIN asset_landmark m ON m.asset_id = a.asset_id AND m.lat = a.lat AND m.lon = a.lon
              WHERE a.asset_id = ?1 AND a.library_id = ?2
                AND EXISTS (SELECT 1 FROM blob b WHERE b.asset_id = a.asset_id AND b.role = ?3)",
         )?
@@ -94,6 +98,14 @@ pub fn asset_detail(conn: &Connection, lib: &LibraryId, asset_id: &str) -> Resul
                         town: r.get(29)?,
                         region: r.get(30)?,
                         country: r.get(31)?,
+                    }),
+                },
+                landmark: match r.get::<_, Option<String>>(32)? {
+                    None => None,
+                    Some(file) => Some(Marked {
+                        file,
+                        landmark: r.get(33)?,
+                        sight: r.get(34)?,
                     }),
                 },
                 camera_make: r.get(11)?,

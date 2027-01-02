@@ -279,6 +279,18 @@ CREATE TABLE asset_place (
   country    INTEGER
 ) STRICT;
 
+-- The same of the landmark file (place.rs). Apart, so that either file comes, changes or goes
+-- without the other's being looked up again.
+CREATE TABLE asset_landmark (
+  asset_id   TEXT PRIMARY KEY,
+  library_id TEXT NOT NULL,
+  lat        REAL NOT NULL,
+  lon        REAL NOT NULL,
+  file       TEXT NOT NULL,                    -- the landmark file's id
+  landmark   INTEGER,                          -- its rows; NULL where there is none
+  sight      INTEGER
+) STRICT;
+
 -- What changed and since when (feed.rs). A cache like external_seen: not in
 -- the canonical dump, since a rebuild stamps in another order than live
 -- changes did; a rebuilt index refuses every position given before.

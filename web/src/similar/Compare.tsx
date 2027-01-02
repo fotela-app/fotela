@@ -1,7 +1,7 @@
 import { type KeyboardEvent, type PointerEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { useAlbums, useAsset } from "../api/queries";
 import type { Asset, SimilarGroup, SimilarPhoto } from "../api/shapes";
-import { placeParts } from "../screens/viewer/place";
+import { placeLines } from "../screens/viewer/place";
 import { formatBytes, formatCoordinate, formatMeasure, formatMoment, language, t } from "../i18n";
 import { Button, CheckIcon, circle, CloseIcon, Segmented, word } from "../ui";
 import type { Pick } from "./choice";
@@ -238,8 +238,8 @@ function resolution(photo: SimilarPhoto): Cell {
 
 function placeOf(asset: Asset | undefined): Cell {
   if (asset === undefined) return UNREAD;
-  const names = asset.place === undefined ? [] : placeParts(asset.place, language);
-  if (names.length > 0) return named(names.join(t("viewer.placeJoin")));
+  const lines = asset.place === undefined ? undefined : placeLines(asset.place, language);
+  if (lines !== undefined) return named([lines.first, lines.second].filter((line) => line !== "").join(t("viewer.placeJoin")));
   // A position the server has no name for is still a place.
   if (asset.gps !== undefined) return number(t("viewer.placeValue", { lat: formatCoordinate(asset.gps.lat), lon: formatCoordinate(asset.gps.lon) }));
   return said(t("similar.noPlace"));

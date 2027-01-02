@@ -38,6 +38,14 @@ impl PlacesFolder {
         }
     }
 
+    /// The folder of the landmark files, `landmarks/` in this one. Each lists its own files only.
+    pub fn landmarks(&self) -> Self {
+        Self {
+            dir: self.dir.join("landmarks"),
+            flush: self.flush,
+        }
+    }
+
     /// The ids of the files there, sorted. An absent folder is none. Only plain files named
     /// `<id>.db` with a valid id count.
     pub fn installed(&self) -> Result<Vec<String>> {

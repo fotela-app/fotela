@@ -271,8 +271,8 @@ export type AssetFace = Infer<typeof assetFace>;
 /** A place's name: the local one, and English and Chinese where the border file has them. */
 export const placeName = object({ name: str, "en?": str, "zh?": str });
 export type PlaceName = Infer<typeof placeName>;
-/** From the town out; a part called as one before it is left out by the server. */
-export const place = object({ "town?": placeName, "region?": placeName, "country?": placeName });
+/** From the sight nearby out; a part called as one before it is left out by the server. */
+export const place = object({ "near?": placeName, "landmark?": placeName, "town?": placeName, "region?": placeName, "country?": placeName });
 export type Place = Infer<typeof place>;
 
 export const asset = object({
@@ -878,8 +878,8 @@ export const faceModels = object({
 });
 export type FaceModels = Infer<typeof faceModels>;
 
-/** `GET /api/admin/places`: whether place names are on, the border file, and a download as it goes. Sizes in bytes. */
-export const placesState = object({
+/** Whether a file of place names is in use, which, and a download as it goes. Sizes in bytes. */
+const placesPart = {
   on: bool,
   "file?": object({ id: str, release: str, size: num }),
   offered: object({ id: str, download: num, size: num }),
@@ -889,7 +889,11 @@ export const placesState = object({
   "damaged?": str,
   "waiting?": num,
   removing: bool,
-});
+} as const;
+const landmarksState = object(placesPart);
+export type LandmarksState = Infer<typeof landmarksState>;
+/** `GET /api/admin/places`: the file of borders, which place names are on with, and that of landmarks. */
+export const placesState = object({ ...placesPart, landmarks: landmarksState });
 export type PlacesState = Infer<typeof placesState>;
 
 // ---- similar photos -----------------------------------------------------------

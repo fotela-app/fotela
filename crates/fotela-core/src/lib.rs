@@ -23,6 +23,7 @@ pub mod failpoint;
 pub mod family;
 mod import;
 mod instance;
+mod landmarks;
 mod lease;
 pub mod links;
 mod merge;
@@ -54,7 +55,7 @@ pub use config::{
 };
 pub use detail::{AlbumFile, AssetDetail};
 pub use env::{AskPassphrase, Clock, Env, IdSource, LockChoice, OriginalsChoice, StorageOptions, SystemClock, SystemIds, Tuning};
-pub use fotela_index::{CollectRow, GuestAsset, Placed, Position};
+pub use fotela_index::{CollectRow, GuestAsset, Looked, Marked, Placed, Position};
 pub use fotela_media::{THUMB_VERSION, can_thumbnail, remote, worker};
 pub use fotela_store::{BlobRead, Passphrase, RecoveryCode, Typed};
 pub use fotela_store::{
@@ -63,6 +64,7 @@ pub use fotela_store::{
 pub use fotela_store::{FsChecks, FsFamily, FsKind, s3};
 pub use import::{FileOutcome, ImportReport, Skipped, StagedFile, UnitFile};
 pub use instance::{ExternalFolder, Instance, LibraryStatus, Located, LookOnly, Opener, Resolved, Status};
+pub use landmarks::{Landmarks, known as known_landmarks};
 pub use lease::LeaseHandle;
 pub use merge::{MergePair, MergeReport, Merged};
 pub use ops::{Batched, GroupItem, ItemResult, MAX_BATCH, Submitted};

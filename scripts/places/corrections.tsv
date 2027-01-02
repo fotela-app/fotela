@@ -1,0 +1,10 @@
+# What is put right by hand in the landmark file, applied at every build. Columns are separated by tabs:
+#   add   local name   English   Chinese   latitude   longitude   radius in metres
+#   name  Overture id  local name  English  Chinese
+#   drop  Overture id  why
+# Public places only, from general knowledge or open data: never copied from another map, never from a library.
+add	ताज महल	Taj Mahal	泰姬陵	27.1751	78.0421	350
+add	Foro Romano	Roman Forum	古罗马广场	41.8925	12.4853	200
+add	Half Dome		半圆顶	37.7459	-119.5332	400
+add	皇居	Imperial Palace	皇居	35.6852	139.7528	650
+add	二条城	Nijō Castle	二条城	35.0142	135.7482	250

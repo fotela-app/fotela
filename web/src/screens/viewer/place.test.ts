@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Place } from "../../api/shapes";
-import { placeParts } from "./place";
+import { placeLines } from "./place";
 
 const harbour: Place = {
   town: { name: "Hafen", en: "Harbour", zh: "港口" },
@@ -8,32 +8,52 @@ const harbour: Place = {
   country: { name: "Westland", en: "Westland", zh: "西兰" },
 };
 
-describe("the place of a photo in words", () => {
-  it("shows the English names in English, and in en-GB too", () => {
-    expect(placeParts(harbour, "en")).toEqual(["Harbour", "Upper Westland", "Westland"]);
-    expect(placeParts(harbour, "en-GB")).toEqual(["Harbour", "Upper Westland", "Westland"]);
+const park = { name: "Königspark", en: "King's Park" };
+const tower = { name: "Turm", en: "Tower" };
+
+describe("the place of a photo in two lines", () => {
+  it("puts the town over the region and the country", () => {
+    expect(placeLines(harbour, "en")).toEqual({ first: "Harbour", second: "Upper Westland, Westland" });
+    expect(placeLines(harbour, "en-GB")).toEqual({ first: "Harbour", second: "Upper Westland, Westland" });
   });
 
-  it("shows the Chinese names in Chinese", () => {
-    expect(placeParts(harbour, "zh-CN")).toEqual(["港口", "Upper Westland", "西兰"]);
+  it("puts a landmark over the town and the country, and keeps the region for all the names", () => {
+    expect(placeLines({ ...harbour, landmark: park }, "en")).toEqual({
+      first: "King's Park",
+      second: "Harbour, Westland",
+      all: "King's Park, Harbour, Upper Westland, Westland",
+    });
+  });
+
+  it("says a sight is near, over the landmark and the town, or the town and the country", () => {
+    expect(placeLines({ ...harbour, near: tower, landmark: park }, "en")).toEqual({
+      first: "Near Tower",
+      second: "King's Park, Harbour",
+      all: "Near Tower, King's Park, Harbour, Upper Westland, Westland",
+    });
+    expect(placeLines({ ...harbour, near: tower }, "en")).toMatchObject({ first: "Near Tower", second: "Harbour, Westland" });
+  });
+
+  it("does with the names there are", () => {
+    expect(placeLines({ landmark: park, region: { name: "Oberes" }, country: { name: "Westland" } }, "en")).toEqual({ first: "King's Park", second: "Oberes, Westland" });
+    expect(placeLines({ landmark: park }, "en")).toEqual({ first: "King's Park", second: "" });
+    expect(placeLines({ near: tower, landmark: park, country: { name: "Westland" } }, "en")).toEqual({ first: "Near Tower", second: "King's Park, Westland" });
+    expect(placeLines({}, "en")).toBeUndefined();
+  });
+
+  it("shows the Chinese names in Chinese, and English where there is none", () => {
+    expect(placeLines(harbour, "zh-CN")).toEqual({ first: "港口", second: "Upper Westland, 西兰" });
+    expect(placeLines({ town: { name: "Hafen", en: "Harbour" } }, "zh-CN")?.first).toBe("Harbour");
+    expect(placeLines({ town: { name: "Hafen" } }, "zh-CN")?.first).toBe("Hafen");
   });
 
   it("shows the English name in German where there is one, else the local name", () => {
-    expect(placeParts({ town: { name: "Hafen", zh: "港口" } }, "de")).toEqual(["Hafen"]);
-    expect(placeParts({ town: { name: "Hafen", en: "Harbour" } }, "de")).toEqual(["Harbour"]);
-  });
-
-  it("falls back to the local name where there is no English name, and to English where there is no Chinese one", () => {
-    expect(placeParts({ region: { name: "Oberes" }, country: { name: "Westland", en: "Westland" } }, "en")).toEqual(["Oberes", "Westland"]);
-    expect(placeParts({ town: { name: "Hafen", en: "Harbour" } }, "zh-CN")).toEqual(["Harbour"]);
-    expect(placeParts({ town: { name: "Hafen" } }, "zh-CN")).toEqual(["Hafen"]);
+    expect(placeLines({ town: { name: "Hafen", zh: "港口" } }, "de")?.first).toBe("Hafen");
+    expect(placeLines({ town: { name: "Hafen", en: "Harbour" } }, "de")?.first).toBe("Harbour");
   });
 
   it("shows a repeated name once", () => {
-    expect(placeParts({ town: { name: "Westland", en: "Westland" }, region: { name: "Westland", en: "Westland" }, country: { name: "Westland" } }, "en")).toEqual(["Westland"]);
-  });
-
-  it("gives no parts for an empty place", () => {
-    expect(placeParts({}, "en")).toEqual([]);
+    const westland = { name: "Westland", en: "Westland" };
+    expect(placeLines({ town: westland, region: westland, country: { name: "Westland" } }, "en")).toEqual({ first: "Westland", second: "" });
   });
 });
