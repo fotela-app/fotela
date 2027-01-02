@@ -31,7 +31,7 @@ import { System } from "./screens/console/System";
 import { Album } from "./screens/Album";
 import { Albums } from "./screens/Albums";
 import { People } from "./screens/People";
-import { Person } from "./screens/Person";
+import { Person, personSearch } from "./screens/Person";
 import { Review } from "./screens/Review";
 import { Shared } from "./screens/Shared";
 import { SharedAlbum } from "./screens/SharedAlbum";
@@ -188,9 +188,11 @@ const peopleRoute = createRoute({
 const personRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/people/$slug/$personId",
+  validateSearch: personSearch,
   component: function PersonPage() {
     const { slug, personId } = personRoute.useParams();
-    return <LibraryGate slug={slug}>{(library) => <Person slug={slug} personId={personId} writer={library.level !== "reader"} />}</LibraryGate>;
+    const { order } = personRoute.useSearch();
+    return <LibraryGate slug={slug}>{(library) => <Person slug={slug} personId={personId} writer={library.level !== "reader"} order={order} />}</LibraryGate>;
   },
 });
 const personAssetRoute = createRoute({
@@ -198,8 +200,9 @@ const personAssetRoute = createRoute({
   path: "$assetId",
   component: function PersonAssetPage() {
     const { slug, personId, assetId } = personAssetRoute.useParams();
-    const back = { to: "/people/$slug/$personId", params: { slug, personId } };
-    return <Viewer slug={slug} source={{ kind: "collection", filter: { person: personId }, back }} assetId={assetId} />;
+    const { order } = personAssetRoute.useSearch();
+    const back = { to: "/people/$slug/$personId", params: { slug, personId }, ...(order === undefined ? {} : { search: { order } }) };
+    return <Viewer slug={slug} source={{ kind: "collection", filter: { person: personId, order }, back }} assetId={assetId} />;
   },
 });
 // The questions about faces: an address that shares no place with a person's, whichever router reads it.

@@ -224,8 +224,9 @@ pub struct TimelineItem {
 pub struct PersonItem {
     #[serde(flatten)]
     pub item: TimelineItem,
-    /// Their faces on it, which `face.reject` takes out: nearly always one.
-    pub faces: Vec<index::PersonFace>,
+    /// Their faces on it, which `face.reject` takes out: nearly always one. Not
+    /// `faces`, which a photo's detail has and which are everybody's.
+    pub person_faces: Vec<index::PersonFace>,
 }
 
 /// A page of a person's photos.
@@ -763,7 +764,7 @@ impl Viewer {
         let items = items
             .into_iter()
             .map(|item| PersonItem {
-                faces: faces.remove(&item.id).unwrap_or_default(),
+                person_faces: faces.remove(&item.id).unwrap_or_default(),
                 item,
             })
             .collect();

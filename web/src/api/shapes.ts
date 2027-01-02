@@ -135,11 +135,18 @@ const itemFields = {
   "favorite?": bool,
 } as const;
 
+/** A face on a photo that is a person's: `named` by someone, or else matched by fotela. */
+const personFace = object({ box: list(num), named: bool });
+export type PersonFace = Infer<typeof personFace>;
+
 export const item = object(itemFields);
-export type Item = Infer<typeof item>;
+/** `person_faces` only among a person's photos: theirs on the photo. */
+export type Item = Infer<typeof item> & { person_faces?: PersonFace[] | undefined };
 
 export const timelinePage = object({ items: list(item), more: bool, "next?": str });
-export type TimelinePage = Infer<typeof timelinePage>;
+export type TimelinePage = Omit<Infer<typeof timelinePage>, "items"> & { items: Item[] };
+/** A page of a person's photos. */
+export const personPage = object({ items: list(object({ ...itemFields, person_faces: list(personFace) })), more: bool, "next?": str });
 
 export const months = object({ months: list(object({ month: str, count: num })) });
 export type Months = Infer<typeof months>;
@@ -248,7 +255,7 @@ const personSuggested = object({ person_id: str, name: str, faces: list(suggeste
 
 /**
  * `GET …/faces/queue`: what to ask next. A group lists at most 24 of its `size` faces; `few` are the groups of a few
- * photos; `skipped` the questions about faces skipped (`face.skip`), asked apart. `counts` are of the whole lists,
+ * photos; `suggestions` is always empty (a face that matches a person is theirs); `skipped` the questions about faces skipped (`face.skip`), asked apart. `counts` are of the whole lists,
  * `more` says one was cut. `current` is false while the server has not yet made its questions again from every answer
  * recorded.
  */
@@ -264,8 +271,11 @@ export const faceQueue = object({
 });
 export type FaceQueue = Infer<typeof faceQueue>;
 
-/** A face on the asset detail: `state` is "assigned", "suggested" or "unknown"; an unknown face names nobody. */
-export const assetFace = object({ box: list(num), state: str, "person_id?": str, "name?": str });
+/**
+ * A face on the asset detail: `state` is "assigned", "suggested" or "unknown"; an unknown face names nobody. One
+ * fotela matched to a person, and which is theirs without a question, is "suggested" with `matched`.
+ */
+export const assetFace = object({ box: list(num), state: str, "person_id?": str, "name?": str, "matched?": bool });
 export type AssetFace = Infer<typeof assetFace>;
 
 /** A place's name: the local one, and English and Chinese where the border file has them. */

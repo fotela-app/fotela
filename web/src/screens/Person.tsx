@@ -1,16 +1,19 @@
 import { Link, useNavigate } from "@tanstack/react-router";
-import { type ReactNode, useCallback, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { useFaces, useFamily, useOp, usePersons } from "../api/queries";
 import type { NamedPerson } from "../api/shapes";
 import { checkName } from "../faces/answers";
 import { FaceCrop } from "../faces/FaceCrop";
 import { LinkMember } from "../faces/LinkMember";
 import { PersonPicker } from "../faces/PersonPicker";
+import { forgetTakenOut, useComparedAgain, useTakenOut } from "../faces/takenOut";
+import { TakenOutLine } from "../faces/TakenOutLine";
+import { Unsaved } from "../faces/Unsaved";
 import { t } from "../i18n";
 import { ErrorText } from "../shell/ErrorText";
 import { ErrorPage, LoadingPage, NotFound } from "../shell/states";
 import { useWide } from "../shell/useWide";
-import { BackIcon, Button, capsule, circle, CloseIcon, Dialog, DotsIcon, FamilyIcon, type Heading, NextIcon, PencilIcon, PeopleIcon, tool, TrashIcon } from "../ui";
+import { BackIcon, Button, capsule, CheckIcon, circle, CloseIcon, Dialog, DotsIcon, FamilyIcon, type Heading, NextIcon, PencilIcon, PeopleIcon, tool, TrashIcon } from "../ui";
 import { TitleDialog } from "./Albums";
 import { Grid } from "./collection/Grid";
 import { CollectionFacts, FACTS } from "./collection/Heading";
@@ -142,26 +145,35 @@ function memberFacts(person: NamedPerson, writer: boolean, family: ReturnType<ty
   ];
 }
 
+/** `?order=unsure`: the photos fotela is least sure of first. */
+export function personSearch(search: Record<string, unknown>): { order?: "unsure" | undefined } {
+  return { order: search["order"] === "unsure" ? "unsure" : undefined };
+}
+
 /** The toolbar of a person being removed is told where the photos start: there are none to place. */
 const noTop = () => {};
 
 /**
  * One person: their face and name in the toolbar with what is known of them (how many photos, who they are in Family &
  * friends; under the toolbar on a phone), for a writer "Link to someone" while they are linked to no one and a menu of
- * Rename, Merge, the link and Remove; and their photos in a grid that can be selected in.
+ * the order, Rename, Merge, the link and Remove; and their photos in a grid that can be selected in, and taken out of.
  */
-export function Person({ slug, personId, writer }: { slug: string; personId: string; writer: boolean }) {
+export function Person({ slug, personId, writer, order }: { slug: string; personId: string; writer: boolean; order: "unsure" | undefined }) {
   const faces = useFaces(slug);
   const people = usePersons(slug, { enabled: faces.data?.enabled === true });
   const family = useFamily();
   const op = useOp(slug);
   const wide = useWide();
+  const navigate = useNavigate();
+  const takenOut = useTakenOut().last !== null;
+  useComparedAgain(slug, writer && takenOut);
+  useEffect(() => forgetTakenOut, [slug, personId]);
   // The person as it was when its removal was asked for: their photos are not read again until the people are shown.
   const [leaving, setLeaving] = useState<NamedPerson | null>(null);
   const [dialog, setDialog] = useState<"rename" | "merge" | "remove" | "link" | null>(null);
   const link = useCallback(
-    (id: string) => ({ to: "/people/$slug/$personId/$assetId", params: { slug, personId, assetId: id } }),
-    [slug, personId],
+    (id: string) => ({ to: "/people/$slug/$personId/$assetId", params: { slug, personId, assetId: id }, ...(order === undefined ? {} : { search: { order } }) }),
+    [slug, personId, order],
   );
   if (facesHidden(faces)) return <NotFound />;
   if (people.data === undefined) {
@@ -212,6 +224,19 @@ export function Person({ slug, personId, writer }: { slug: string; personId: str
         <Menu label={t("faces.personMenu")} icon={<DotsIcon size={18} />} className={tool}>
           {(close) => (
             <>
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={order === "unsure"}
+                className={menuEntry}
+                onClick={() => {
+                  close();
+                  void navigate({ to: "/people/$slug/$personId", params: { slug, personId }, search: { order: order === "unsure" ? undefined : "unsure" }, replace: true });
+                }}
+              >
+                {order === "unsure" ? <CheckIcon size={18} /> : <span className="w-4.5" />}
+                {t("faces.leastSure")}
+              </button>
               {entry(t("faces.rename"), <PencilIcon size={18} />, () => setDialog("rename"), close)}
               {people.data.length > 1 ? entry(t("faces.merge"), <PeopleIcon size={18} />, () => setDialog("merge"), close) : null}
               {linked ? entry(t("faces.change"), <FamilyIcon size={18} />, () => setDialog("link"), close) : null}
@@ -229,16 +254,20 @@ export function Person({ slug, personId, writer }: { slug: string; personId: str
     <div className={FACTS}>
       {wide ? null : <CollectionFacts facts={facts} wrap />}
       <ErrorText error={op.error} />
+      <Unsaved />
     </div>
   );
   return (
     <>
+      <TakenOutLine slug={slug} className="sticky top-0 z-30 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-line bg-surface px-4 py-2" />
       {leaving === null ? (
         <Grid
+          // Another order is another page: it starts at its top.
+          key={order}
           slug={slug}
-          filter={{ person: personId }}
+          filter={{ person: personId, order }}
           // No select-all: the contract has no `assets/ids?person=` (a server that ignored the filter would select the library).
-          scope={{ key: `person:${slug}:${personId}`, slug, writer }}
+          scope={{ key: `person:${slug}:${personId}`, slug, writer, person: { id: personId, name: person.name } }}
           heading={heading}
           title={under}
           empty={t("faces.emptyPerson")}

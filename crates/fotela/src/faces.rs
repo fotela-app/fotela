@@ -664,7 +664,7 @@ impl Library {
     fn keep_matches(&mut self, app: &App, lib: &LibraryId, reader: &IndexReader) -> fotela_core::Result<()> {
         self.keep_at = None;
         let now = matches(&self.proposal, &self.decisions);
-        let mut change = difference(&reader.face_matches(lib)?, now, &self.faces.not_looked_at());
+        let mut change = difference(&reader.face_matches(lib)?, now, &self.decisions, &self.faces.not_looked_at());
         while !(change.gone.is_empty() && change.found.is_empty()) {
             let gone: Vec<FaceRef> = change.gone.drain(..change.gone.len().min(MATCHES_AT_ONCE)).collect();
             let room = MATCHES_AT_ONCE - gone.len();
@@ -1236,7 +1236,9 @@ pub(crate) fn of_asset(app: &App, viewer: &Viewer, asset_id: &str) -> fotela_cor
             asset: asset_id.to_owned(),
             face_box: *b,
         };
-        published.as_ref().and_then(|p| p.suggested.get(&face).cloned())
+        // Somebody removed since the proposal was made is nobody.
+        let person = published.as_ref()?.suggested.get(&face)?;
+        names.contains_key(person).then(|| person.clone())
     };
     let shown = shown_faces(asset_id, found, &recorded, &matched, suggested, &names);
     Ok(Some(serde_json::to_value(shown).expect("faces serialise")))

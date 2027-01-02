@@ -1,5 +1,5 @@
-// Naming the people of a library by answering questions, one at a time, from the keyboard: "Is this Mum?" Y or N;
-// "Who is this?" a name. Each answer goes into the outbox and the next question shows at once.
+// Naming the people of a library by answering questions, one at a time, from the keyboard: "Who is this?" a name; and
+// of a face skipped that matches someone, "Is this Mum?" Y or N. Each answer goes into the outbox and the next question shows at once.
 import { Link } from "@tanstack/react-router";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { opId } from "../api/opId";
@@ -48,8 +48,7 @@ const ALIKE = 64;
 const AHEAD = 3;
 
 /** The lists of questions, in the order of their tabs. */
-const LISTS: readonly { mode: Exclude<Kind, "skipped">; label: "faces.tabSuggestions" | "faces.tabGroups" | "faces.tabFew" }[] = [
-  { mode: "suggestions", label: "faces.tabSuggestions" },
+const LISTS: readonly { mode: Exclude<Kind, "skipped">; label: "faces.tabGroups" | "faces.tabFew" }[] = [
   { mode: "groups", label: "faces.tabGroups" },
   { mode: "few", label: "faces.tabFew" },
 ];
@@ -301,7 +300,7 @@ export function Review({ slug, writer }: { slug: string; writer: boolean }) {
   // question starts with all of its faces ticked.
   const [unticked, setUnticked] = useState<{ key: string; faces: ReadonlySet<string> }>({ key: "", faces: new Set() });
   const [problem, setProblem] = useState<string | null>(null);
-  // Five tabs need room beside the title, and the sidebar takes some: the page's own width says, not the window's.
+  // Four tabs need room beside the title, and the sidebar takes some: the page's own width says, not the window's.
   const [tabsInBar, setTabsInBar] = useState(() => window.innerWidth >= TABS_IN_BAR);
   const measure = useCallback((page: HTMLElement | null) => {
     if (page === null || typeof ResizeObserver === "undefined") return;
@@ -316,7 +315,7 @@ export function Review({ slug, writer }: { slug: string; writer: boolean }) {
   const kinds: readonly Kind[] = [...LISTS.map((one) => one.mode), "skipped"];
   const lists = Object.fromEntries(kinds.map((one) => [one, questionsOf(queue.data, one, review.hidden, review.back)])) as Record<Kind, Question[]>;
   const unmatched = unmatchedOf(queue.data, review.hidden);
-  const mode: Mode = review.mode ?? LISTS.find((one) => lists[one.mode].length > 0)?.mode ?? (unmatched.length > 0 ? "unmatched" : "suggestions");
+  const mode: Mode = review.mode ?? LISTS.find((one) => lists[one.mode].length > 0)?.mode ?? (unmatched.length > 0 ? "unmatched" : "groups");
   const list: readonly Question[] = mode === "unmatched" ? [] : lists[mode];
   const shown = mode === "unmatched" ? undefined : shownOf(list, review.at[mode], review.hidden);
   const known = people.data ?? [];
@@ -355,8 +354,8 @@ export function Review({ slug, writer }: { slug: string; writer: boolean }) {
    * next question, recording nothing.
    */
   const skip = (question: Question) => {
-    if (mode === "skipped") return update((now) => passed(now, list, "skipped"));
-    const faces = question.kind === "group" ? ticked(question) : answering(question);
+    if (question.kind === "suggestion" || mode === "skipped") return update((now) => passed(now, list, "skipped"));
+    const faces = ticked(question);
     if (faces.length === 0) return setProblem(t("faces.noneTicked"));
     give(question, { verdict: "skip", faces });
   };

@@ -1,7 +1,7 @@
 // The examples of the face routes' contract (openspec/changes/face-clustering/api.md, 2026-12-05), with each "…"
 // filled in, held to the page's shapes, by which the screens' mocked answers (faces/world.test-helper.tsx) are typed.
 import { describe, expect, it } from "vitest";
-import { asset, facesState, faceQueue, mismatch, namedPeople } from "./shapes.ts";
+import { asset, facesState, faceQueue, mismatch, namedPeople, personPage } from "./shapes.ts";
 
 const ID = "01JDXK3M8Q4T7W2N5R9B6C0FHZ";
 const PERSON = "01JDXR00000000000000000001";
@@ -40,6 +40,7 @@ const contractExamples = {
   assetFaces: [
     { box: [1200, 800, 900, 1100], person_id: PERSON, name: "Mum", state: "assigned" },
     { box: [5000, 800, 900, 1100], state: "suggested", person_id: PERSON, name: "Dad" },
+    { box: [6000, 800, 900, 1100], state: "suggested", matched: true, person_id: PERSON, name: "Mum" },
     { box: [7000, 800, 900, 1100], state: "unknown" },
   ],
 };
@@ -63,6 +64,11 @@ describe("the face routes' contract examples", () => {
       faces: contractExamples.assetFaces,
     };
     expect(mismatch(asset, detail)).toBeNull();
+  });
+
+  it("say on a person's photos which faces are theirs", () => {
+    const photo = { id: ID, mime: "image/jpeg", version: "v1", thumb: true, person_faces: [{ box: [1200, 800, 900, 1100], named: false }] };
+    expect(mismatch(personPage, { items: [photo], more: false })).toBeNull();
   });
 
   it("allow a person without a cover and an asset without faces, as the contract says", () => {

@@ -1,7 +1,7 @@
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { selection } from "../organise/selection";
-import { face, facesOn, makeWorld, mum, openAt, type World } from "../faces/world.test-helper";
+import { face, facesOn, held, makeWorld, mum, openAt, type World } from "../faces/world.test-helper";
 
 let world: World;
 
@@ -16,6 +16,9 @@ afterEach(() => {
 });
 
 const peopleLink = () => screen.queryByRole("link", { name: "People" });
+
+/** The photos in the grid, in order. */
+const shown = () => Array.from(document.querySelectorAll<HTMLElement>("main [data-asset]")).map((one) => one.dataset["asset"]);
 
 /** Opens the person's menu and chooses `name` in it. */
 async function chooseFromMenu(name: string) {
@@ -64,7 +67,7 @@ describe("the People screen", () => {
     expect(await screen.findByText("Finding faces: 1,200 of 5,300 photos")).toBeTruthy();
     const review = screen.getByRole("link", { name: /Review faces/ });
     expect(review.getAttribute("href")).toBe("/faces/family");
-    expect(within(review).getByLabelText("384 questions").textContent).toBe("384");
+    expect(within(review).getByLabelText("44 questions").textContent).toBe("44");
   });
 
   it("offers the review while only skipped questions are left, without counting them", async () => {
@@ -140,6 +143,55 @@ describe("a person's page", () => {
     await waitFor(() => expect(document.querySelectorAll("[data-asset]").length).toBe(2));
     expect(screen.queryByRole("button", { name: "Person actions" })).toBeNull();
     expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
+  it("takes the selected photos out at once as not hers, and puts each back as it was, named or matched", async () => {
+    const slow = held();
+    world.answers = [slow.promise];
+    openAt(world, "/people/family/P1");
+    await waitFor(() => expect(shown()).toEqual(["A1", "A2"]));
+    act(() => selection.select(["A1", "A2"], world.photos["P1"]!));
+    fireEvent.click(await screen.findByRole("button", { name: "Not Mum" }));
+    // Before the server answers.
+    expect(shown()).toEqual([]);
+    expect(selection.count()).toBe(0);
+    expect(screen.getByText("2 photos are no longer Mum's.")).toBeTruthy();
+    slow.release();
+    await waitFor(() => expect(world.ops).toHaveLength(1));
+    expect(world.ops[0]).toMatchObject({ op: "face.reject", args: { person_id: "P1", faces: [face(1), face(2)] } });
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(shown()).toEqual(["A1", "A2"]));
+    expect(world.ops.slice(1).map((one) => [one.op, one.args])).toEqual([
+      ["face.assign", { person_id: "P1", faces: [face(1)] }],
+      ["face.clear", { person_id: "P1", faces: [face(2)] }],
+    ]);
+    expect(screen.queryByText(/no longer Mum's/)).toBeNull();
+  });
+
+  it("reads the photos again once the faces are compared again: others like one taken out leave too", async () => {
+    openAt(world, "/people/family/P1");
+    await waitFor(() => expect(shown()).toEqual(["A1", "A2"]));
+    world.queue = { ...world.queue, current: false };
+    act(() => selection.select(["A1"], world.photos["P1"]!.slice(0, 1)));
+    fireEvent.click(await screen.findByRole("button", { name: "Not Mum" }));
+    await waitFor(() => expect(world.reads.some((one) => one.includes("/faces/queue"))).toBe(true));
+    await waitFor(() => expect(shown()).toEqual(["A2"]));
+    world.photos["P1"] = [];
+    world.queue = { ...world.queue, current: true };
+    await waitFor(() => expect(shown()).toEqual([]), { timeout: 3000 });
+  });
+
+  it("shows the least sure first when chosen, under no dates, in the address, and in the photo opened from it", async () => {
+    const { router } = openAt(world, "/people/family/P1");
+    await waitFor(() => expect(shown()).toEqual(["A1", "A2"]));
+    expect(document.querySelectorAll("main time").length).toBeGreaterThan(0);
+    fireEvent.click(await screen.findByRole("button", { name: "Person actions" }));
+    fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Least sure first" }));
+    await waitFor(() => expect(router.state.location.search).toEqual({ order: "unsure" }));
+    await waitFor(() => expect(world.reads.some((read) => read.startsWith("/api/v1/libraries/family/assets?person=P1&order=unsure&"))).toBe(true));
+    await waitFor(() => expect(shown()).toEqual(["A1", "A2"]));
+    expect(document.querySelectorAll("main time")).toHaveLength(0);
+    expect(document.querySelector('[data-asset="A2"]')?.getAttribute("href")).toBe("/people/family/P1/A2?order=unsure");
   });
 
   it("is not found for someone the library does not have", async () => {

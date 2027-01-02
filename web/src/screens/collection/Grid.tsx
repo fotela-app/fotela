@@ -21,6 +21,8 @@ import { UploadHere } from "../../upload/UploadButton";
 /** The room a phone's tabs take at the bottom of the window. */
 const TABS = 80;
 const UNDATED = "undated";
+/** The one group of a collection that is not in the order of its dates. */
+const ALL = "all";
 
 /** The id of the asset the viewer is open on, if it is open. */
 function useOpenAsset(): string | undefined {
@@ -92,7 +94,8 @@ const BandView = memo(function BandView({
  * A collection (the favourites, a tag, an album): under the toolbar with the collection's heading in it, as the dated
  * timeline has its dates, the tiles of the timeline in justified rows under a heading per day,
  * the dated first and then the undated under one "No date" heading, read 240 at a time in the server's order.
- * The next page is asked for when the end is within two windows.
+ * The next page is asked for when the end is within two windows. A person's photos with the least sure first are in
+ * no order of dates, and have no headings.
  */
 export function Grid({
   slug,
@@ -143,19 +146,23 @@ export function Grid({
     return () => observer.disconnect();
   }, [element]);
 
+  const byDate = !("person" in filter && filter.order === "unsure");
   // The dated days, then one group of the undated: the bands keep their keys when a page is appended.
   const { layout, rows, byId } = useMemo(() => {
     const options = optionsFor(width, size);
-    const days = groupByDay(items.filter((item) => item.captured !== undefined), true).map((day) => ({ ...day, labelWidth: day.label === null ? 0 : measureLabel(day.label) }));
-    const rest = items.filter((item) => item.captured === undefined);
+    const pieceOf = (item: Item) => (item.aspect === undefined ? { id: item.id } : { id: item.id, aspect: item.aspect });
+    const days: Parameters<typeof layoutDays>[0] = !byDate
+      ? [{ key: ALL, label: null, labelWidth: 0, pieces: items.map(pieceOf) }]
+      : groupByDay(items.filter((item) => item.captured !== undefined), true).map((day) => ({ ...day, labelWidth: day.label === null ? 0 : measureLabel(day.label) }));
+    const rest = byDate ? items.filter((item) => item.captured === undefined) : [];
     if (rest.length > 0) {
       const label = t("collections.noDate");
-      days.push({ key: UNDATED, label, labelWidth: measureLabel(label), pieces: rest.map((item) => (item.aspect === undefined ? { id: item.id } : { id: item.id, aspect: item.aspect })) });
+      days.push({ key: UNDATED, label, labelWidth: measureLabel(label), pieces: rest.map(pieceOf) });
     }
     const layout = width > 0 ? layoutDays(days, options) : { height: 0, bands: [] };
     const rows: Row[] = layout.bands.map((band) => ({ key: band.key, month: UNDATED, start: band.top, size: band.height, band }));
     return { layout, rows, byId: new Map(items.map((item) => [item.id, item])) as ReadonlyMap<string, Item> };
-  }, [items, width, size]);
+  }, [items, byDate, width, size]);
 
   const more = data !== undefined && hasNextPage && !isFetchNextPageError;
   // A key that ran past the last band, to be tried once more when the next page is in.

@@ -40,15 +40,26 @@ pub struct Difference {
     pub found: Vec<FaceMatch>,
 }
 
-/// From what is `stored` to `now`. A photo `not_looked_at` yet keeps what is stored for it: another
+/// From what is `stored` to `now`. A face with a decision of its own (`recorded`) keeps its match,
+/// which counts for nothing meanwhile: taken back, the face is theirs again at once. A photo `not_looked_at` yet keeps what is stored for it: another
 /// face model takes hours to look at a library, and nobody leaves a person's page meanwhile.
-pub fn difference(stored: &[FaceMatch], now: Vec<FaceMatch>, not_looked_at: &HashSet<&str>) -> Difference {
+pub fn difference(
+    stored: &[FaceMatch],
+    now: Vec<FaceMatch>,
+    recorded: &FaceDecisions,
+    not_looked_at: &HashSet<&str>,
+) -> Difference {
+    let decided: HashSet<&FaceRef> = (recorded.decisions.iter().map(|d| &d.face))
+        .chain(&recorded.ignored)
+        .chain(&recorded.skipped)
+        .collect();
     let kept: HashMap<&FaceRef, &FaceMatch> = stored.iter().map(|m| (&m.face, m)).collect();
     let wanted: HashSet<FaceRef> = now.iter().map(|m| m.face.clone()).collect();
     Difference {
         gone: stored
             .iter()
-            .filter(|m| !wanted.contains(&m.face) && !not_looked_at.contains(m.face.asset.as_str()))
+            .filter(|m| !wanted.contains(&m.face) && !decided.contains(&m.face))
+            .filter(|m| !not_looked_at.contains(m.face.asset.as_str()))
             .map(|m| m.face.clone())
             .collect(),
         found: now
@@ -64,7 +75,7 @@ pub fn difference(stored: &[FaceMatch], now: Vec<FaceMatch>, not_looked_at: &Has
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::faces::{Asked, Scored, Suggestion};
+    use crate::faces::{Asked, FaceDecision, Scored, Suggestion, Verdict};
     use fotela_protocol::journal::FaceBox;
 
     fn face(asset: &str) -> FaceRef {
@@ -120,21 +131,30 @@ mod tests {
     }
 
     #[test]
-    fn only_what_changed_is_written_and_a_photo_not_looked_at_yet_keeps_its_match() {
+    fn only_what_changed_is_written_and_a_match_waits_for_its_photo_to_be_looked_at_or_its_decision_taken_back() {
         let stored = [
             matched("same", "mum", 600_000),
             matched("other person", "mum", 600_000),
             matched("more alike", "mum", 600_000),
             matched("no longer", "mum", 600_000),
             matched("waits", "mum", 600_000),
+            matched("said not to be her", "mum", 600_000),
         ];
+        let recorded = FaceDecisions {
+            decisions: vec![FaceDecision {
+                face: face("said not to be her"),
+                person_id: "mum".into(),
+                verdict: Verdict::Reject,
+            }],
+            ..FaceDecisions::default()
+        };
         let now = vec![
             matched("same", "mum", 604_000),
             matched("other person", "dad", 600_000),
             matched("more alike", "mum", 700_000),
             matched("new", "mum", 600_000),
         ];
-        let d = difference(&stored, now, &HashSet::from(["waits"]));
+        let d = difference(&stored, now, &recorded, &HashSet::from(["waits"]));
         assert_eq!(d.gone, [face("no longer")]);
         let written: Vec<&str> = d.found.iter().map(|m| m.face.asset.as_str()).collect();
         assert_eq!(written, ["other person", "more alike", "new"]);

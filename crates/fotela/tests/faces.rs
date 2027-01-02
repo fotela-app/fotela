@@ -450,7 +450,7 @@ fn faces_are_found_in_the_background_and_naming_one_gives_the_person_their_other
         }
     };
     let page = wait_for_hers(&[&w2004, &w2018]);
-    let theirs = |id: &str| page["items"].as_array().unwrap().iter().find(|i| i["id"] == id).unwrap()["faces"].clone();
+    let theirs = |id: &str| page["items"].as_array().unwrap().iter().find(|i| i["id"] == id).unwrap()["person_faces"].clone();
     assert_eq!(theirs(&w2004), json!([{"box": first[0]["box"], "named": true}]));
     assert_eq!(theirs(&w2018)[0]["named"], false);
     let suggested = theirs(&w2018)[0].clone();
@@ -501,7 +501,7 @@ fn faces_are_found_in_the_background_and_naming_one_gives_the_person_their_other
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(hers("")["items"].as_array().unwrap().len(), 1);
     assert_eq!(send_op(&server, &who.owner, "face.clear", it).status, 200);
-    wait_for_hers(&[&w2004, &w2018]);
+    assert_eq!(hers("")["items"].as_array().unwrap().len(), 2, "at once");
     let queue = wait_for_queue(&server, &who.owner, |q| q["current"] == true);
     assert_eq!(queue["groups"], json!([]), "no three faces of one unknown person");
     assert_eq!(queue["unmatched"], json!([]));
@@ -683,7 +683,7 @@ fn faces_are_found_in_the_background_and_naming_one_gives_the_person_their_other
             .as_array()
             .unwrap()
             .iter()
-            .filter(|i| i["faces"][0]["named"] == false)
+            .filter(|i| i["person_faces"][0]["named"] == false)
             .count(),
         1,
         "{page}"
@@ -800,6 +800,56 @@ fn released_with_a_download(cli: &Cli) -> Option<tempfile::TempDir> {
     let file = FaceModel::EdgeFace.file();
     put(helper.models().join(file), cli.data().join("db/face-models").join(file));
     Some(dir)
+}
+
+#[test]
+fn matches_are_there_at_once_after_a_restart_come_back_in_a_rebuilt_index_and_go_with_their_person() {
+    if working_helper().is_none() {
+        return;
+    }
+    let cli = world();
+    let folder = helper_folder();
+    let env: [(&str, &OsStr); 1] = [(DIR_ENV, folder.as_os_str())];
+    let (server, _log) = Server::start_captured(&cli, &[], &env);
+    let who = accounts(&server);
+    let w2004 = named(&server, &who.owner, "williams-2004.jpg");
+    let w2018 = named(&server, &who.owner, "williams-2018.jpg");
+    let on = server.post("/api/admin/libraries/family/faces", r#"{"enabled": true}"#, &with(&who.admin));
+    assert_eq!(on.status, 200, "{}", text(&on));
+    wait_for_finding(&server, &who.owner, "sface");
+    let person = "01JSUNITA0000000000000000";
+    let create = json!({"person_id": person, "name": "Sunita"});
+    assert_eq!(send_op(&server, &who.owner, "person.create", create).status, 200);
+    let face = json!({"asset": w2004, "box": faces_of(&server, &who.owner, &w2004)[0]["box"]});
+    let assign = json!({"person_id": person, "faces": [face]});
+    assert_eq!(send_op(&server, &who.owner, "face.assign", assign).status, 200);
+    let count = |server: &Server, owner: &str| {
+        let people = get_ok(server, "/api/v1/libraries/family/people", owner);
+        people["people"][0]["faces"].as_u64().unwrap()
+    };
+    let wait_for_two = |server: &Server, owner: &str| {
+        let started = Instant::now();
+        while count(server, owner) != 2 {
+            assert!(started.elapsed() < Duration::from_secs(120), "{}", count(server, owner));
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    };
+    wait_for_two(&server, &who.owner);
+    drop(server);
+
+    // At once, before any face is compared again: they are in the index.
+    let (server, _log) = Server::start_captured(&cli, &[], &env);
+    let owner = server.login("olga", "olga-password-1");
+    assert_eq!(count(&server, &owner), 2);
+    drop(server);
+
+    cli.run(&["rebuild"]).ok();
+    let (server, _log) = Server::start_captured(&cli, &[], &env);
+    let owner = server.login("olga", "olga-password-1");
+    wait_for_two(&server, &owner);
+    let gone = json!({"person_id": person});
+    assert_eq!(send_op(&server, &owner, "person.delete", gone).status, 200);
+    assert_eq!(faces_of(&server, &owner, &w2018)[0]["state"], "unknown");
 }
 
 #[test]

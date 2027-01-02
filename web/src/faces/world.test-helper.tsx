@@ -5,7 +5,7 @@ import { render } from "@testing-library/react";
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import { vi } from "vitest";
 import { createQueryClient } from "../api/queries";
-import type { AssetFace, FaceQueue, FacesState, NamedPerson } from "../api/shapes";
+import type { AssetFace, FaceQueue, FacesState, Item, NamedPerson } from "../api/shapes";
 import { createAppRouter } from "../router";
 import { resetOutbox } from "./outbox";
 
@@ -23,7 +23,7 @@ export const facesOn = (more: Partial<FacesState> = {}): FacesState => ({
     { name: "edgeface", available: false, personal_use_only: true },
   ],
   progress: { done: 5300, total: 5300, running: false },
-  counts: { people: 2, suggestions: 3, groups: 1, few: 0, skipped: 0, unmatched: 0 },
+  counts: { people: 2, suggestions: 0, groups: 1, few: 0, skipped: 3, unmatched: 0 },
   ...more,
 });
 
@@ -37,13 +37,16 @@ export const countsOf = (queue: Omit<FaceQueue, "counts">, people = 2): FaceQueu
   unmatched: queue.unmatched.length,
 });
 
-/** A queue with `more`; its counts are as many as it lists unless given. */
+/** Mum's faces `faces`, skipped. */
+export const skippedMum = (faces: FaceQueue["suggestions"][number]["faces"]): FaceQueue["suggestions"] => [{ person_id: "P1", name: "Mum", faces }];
+
+/** A queue with `more` (three skipped faces that match Mum, and a group, unless given); its counts are as many as it lists unless given. */
 export const queueOf = (more: Partial<FaceQueue> = {}): FaceQueue => {
   const lists = {
-    suggestions: [{ person_id: "P1", name: "Mum", faces: [1, 2, 3].map((n) => ({ ...face(n), similarity: 0.8 - n / 100, alike: [] })) }],
+    suggestions: [],
     groups: [{ group_id: "A10:1000,800,900,1100", faces: [10, 11, 12].map(face), size: 3 }],
     few: [],
-    skipped: { suggestions: [], groups: [] },
+    skipped: { suggestions: skippedMum([1, 2, 3].map((n) => ({ ...face(n), similarity: 0.8 - n / 100, alike: [] }))), groups: [] },
     unmatched: [],
     more: false,
     current: true,
@@ -99,7 +102,9 @@ function skippedIn(queue: FaceQueue, faces: readonly Listed[], value: boolean): 
   };
 }
 
-export const item = (id: string, captured = "2024-05-02T10:00:00") => ({ id, mime: "image/jpeg", version: "v1", thumb: true, captured });
+export const item = (id: string, captured = "2024-05-02T10:00:00"): Item => ({ id, mime: "image/jpeg", version: "v1", thumb: true, captured });
+/** A photo of a person, whose face on it somebody `named` or fotela matched. */
+const itemOf = (n: number, named: boolean, captured?: string): Item => ({ ...item(`A${n}`, captured), person_faces: [{ box: box(n), named }] });
 
 export type Op = { op_id: string; op: string; args: Record<string, unknown> };
 
@@ -116,7 +121,9 @@ export function makeWorld() {
     /** The faces of each asset's detail; an asset not here has no `faces`. */
     assetFaces: {} as Record<string, AssetFace[]>,
     /** The photos of each person. */
-    photos: { P1: [item("A1"), item("A2", "2024-05-01T10:00:00")] } as Record<string, ReturnType<typeof item>[]>,
+    photos: { P1: [itemOf(1, true), itemOf(2, false, "2024-05-01T10:00:00")] } as Record<string, Item[]>,
+    /** The photos `face.reject` took out of a person's, by person: an assign or a clear puts them back. */
+    takenOut: {} as Record<string, Item[]>,
     /** Every operation the server recorded, in order, and every POST to /ops as it came (a resend too). */
     ops: [] as Op[],
     posts: [] as Op[],
@@ -157,6 +164,14 @@ function served(world: World) {
             if (body.op === "face.reject" || body.op === "face.clear") return [{ box: was.box, state: "unknown" }];
             return body.op === "face.ignore" && args.value ? [] : [was];
           });
+        }
+        // A person's photos, by the decisions about their faces.
+        if (["face.assign", "face.reject", "face.clear"].includes(body.op)) {
+          const these = (one: Item) => args.faces.some((given) => given.asset === one.id);
+          const [from, to] = body.op === "face.reject" ? [world.photos, world.takenOut] : [world.takenOut, world.photos];
+          const moved = (from[args.person_id] ?? []).filter(these);
+          from[args.person_id] = (from[args.person_id] ?? []).filter((one) => !these(one));
+          to[args.person_id] = [...(to[args.person_id] ?? []), ...moved].sort((a, b) => a.id.localeCompare(b.id));
         }
         // A decided face is no longer asked about, and the open faces alike a decided one are asked about one by one; a
         // cleared one is not asked again until the next proposal.
