@@ -33,11 +33,9 @@ struct Row<'a> {
 ///   is nobody's. The filter sets aside the faces nobody decided about that
 ///   fail it.
 /// - A face is suggested for at most one person, never one it was rejected
-///   for or who has another face of its asset, nor one whose rejected faces
-///   it is more like than their references; and a person is suggested at
+///   for or who has another face of its asset; and a person is suggested at
 ///   most one face per asset, the most similar. A face rejected for a person
-///   counts against them only if it takes part (passes the filter, is not
-///   ignored).
+///   says nothing about any other face.
 /// - A person's suggested faces near-identical to a more similar one
 ///   ([`Params::alike`]) are asked about with it, in one question.
 /// - The faces left are grouped; a group never holds two faces of one asset.
@@ -68,7 +66,6 @@ pub fn propose(detected: &[Detected], attached: &Attached, p: &Params) -> Propos
     let mut m = Matrix::new(p.dimension);
     let mut rows: Vec<Row> = Vec::new();
     let mut references: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
-    let mut rejected: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
     let mut candidates: Vec<(u32, &[&str])> = Vec::new();
     let mut set_aside: Vec<SetAside> = Vec::new();
     let (mut asset, mut last) = (0u32, None);
@@ -99,9 +96,6 @@ pub fn propose(detected: &[Detected], attached: &Attached, p: &Params) -> Propos
                     asset,
                     captured: d.captured,
                 });
-                for &person in &decision.rejected {
-                    rejected.entry(person).or_default().push(row);
-                }
                 match assigned {
                     [] => candidates.push((row, &decision.rejected)),
                     [one] => references.entry(one).or_default().push(row),
@@ -118,10 +112,7 @@ pub fn propose(detected: &[Detected], attached: &Attached, p: &Params) -> Propos
 
     let persons: Vec<Person> = references
         .iter()
-        .map(|(id, refs)| {
-            let against = rejected.get(id).cloned().unwrap_or_default();
-            Person::new(id, refs.iter().map(|&r| (r, rows[r as usize].captured)), against)
-        })
+        .map(|(id, refs)| Person::new(id, refs.iter().map(|&r| (r, rows[r as usize].captured))))
         .collect();
     let picks: Vec<Option<(usize, f32)>> = in_blocks(candidates.len(), 64, |range| {
         range

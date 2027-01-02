@@ -254,8 +254,7 @@ thousands came back one question at a time.
   match of a face with a decision of its own, which counts for nothing meanwhile.
 - **A decision counts at once.** The view `face_person` leaves out a match whose face is somebody's,
   was said not to be this person's, is ignored or skipped, or whose person has another face on the
-  photo. So an answer needs no new proposal, and one taken back gives the match back at once. What
-  an answer implies for others like it ("A \"no\" counts at once", below) comes with the next.
+  photo. So an answer needs no new proposal, and one taken back gives the match back at once.
 - **"Not {name}" is `face.reject`**, for a matched and for a named face; `face.clear` would let it
   match again. Taking it back is `face.clear` for a match and `face.assign` for a named face, which
   is why a person's photos say which each face is (`person_faces`, `named`).
@@ -269,12 +268,14 @@ none for another. 4,751 faces were waiting as questions, 3,696 of them under 0.7
 show: the most similar faces had been answered first, so the low ones are hardly among the answers;
 and SFace was not measured. The bar was left where it is.
 
-**How many leave with one "no"** was measured on the same copy, 2027-01-01, each answer taken back
-after it. Said of a face named as somebody else (two for each of the 7 people), no other photo left.
-Said of each person's three least sure matches, between 0 and 385 others left: for the two people
-with the most photos (1,701 and 1,462) 62 to 385, and for one of 325 about 200. They are faces more
-like the one refused than like any that was named: the same wrong person, or the right one at
-another age or angle, which the numbers cannot tell. So the page says how many left, with Undo.
+**A "no" takes out that face and no other** (the user's decision, 2027-01-01). Since 2026-12-07 a
+face more like those refused than like a person's named ones was not suggested for them either, so
+that "no" to one frame of a burst answered the others. For questions that saved work; for matches it
+took away photos nobody had chosen: on the same copy, a "no" to each person's three least sure
+matches took between 0 and 385 others with it. The rule is gone (`suggest.rs`). One thing still
+follows: a face somebody had *named* is what others are compared with, so taking that one out can
+end matches made from it. The page says how many, with Undo.
+
 A release build stored the 4,751 matches within 6 s of
 starting, kept a "no" in 13 ms, and had compared everything again 1 to 2.5 s later.
 
@@ -322,12 +323,8 @@ ended by a decision under another about the face it landed on, at another box; t
 asked about again (after a "no", say), is asked among the skipped. The page asks them in a tab of
 their own, after the others ([web page](web-page.md)).
 
-**A "no" counts at once.** The faces rejected for a person that take part (pass the quality
-filter, are not ignored) are compared with each face the way the person's references are (the
-mean of the nearest 3), and a face at least as like them as like the references is not suggested
-for that person, nor counts as their rival (`Person::unlike` in `suggest.rs`). "No" to one frame
-of a burst so answers the others, and "no" to a look-alike relative answers their other photos,
-once the proposal is made again; the page reads the queue again every 400 ms while it is not
+**A "no" is about one face.** It is never suggested for that person again, and nothing follows for
+faces like it ([matches](#matches)). The page reads the queue again every 400 ms while it is not
 `current`.
 
 **Near-identical faces are one question** (since 2027-01-01 only among the skipped; the numbers are

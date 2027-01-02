@@ -168,7 +168,7 @@ describe("a person's page", () => {
     expect(screen.queryByText(/no longer Mum's/)).toBeNull();
   });
 
-  it("reads the photos again once the faces are compared again: others like one taken out leave too", async () => {
+  it("reads the photos again once the faces are compared again: what was matched from one taken out leaves too", async () => {
     openAt(world, "/people/family/P1");
     await waitFor(() => expect(shown()).toEqual(["A1", "A2"]));
     world.queue = { ...world.queue, current: false };
@@ -176,13 +176,13 @@ describe("a person's page", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Not Mum" }));
     await waitFor(() => expect(world.reads.some((one) => one.includes("/faces/queue"))).toBe(true));
     await waitFor(() => expect(shown()).toEqual(["A2"]));
-    expect(screen.queryByText(/like it left too/)).toBeNull();
+    expect(screen.queryByText(/from it left too/)).toBeNull();
     const like = world.photos["P1"]!;
     world.photos["P1"] = [];
     world.people = world.people.map((one) => (one.person_id === "P1" ? { ...one, faces: one.faces - 249 } : one));
     world.queue = { ...world.queue, current: true };
     await waitFor(() => expect(shown()).toEqual([]), { timeout: 3000 });
-    expect(await screen.findByText(/^1 photo is no longer Mum's\. 248 more like it left too\.$/)).toBeTruthy();
+    expect(await screen.findByText(/^1 photo is no longer Mum's\. 248 more matched from it left too\.$/)).toBeTruthy();
     // Undone, they come back once the faces are compared again, though the line is gone.
     world.queue = { ...world.queue, current: false };
     fireEvent.click(screen.getByRole("button", { name: "Undo" }));

@@ -97,8 +97,8 @@ export function useTakenOut() {
 }
 
 /**
- * How many others left the person's photos with those taken out: more like them than like any face somebody named. 0
- * until the server has compared the faces again and the people are read again.
+ * How many others left the person's photos with those taken out. A matched face takes none with it; one
+ * somebody had named may, as others were matched from it. 0 until the server has compared the faces again and the people are read again.
  */
 export function useOthersLeft(slug: string): number {
   const now = useSyncExternalStore(subscribe, () => last);
@@ -109,8 +109,8 @@ export function useOthersLeft(slug: string): number {
 }
 
 /**
- * While `enabled`, a person's photos are read again each time the server has compared the faces again: others like one
- * taken out leave too, and come back with it.
+ * While `enabled`, a person's photos are read again each time the server has compared the faces again: what
+ * was matched from a named face taken out leaves too, and comes back with it.
  */
 export function useComparedAgain(slug: string, enabled: boolean): void {
   const client = useQueryClient();

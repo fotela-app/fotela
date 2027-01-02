@@ -2,10 +2,9 @@
 //! assigned to them (decision 6, approach 1). A person is compared through
 //! their nearest few references, not one average, and a dated face through
 //! the references nearest to it in time when there are many, because a
-//! child's face changes year by year. The faces said not to be a person count
-//! against them the same way: a face more like those than like the person's
-//! references is not suggested for them, so "no" to one frame of a burst
-//! answers the others.
+//! child's face changes year by year. A face said not to be a person says
+//! nothing about any other face (the user's decision, 2027-01-01): taking one
+//! photo out of a person's takes out that one.
 
 use super::Params;
 use super::vectors::{Matrix, dot};
@@ -18,19 +17,16 @@ const NEAREST: usize = 3;
 /// half of them nearest to it in time (and every undated one).
 const DATED_HALF_FROM: usize = 16;
 
-/// One person's references, and the faces said not to be them, as rows of
-/// the matrix.
+/// One person's references, as rows of the matrix.
 pub(super) struct Person<'a> {
     pub(super) id: &'a str,
     /// By (time, row).
     dated: Vec<(i64, u32)>,
     undated: Vec<u32>,
-    /// Faces rejected for the person that take part, in row order.
-    rejected: Vec<u32>,
 }
 
 impl<'a> Person<'a> {
-    pub(super) fn new(id: &'a str, references: impl Iterator<Item = (u32, Option<i64>)>, mut rejected: Vec<u32>) -> Self {
+    pub(super) fn new(id: &'a str, references: impl Iterator<Item = (u32, Option<i64>)>) -> Self {
         let (mut dated, mut undated) = (Vec::new(), Vec::new());
         for (row, captured) in references {
             match captured {
@@ -40,13 +36,7 @@ impl<'a> Person<'a> {
         }
         dated.sort_unstable();
         undated.sort_unstable();
-        rejected.sort_unstable();
-        Person {
-            id,
-            dated,
-            undated,
-            rejected,
-        }
+        Person { id, dated, undated }
     }
 
     /// How closely the face in `row`, taken at `captured`, matches this person.
@@ -57,13 +47,6 @@ impl<'a> Person<'a> {
         };
         let references = self.dated[dated].iter().map(|&(_, r)| r).chain(self.undated.iter().copied());
         nearest_mean(m, row, references)
-    }
-
-    /// Whether the face in `row`, which matches this person at `similarity`,
-    /// matches the faces said not to be them at least as closely, compared
-    /// the same way (the nearest few).
-    fn unlike(&self, m: &Matrix, row: u32, similarity: f32) -> bool {
-        !self.rejected.is_empty() && nearest_mean(m, row, self.rejected.iter().copied()) >= similarity
     }
 }
 
@@ -106,10 +89,7 @@ fn nearest_half(dated: &[(i64, u32)], t: i64) -> Range<usize> {
 /// [`Params::suggest`] and beats every other such person by
 /// [`Params::suggest_margin`]. A person ruled out for the face (rejected, or
 /// assigned another face of its asset) is no rival either: they are known
-/// not to be this face. Nor is a person the face is more like the faces said
-/// not to be them than like ([`Person::unlike`]); that is asked only of a
-/// person similar enough to be suggested or to be a rival, which gives the
-/// same answer as asking it of all.
+/// not to be this face.
 pub(super) fn suggest(
     m: &Matrix,
     persons: &[Person],
@@ -125,9 +105,6 @@ pub(super) fn suggest(
             continue;
         }
         let s = person.similarity(m, row, captured);
-        if s >= p.suggest - p.suggest_margin && person.unlike(m, row, s) {
-            continue;
-        }
         match best {
             Some((_, b)) if s <= b => second = second.max(s),
             _ => {
