@@ -1,13 +1,15 @@
 //! What a library's face proposal is made of, in numbers only (no id, name or
 //! picture), for choosing its parameters on a real library:
 //!
-//!   cargo run -p fotela-core --example face_proposal -- <data-dir> <slug> <version> [--at <seq>]
+//!   cargo run -p fotela-core --example face_proposal -- <data-dir> <slug> <version> [--at <seq> | --answers]
 //!
 //! `<version>` is the model version whose faces are kept under `derived/`
 //! (`edgeface-233ad9e1`, say). Nothing is looked at: only the faces already
 //! kept are read, so no helper is started and no picture is decoded. With
 //! `--at`, the decisions are those the library's journal had made by record
-//! `<seq>`, to see what was asked at that point; else those of the index. The
+//! `<seq>`, to see what was asked at that point; else those of the index. With
+//! `--answers`, only how what people answered agrees with what the faces named
+//! before would have suggested, by similarity, also under the bar. The
 //! data directory is opened for writing, as `fotela faces` opens it (the index
 //! may need bringing up to date), so give it a copy. Prints one JSON object.
 
@@ -23,11 +25,16 @@ use std::time::{Duration, Instant};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut only_answers = false;
     let (data, slug, version, at) = match args.as_slice() {
         [d, s, v] => (d, s, v, None),
         [d, s, v, flag, seq] if flag == "--at" => (d, s, v, Some(seq.parse::<u64>().expect("--at takes a number"))),
+        [d, s, v, flag] if flag == "--answers" => {
+            only_answers = true;
+            (d, s, v, None)
+        }
         _ => {
-            eprintln!("usage: face_proposal <data-dir> <slug> <version> [--at <seq>]");
+            eprintln!("usage: face_proposal <data-dir> <slug> <version> [--at <seq> | --answers]");
             std::process::exit(2);
         }
     };
@@ -48,6 +55,19 @@ fn main() {
         None => viewer.face_decisions(slug).expect("the decisions"),
         Some(seq) => replayed(Path::new(data), &lib, seq),
     };
+
+    if only_answers {
+        let (given, out) = std::thread::scope(|s| {
+            let given = s.spawn(|| answers(Path::new(data), &lib, &detected, &p));
+            let out = s.spawn(|| left_out(&detected, &decisions, &p));
+            (given.join().expect("the answers"), out.join().expect("the faces left out"))
+        });
+        let found = bands(&faces.proposal(&decisions));
+        let out = json!({ "version": version, "photos": { "looked_at": looked_at, "total": total },
+            "suggested_by_band": found, "answers": given, "left_out": out });
+        println!("{}", serde_json::to_string_pretty(&out).expect("JSON"));
+        return;
+    }
 
     let mut took: Vec<Duration> = Vec::new();
     let mut proposal = None;
@@ -124,6 +144,154 @@ fn main() {
         "orientation_check": orientation_check(&faces, &reader, &lib),
     });
     println!("{}", serde_json::to_string_pretty(&out).expect("JSON"));
+}
+
+/// The lower end of the band of 0.05 a similarity is in, as text.
+fn band(similarity: f32) -> String {
+    format!("{:.2}", (similarity * 20.0).floor() / 20.0)
+}
+
+/// How many faces are suggested, by how similar they are.
+fn bands(proposal: &fotela_core::faces::Proposal) -> BTreeMap<String, usize> {
+    let mut out = BTreeMap::new();
+    for a in proposal.suggestions.iter().flat_map(|s| &s.faces) {
+        for s in std::iter::once(a.similarity).chain(a.alike.iter().map(|x| x.similarity)) {
+            *out.entry(band(s)).or_default() += 1;
+        }
+    }
+    out
+}
+
+/// The similarity below which nothing is counted here: under the bar, to see what a lower one costs.
+const LOWEST: f32 = 0.30;
+
+/// Who the proposal made from `decisions` suggests for each of `asked`, and how similar: only the
+/// faces of photos somebody decided about take part, which changes no suggestion (a suggestion
+/// depends on the references and on the faces of the same photo).
+fn suggested_for(detected: &[Detected], decisions: &FaceDecisions, p: &Params) -> HashMap<FaceRef, (String, f32)> {
+    let proposal = propose(detected, &attach(detected, decisions), p);
+    let mut out = HashMap::new();
+    for s in proposal.suggestions {
+        for a in s.faces {
+            for x in std::iter::once((a.face, a.similarity)).chain(a.alike.into_iter().map(|x| (x.face, x.similarity))) {
+                out.insert(x.0, (s.person_id.clone(), x.1));
+            }
+        }
+    }
+    out
+}
+
+/// The bar lowered to [`LOWEST`], nothing set aside for being near-identical.
+fn lowered(p: &Params) -> Params {
+    Params {
+        suggest: LOWEST,
+        collapse_cohesion: 1.1,
+        ..p.clone()
+    }
+}
+
+/// The faces of the photos that `decisions` are about.
+fn of_decided_photos(detected: &[Detected], decisions: &FaceDecisions) -> Vec<Detected> {
+    let photos: HashSet<&str> = decisions.decisions.iter().map(|d| d.face.asset.as_str()).collect();
+    detected
+        .iter()
+        .filter(|d| photos.contains(d.face.asset.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// What people answered, against what would have been suggested just before each answer: by band of
+/// similarity, the faces they gave to the person suggested (`right`), to another (`wrong`), or
+/// said are not that person (`wrong`).
+fn answers(data: &Path, lib: &LibraryId, detected: &[Detected], p: &Params) -> Value {
+    let p = lowered(p);
+    let stores = Stores::open_in(data, data, Durability::Skip).expect("the stores");
+    let mut by_band: BTreeMap<String, [usize; 2]> = BTreeMap::new();
+    let (mut none, mut skipped) = (0usize, BTreeMap::<String, usize>::new());
+    for entry in stores.journal_read(lib, 1).expect("the journal") {
+        let entry = entry.expect("a record");
+        let record = Record::parse(&entry.bytes).expect("a record that reads");
+        let (person, faces, said) = match record.parsed_op().expect("an operation that reads") {
+            Some(Op::FaceAssign { person_id, faces }) => (Some(person_id), faces, Verdict::Assign),
+            Some(Op::FaceReject { person_id, faces }) => (Some(person_id), faces, Verdict::Reject),
+            Some(Op::FaceSkip { faces, value: true }) => (None, faces, Verdict::Reject),
+            _ => continue,
+        };
+        let before = replayed(data, lib, entry.seq - 1);
+        let mut photos = before.clone();
+        photos.decisions.extend(faces.iter().map(|f| FaceDecision {
+            face: f.clone(),
+            person_id: String::new(),
+            verdict: said,
+        }));
+        let here = of_decided_photos(detected, &photos);
+        let suggested = suggested_for(&here, &before, &p);
+        for f in &faces {
+            let Some((who, similarity)) = suggested.get(f) else {
+                none += 1;
+                continue;
+            };
+            let Some(person) = &person else {
+                *skipped.entry(band(*similarity)).or_default() += 1;
+                continue;
+            };
+            let right = (who == person) == (said == Verdict::Assign);
+            by_band.entry(band(*similarity)).or_default()[usize::from(!right)] += 1;
+        }
+    }
+    let rows: BTreeMap<String, Value> = by_band
+        .into_iter()
+        .map(|(b, [right, wrong])| (b, json!({ "right": right, "wrong": wrong })))
+        .collect();
+    json!({ "by_band": rows, "nobody_suggested": none, "skipped": skipped })
+}
+
+/// Each named face taken out in turn with the faces of its photo and those near-identical to it
+/// ([`Params::alike`]), and who is suggested for it then: by band, the right person or another.
+fn left_out(detected: &[Detected], decisions: &FaceDecisions, p: &Params) -> Value {
+    let here = of_decided_photos(detected, decisions);
+    let attached = attach(&here, decisions);
+    let named: Vec<(&FaceRef, &FaceDecision)> = attached
+        .decisions
+        .iter()
+        .filter(|(_, d)| d.verdict == Verdict::Assign)
+        .map(|(f, d)| (f, d))
+        .collect();
+    let vectors: HashMap<&FaceRef, &[f32]> = here.iter().map(|d| (&d.face, d.vector.as_slice())).collect();
+    let references: HashSet<&FaceRef> = named.iter().map(|(f, _)| *f).collect();
+    let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
+    let low = lowered(p);
+    let mut by_band: BTreeMap<String, [usize; 2]> = BTreeMap::new();
+    let mut per_person: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut none = 0usize;
+    for (face, decision) in &named {
+        *per_person.entry(&decision.person_id).or_default() += 1;
+        let mine = vectors[*face];
+        let mut without = decisions.clone();
+        let near: HashSet<&FaceRef> = named
+            .iter()
+            .filter(|(f, _)| f.asset == face.asset || dot(mine, vectors[*f]) >= p.alike)
+            .map(|(_, d)| &d.face)
+            .collect();
+        without.decisions.retain(|d| !near.contains(&d.face));
+        // The photo's other faces are not asked about: only this one.
+        let asked: Vec<Detected> = here
+            .iter()
+            .filter(|d| references.contains(&d.face) && (d.face.asset != face.asset || d.face == **face))
+            .cloned()
+            .collect();
+        match suggested_for(&asked, &without, &low).get(*face) {
+            Some((who, s)) => by_band.entry(band(*s)).or_default()[usize::from(*who != decision.person_id)] += 1,
+            None => none += 1,
+        }
+    }
+    let mut sizes: Vec<usize> = per_person.into_values().collect();
+    sizes.sort_unstable_by(|a, b| b.cmp(a));
+    let rows: BTreeMap<String, Value> = by_band
+        .into_iter()
+        .map(|(b, [right, wrong])| (b, json!({ "right": right, "wrong": wrong })))
+        .collect();
+    json!({ "named_per_person": sizes, "by_band": rows, "nobody_suggested": none })
 }
 
 fn ms(d: Duration) -> f64 {
