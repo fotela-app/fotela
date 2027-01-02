@@ -1,5 +1,5 @@
 // The faces of the photo in the viewer: the people named in it in the information card, boxes over it on request, and from the boxes
-// the same questions as the review ("Is this Mum?", "Who is this?") for whoever may answer them. Answers go through the
+// for whoever may answer: "Who is this?", "Is this Mum?" about one skipped, and "Not Mum" on a face that is hers. Answers go through the
 // outbox, and the asset's faces change on screen at once.
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -10,6 +10,7 @@ import { recordsOf, type Answer } from "../../faces/answers";
 import { FaceCrop } from "../../faces/FaceCrop";
 import { useOutbox } from "../../faces/outbox";
 import { PersonPicker } from "../../faces/PersonPicker";
+import { useTakenOut } from "../../faces/takenOut";
 import { t } from "../../i18n";
 import { Button, Dialog } from "../../ui";
 
@@ -19,9 +20,12 @@ export const chipList = "m-0 flex list-none flex-wrap gap-x-1.25 gap-y-5.5 p-0 p
 export const chipTarget = "group -my-2.75 inline-flex min-h-11 min-w-11 max-w-full items-center text-ink no-underline rail:pointer-fine:my-0 rail:pointer-fine:min-h-5.5 rail:pointer-fine:min-w-0";
 export const chip = "inline-flex min-h-5.5 min-w-0 items-center gap-1.5 rounded-[11px] bg-field px-2.25 break-words group-hover:underline";
 
-/** The faces a person is shown: a reader sees only the named ones, who may answer sees the questions too. */
+/** Somebody's face: named by someone, or matched by fotela. */
+const isTheirs = (face: AssetFace) => face.state === "assigned" || face.matched === true;
+
+/** The faces a person is shown: a reader sees only those that are somebody's, who may answer sees the questions too. */
 export function shownFaces(faces: readonly AssetFace[] | undefined, writer: boolean): AssetFace[] {
-  return (faces ?? []).filter((one) => one.state === "assigned" || (writer && (one.state === "suggested" || one.state === "unknown")));
+  return (faces ?? []).filter((one) => isTheirs(one) || (writer && (one.state === "suggested" || one.state === "unknown")));
 }
 
 const sameBox = (a: readonly number[], b: readonly number[]) => a.length === b.length && a.every((n, i) => n === b[i]);
@@ -50,15 +54,37 @@ function useAnswer(slug: string, asset: string) {
   };
 }
 
-/** What a face asks of who may answer: "Who is this?" for an unknown one, "Is this …?" for a suggestion. */
+/** What a face offers who may answer: "Not {name}" for somebody's, "Who is this?" for an unknown one, "Is this …?" for one skipped. */
 export function FaceQuestion({ slug, asset, face, onClose }: { slug: string; asset: string; face: AssetFace; onClose(): void }) {
   const answer = useAnswer(slug, asset);
+  const { takeOut } = useTakenOut();
   const people = usePersons(slug);
   const it = { asset, box: face.box };
   const give = (given: Answer) => {
     answer(face, given);
     onClose();
   };
+  if (isTheirs(face) && face.person_id !== undefined) {
+    const person = { id: face.person_id, name: face.name ?? "" };
+    return (
+      <Dialog title={person.name} onClose={onClose}>
+        <div className="mt-4 flex flex-col items-center gap-4">
+          <FaceCrop face={it} size={160} />
+          <div className="flex w-full flex-wrap justify-end gap-2">
+            <Button onClick={onClose}>{t("common.cancel")}</Button>
+            <Button
+              onClick={() => {
+                takeOut(slug, person, [{ asset, faces: [{ box: face.box, named: face.state === "assigned" }] }]);
+                onClose();
+              }}
+            >
+              {t("faces.notThem", { name: person.name })}
+            </Button>
+          </div>
+        </div>
+      </Dialog>
+    );
+  }
   if (face.state === "suggested" && face.person_id !== undefined) {
     const person_id = face.person_id;
     const name = face.name ?? "";
@@ -107,11 +133,11 @@ export function FaceQuestion({ slug, asset, face, onClose }: { slug: string; ass
 }
 
 /**
- * In the information card: the people named in the photo, each linked to their person. A face not named yet is asked
+ * In the information card: the people in the photo, each linked to their person. A face not named yet is asked
  * about from its box over the photo, not here; with none named there is no list.
  */
 export function NamedPeople({ slug, asset, faces }: { slug: string; asset: string; faces: readonly AssetFace[] }) {
-  const named = faces.filter((face) => face.state === "assigned" && face.person_id !== undefined);
+  const named = faces.filter((face) => isTheirs(face) && face.person_id !== undefined);
   if (named.length === 0) return null;
   return (
     <section aria-label={t("faces.viewerPeople")} className="flex min-w-0 flex-col gap-1.5">
@@ -138,16 +164,16 @@ export function NamedPeople({ slug, asset, faces }: { slug: string; asset: strin
   );
 }
 
-/** A box over each face, where it is in the photo as shown, with its name; a question opens its dialog. */
+/** A box over each face, where it is in the photo as shown, with its name; for who may answer, each opens its dialog. */
 export function FaceBoxes({ faces, writer, onAsk }: { faces: readonly AssetFace[]; writer: boolean; onAsk(face: AssetFace): void }) {
   return (
     <>
       {faces.map((face) => {
         const [x = 0, y = 0, w = 0, h = 0] = face.box;
         const place = { left: `${x / 100}%`, top: `${y / 100}%`, width: `${w / 100}%`, height: `${h / 100}%` };
-        const label = face.state === "assigned" ? (face.name ?? "") : face.state === "suggested" ? t("faces.suggestedFace", { name: face.name ?? "" }) : t("faces.unknownFace");
-        const asks = writer && face.state !== "assigned";
-        const edge = face.state === "assigned" ? "border-solid" : "border-dashed";
+        const theirs = isTheirs(face);
+        const label = theirs ? (face.name ?? "") : face.state === "suggested" ? t("faces.suggestedFace", { name: face.name ?? "" }) : t("faces.unknownFace");
+        const edge = theirs ? "border-solid" : "border-dashed";
         // A white line with a dark one round it: one of the two shows on any photo.
         const box = `absolute block rounded-md border-2 ${edge} border-on-badge ring-1 ring-badge`;
         const name = (
@@ -155,8 +181,8 @@ export function FaceBoxes({ faces, writer, onAsk }: { faces: readonly AssetFace[
             {label}
           </span>
         );
-        return asks ? (
-          <button key={face.box.join(",")} type="button" data-face={face.state} aria-label={face.state === "unknown" ? t("faces.nameFace") : t("faces.isThis", { name: face.name ?? "" })} onClick={() => onAsk(face)} style={place} className={`${box} cursor-pointer bg-transparent p-0`}>
+        return writer ? (
+          <button key={face.box.join(",")} type="button" data-face={face.state} aria-label={theirs ? (face.name ?? "") : face.state === "unknown" ? t("faces.nameFace") : t("faces.isThis", { name: face.name ?? "" })} onClick={() => onAsk(face)} style={place} className={`${box} cursor-pointer bg-transparent p-0`}>
             {name}
           </button>
         ) : (

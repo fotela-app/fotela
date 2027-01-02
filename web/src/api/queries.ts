@@ -62,6 +62,7 @@ import {
   shownAlbums,
   submitted,
   tags,
+  personPage,
   timelinePage,
   trashPage,
   waiting,
@@ -263,14 +264,14 @@ export function useTrash(slug: string, { enabled = true }: Options = {}) {
  * (`/api/v1/albums/{id}/assets`), never through a library route, and its query key starts `shared-collection`.
  * The slug given with it is ignored.
  */
-export type CollectionFilter = { album: string } | { tag: string } | { person: string } | { favorite: true } | { undated: true } | { shared: string };
+export type CollectionFilter = { album: string } | { tag: string } | { person: string; order?: "unsure" | undefined } | { favorite: true } | { undated: true } | { shared: string };
 
-/** The query string of a filter: "album=…", "tag=…", "person=…" (encodeURIComponent), "favorite=1", "undated=1". */
+/** The query string of a filter: "album=…", "tag=…", "person=…" (encodeURIComponent; with `order`, the photos fotela is least sure of first), "favorite=1", "undated=1". */
 export function filterQuery(filter: CollectionFilter): string {
   if ("shared" in filter) return "";
   if ("album" in filter) return `album=${enc(filter.album)}`;
   if ("tag" in filter) return `tag=${enc(filter.tag)}`;
-  if ("person" in filter) return `person=${enc(filter.person)}`;
+  if ("person" in filter) return `person=${enc(filter.person)}${filter.order === undefined ? "" : `&order=${filter.order}`}`;
   if ("favorite" in filter) return "favorite=1";
   return "undated=1";
 }
@@ -280,7 +281,7 @@ export function filterKey(filter: CollectionFilter): string[] {
   if ("shared" in filter) return ["shared", filter.shared];
   if ("album" in filter) return ["album", filter.album];
   if ("tag" in filter) return ["tag", filter.tag];
-  if ("person" in filter) return ["person", filter.person];
+  if ("person" in filter) return ["person", filter.person, ...(filter.order === undefined ? [] : [filter.order])];
   if ("favorite" in filter) return ["favorite"];
   return ["undated"];
 }
@@ -424,10 +425,10 @@ export function useCollection(slug: string, filter: CollectionFilter, { enabled 
     queryKey: "shared" in filter ? ["shared-collection", filter.shared] : ["collection", slug, ...filterKey(filter)],
     enabled,
     initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam }) => {
+    queryFn: ({ pageParam }): Promise<TimelinePage> => {
       const after = pageParam === undefined ? "" : `&after=${enc(pageParam)}`;
       if ("shared" in filter) return getJson(`/api/v1/albums/${enc(filter.shared)}/assets?limit=240${after}`, timelinePage);
-      return getJson(`/api/v1/libraries/${enc(slug)}/assets?${filterQuery(filter)}&limit=240${after}`, timelinePage);
+      return getJson(`/api/v1/libraries/${enc(slug)}/assets?${filterQuery(filter)}&limit=240${after}`, "person" in filter ? personPage : timelinePage);
     },
     getNextPageParam: (page) => (page.more ? page.next : undefined),
   });

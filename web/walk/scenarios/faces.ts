@@ -254,16 +254,15 @@ export async function faces(report: Report, ctx: Ctx): Promise<void> {
         },
       ],
       [
-        "The other photo of her is asked about, answered with Y (the answer lost once and resent), undone with Z and answered again",
+        "The other photo of her is hers without a question; said not to be (the answer lost once and resent) it leaves her page, and Undo brings it back",
         async () => {
-          await until(
-            "the 2018 photo to be suggested as her",
-            async () => {
-              const queue = succeeded(await anna.get(`/api/v1/libraries/${SLUG}/faces/queue?limit=50`), "queue") as shapes.FaceQueue;
-              return queue.suggestions.some((one) => one.person_id === sunita && one.faces.some((face) => face.asset === later.item.id)) ? true : undefined;
-            },
-            60000,
-          );
+          const tile = page.locator(`[data-asset="${later.item.id}"]`);
+          const stateOfLater = async () => ((await assetOf(anna, later.item.id)).faces ?? [])[0];
+          await until("the 2018 photo to be matched to her", async () => ((await stateOfLater())?.matched === true ? true : undefined), 60000);
+          const queue = succeeded(await anna.get(`/api/v1/libraries/${SLUG}/faces/queue?limit=50`), "queue") as shapes.FaceQueue;
+          expectShape("queue", shapes.faceQueue, queue);
+          if (queue.suggestions.length > 0) throw new Error(`asked about a face that matches: ${JSON.stringify(queue.suggestions)}`);
+          expectShape("a person's photos", shapes.personPage, succeeded(await anna.get(`/api/v1/libraries/${SLUG}/assets?person=${sunita}&limit=50`), "a person's photos"));
           const sent: { op_id: string; op: string }[] = [];
           const answered: { op_id: string; duplicate: boolean }[] = [];
           let lost = false;
@@ -282,40 +281,28 @@ export async function faces(report: Report, ctx: Ctx): Promise<void> {
               answered.push((await response.json()) as { op_id: string; duplicate: boolean });
             }
           });
-          const stateOfLater = async () => ((await assetOf(anna, later.item.id)).faces ?? [])[0];
           await quiet(page);
-          await page.goto(`${server.url}/faces/${SLUG}`);
-          const question = page.getByText(say(facesWords.isThis, { name: NAME }), { exact: true });
-          await question.waitFor();
-          await page.keyboard.press("y");
-          await until("the face to be hers", async () => ((await stateOfLater())?.state === "assigned" ? true : undefined));
+          await page.goto(`${server.url}/people/${SLUG}/${sunita}`);
+          await tile.waitFor();
+          await tile.focus();
+          await page.keyboard.press("x");
+          await page.getByRole("button", { name: say(facesWords.notThem, { name: NAME }) }).click();
+          await tile.waitFor({ state: "detached" });
+          await until("the face to be nobody's", async () => ((await stateOfLater())?.state === "unknown" ? true : undefined));
           await until("the answer to be resent", () => (answered.length >= 1 ? true : undefined), 10000);
-          await page.keyboard.press("z");
-          await question.waitFor();
-          await until("the answer to be undone", async () => ((await stateOfLater())?.state === "assigned" ? undefined : true));
-          await page.keyboard.press("y");
-          await until("the face to be hers again", async () => ((await stateOfLater())?.state === "assigned" ? true : undefined));
-          await until("every answer to be answered", () => (answered.length >= 3 ? true : undefined), 10000);
-          const ops = sent.map((one) => `${one.op}:${one.op_id}`);
-          const [first, again, undo, last] = sent;
-          if (sent.length !== 4 || first?.op !== "face.assign" || again?.op_id !== first.op_id || undo?.op !== "face.clear" || last?.op !== "face.assign") {
-            throw new Error(`the page sent ${ops.join(", ")}`);
+          await page.getByRole("button", { name: facesWords.undo, exact: true }).click();
+          await tile.waitFor();
+          await until("the face to be hers again", async () => ((await stateOfLater())?.matched === true ? true : undefined));
+          await until("every answer to be answered", () => (answered.length >= 2 ? true : undefined), 10000);
+          const [first, again, undo] = sent;
+          if (sent.length !== 3 || first?.op !== "face.reject" || again?.op_id !== first.op_id || undo?.op !== "face.clear") {
+            throw new Error(`the page sent ${sent.map((one) => `${one.op}:${one.op_id}`).join(", ")}`);
           }
-          if (new Set([first.op_id, undo.op_id, last.op_id]).size !== 3) throw new Error(`answers share an op_id: ${ops.join(", ")}`);
           if (answered[0]?.duplicate !== true) throw new Error(`the resent answer was not taken as one already recorded: ${JSON.stringify(answered)}`);
           await page.unroute(`**/api/v1/libraries/${SLUG}/ops`);
           // The lost answer, once as a failed request and once in the console, is the one thing that went wrong.
           const expected = [`failed request: /api/v1/libraries/${SLUG}/ops: net::ERR_FAILED`, "console error: Failed to load resource: net::ERR_FAILED"];
-          // And it may be given up once: her cover, which is the 2018 face while it is hers, as Z shows the question
-          // again with the people read before it, and then her cover changes back with the people read after it. Seen
-          // on 2026-12-07 at commit fac04e3 as well as after it (1 run of 3, and 4 of 6).
-          const coverGivenUp = `failed request: /t/${later.item.id}/face: net::ERR_ABORTED`;
-          let givenUp = false;
           const left = page.recorder.unexpected(designed).filter((line) => {
-            if (line === coverGivenUp && !givenUp) {
-              givenUp = true;
-              return false;
-            }
             const at = expected.indexOf(line);
             if (at < 0) return true;
             expected[at] = "";
@@ -325,7 +312,21 @@ export async function faces(report: Report, ctx: Ctx): Promise<void> {
         },
       ],
       [
-        "Skipped with S, the question is saved: after a reload it is asked in the Skipped tab, and answered there every tab reads 0",
+        "With the least sure first, the matched photo comes before the one she was named on, under no dates",
+        async () => {
+          page.recorder.clear();
+          await page.getByRole("button", { name: facesWords.personMenu }).click();
+          await page.getByRole("menuitemcheckbox", { name: facesWords.leastSure }).click();
+          await page.waitForURL(/order=unsure/);
+          const order = () => page.locator("main [data-asset]").evaluateAll((all) => all.map((one) => (one as HTMLElement).dataset["asset"]));
+          await until("the order to change", async () => ((await order()).join() === [later.item.id, williams.item.id].join() ? true : undefined));
+          if ((await page.locator("main h2 time").count()) > 0) throw new Error("there are dates over an order that is not theirs");
+          await quiet(page);
+          page.expectClean(designed);
+        },
+      ],
+      [
+        "A face skipped is asked in the Skipped tab, and answered there every tab reads 0",
         async () => {
           page.recorder.clear();
           const queueOf = async () => {
@@ -334,30 +335,24 @@ export async function faces(report: Report, ctx: Ctx): Promise<void> {
             return queue;
           };
           const hers = (list: shapes.FaceQueue["suggestions"]) => list.some((one) => one.person_id === sunita && one.faces.some((face) => face.asset === later.item.id));
-          // Her 2018 face taken back through the route, to be asked about again.
+          // Her 2018 face skipped through the route: an app from before these matches asks about it, and may.
           const shown = ((await assetOf(anna, later.item.id)).faces ?? [])[0];
           if (shown === undefined) throw new Error("the 2018 photo has no face");
-          const clear = { op_id: ulid(), op: "face.clear", args: { person_id: sunita, faces: [{ asset: later.item.id, box: shown.box }] } };
-          succeeded(await anna.post(`/api/v1/libraries/${SLUG}/ops`, clear), "face.clear");
-          await until("the 2018 photo to be suggested as her again", async () => (hers((await queueOf()).suggestions) ? true : undefined), 60000);
+          const skip = { op_id: ulid(), op: "face.skip", args: { faces: [{ asset: later.item.id, box: shown.box }], value: true } };
+          succeeded(await anna.post(`/api/v1/libraries/${SLUG}/ops`, skip), "face.skip");
+          await until("the 2018 photo to be among the skipped", async () => (hers((await queueOf()).skipped.suggestions) ? true : undefined), 60000);
           await quiet(page);
           await page.goto(`${server.url}/faces/${SLUG}`);
-          const question = page.getByText(say(facesWords.isThis, { name: NAME }), { exact: true });
-          await question.waitFor();
-          await page.keyboard.press("s");
-          await until("the skip to be saved", async () => (hers((await queueOf()).skipped.suggestions) ? true : undefined), 10000);
-          await quiet(page);
-          await page.reload();
           // The tab's name and its count, which a browser may say with a space between them.
           await page.getByRole("button", { name: new RegExp(`^${facesWords.tabSkipped}\\s*1$`) }).click();
-          await question.waitFor();
+          await page.getByText(say(facesWords.isThis, { name: NAME }), { exact: true }).waitFor();
           await page.keyboard.press("y");
-          await until("the face to be hers again", async () => ((((await assetOf(anna, later.item.id)).faces ?? [])[0]?.state === "assigned") ? true : undefined));
+          await until("the face to be hers", async () => ((((await assetOf(anna, later.item.id)).faces ?? [])[0]?.state === "assigned") ? true : undefined));
           await page.getByText(facesWords.finished, { exact: true }).waitFor();
           const tabs = await page.locator("main button[aria-pressed]").allTextContents();
-          if (tabs.length < 4 || tabs.some((one) => !one.endsWith("0"))) throw new Error(`the tabs read ${tabs.join(", ")}`);
-          report.exercised(`skipped, reloaded, answered in the Skipped tab: ${tabs.join(", ")}`);
-          // Her cover changes with the answer, and the one shown with the question may be given up (as above).
+          if (tabs.length < 3 || tabs.some((one) => !one.endsWith("0"))) throw new Error(`the tabs read ${tabs.join(", ")}`);
+          report.exercised(`skipped, answered in the Skipped tab: ${tabs.join(", ")}`);
+          // Her cover changes with the answer, and the one shown with the question may be given up.
           const left = page.recorder.unexpected(designed).filter((line) => line !== `failed request: /t/${later.item.id}/face: net::ERR_ABORTED`);
           if (left.length > 0) throw new Error(`${left.length} thing(s) went wrong:\n  ${left.join("\n  ")}`);
         },

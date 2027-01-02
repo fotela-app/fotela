@@ -77,6 +77,16 @@ impl IndexReader {
         Ok(index::face_decisions(self.index.conn(), lib)?)
     }
 
+    /// Every face stored as matched to a person of the library.
+    pub fn face_matches(&self, lib: &LibraryId) -> Result<Vec<index::FaceMatch>> {
+        Ok(index::face_matches(self.index.conn(), lib)?)
+    }
+
+    /// Whether any is.
+    pub fn has_face_matches(&self, lib: &LibraryId) -> Result<bool> {
+        Ok(index::has_face_matches(self.index.conn(), lib)?)
+    }
+
     /// At most `limit` positions to look up in the file `file`, of the assets after `after`.
     pub fn positions_to_look(&self, looked: Looked, file: &str, after: &str, limit: u32) -> Result<Vec<Position>> {
         Ok(index::positions_to_look(self.index.conn(), looked, file, after, limit)?)
@@ -208,6 +218,23 @@ pub struct TimelineItem {
     /// recorded orientation or the way thumbnails are made does, and never
     /// otherwise, so an address carrying it can be cached forever.
     pub version: String,
+}
+
+/// A photo of a person.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct PersonItem {
+    #[serde(flatten)]
+    pub item: TimelineItem,
+    /// Their faces on it, which `face.reject` takes out: nearly always one. Not
+    /// `faces`, which a photo's detail has and which are everybody's.
+    pub person_faces: Vec<index::PersonFace>,
+}
+
+/// A page of a person's photos.
+#[derive(Debug)]
+pub struct PersonPage {
+    pub items: Vec<PersonItem>,
+    pub next: Option<String>,
 }
 
 /// One of an asset's files, the primary unless another role was asked for,
@@ -386,6 +413,20 @@ fn parse_month_cursor(s: &str, month: &str) -> Result<index::MonthCursor> {
     }
     Ok(index::MonthCursor {
         captured_local: at.to_owned(),
+        asset_id: id.to_owned(),
+    })
+}
+
+/// `s.<rank>.<asset_id>`, of a person's photos with the least sure first.
+fn parse_unsure_cursor(s: &str) -> Result<index::UnsureCursor> {
+    let bad = || Error::Rejected(format!("{s:?} is not a cursor of this order"));
+    let rest = s.strip_prefix("s.").ok_or_else(bad)?;
+    let (rank, id) = rest.split_once('.').ok_or_else(bad)?;
+    if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err(bad());
+    }
+    Ok(index::UnsureCursor {
+        rank: rank.parse().map_err(|_| bad())?,
         asset_id: id.to_owned(),
     })
 }
@@ -697,6 +738,55 @@ impl Viewer {
     pub fn collection(&self, slug: &str, which: &Collection, after: Option<&str>, limit: u32) -> Result<Option<TimelinePage>> {
         let lib = &self.library(slug)?;
         self.collection_in(lib, which, after, limit)
+    }
+
+    /// One page of the photos of a person of `slug`, each with the faces on it that are theirs: in
+    /// the order of [`Viewer::collection`], or with `unsure` those matched with the least similarity
+    /// first and those somebody named last. `None` for a person the library does not have.
+    pub fn person_photos(
+        &self,
+        slug: &str,
+        person_id: &str,
+        unsure: bool,
+        after: Option<&str>,
+        limit: u32,
+    ) -> Result<Option<PersonPage>> {
+        let lib = &self.library(slug)?;
+        let which = Collection::Person(person_id.to_owned());
+        let page = if unsure {
+            let after = after.map(parse_unsure_cursor).transpose()?;
+            let limit = limit.clamp(1, MAX_PAGE);
+            if !self.has_collection(lib, &which)? {
+                return Ok(None);
+            }
+            let mut rows =
+                index::person_unsure_first(self.index.lock().unwrap().conn(), lib, person_id, after.as_ref(), limit + 1)?;
+            let more = rows.len() > limit as usize;
+            rows.truncate(limit as usize);
+            let next = rows
+                .last()
+                .filter(|_| more)
+                .map(|(_, c)| format!("s.{}.{}", c.rank, c.asset_id));
+            Some(TimelinePage {
+                items: rows.into_iter().map(|(row, _)| item_of(row)).collect(),
+                next,
+            })
+        } else {
+            self.collection_in(lib, &which, after, limit)?
+        };
+        let Some(TimelinePage { items, next }) = page else {
+            return Ok(None);
+        };
+        let ids: Vec<String> = items.iter().map(|i| i.id.clone()).collect();
+        let mut faces = index::person_faces_on(self.index.lock().unwrap().conn(), person_id, &ids)?;
+        let items = items
+            .into_iter()
+            .map(|item| PersonItem {
+                person_faces: faces.remove(&item.id).unwrap_or_default(),
+                item,
+            })
+            .collect();
+        Ok(Some(PersonPage { items, next }))
     }
 
     fn collection_in(

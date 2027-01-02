@@ -7,6 +7,7 @@ use crate::lease::PreviousIndex;
 use crate::rebuild::{self, PurgeFiles};
 use crate::{Env, Error, Looked, Marked, Placed, Position, Result, io_err};
 use fotela_index::{self as index, Index, IndexFile};
+use fotela_protocol::journal::FaceRef;
 use fotela_protocol::{FORMAT_VERSION, InstanceDoc, InstanceId, LibraryDoc, LibraryId, Locator, Mode, Slug};
 use fotela_store::lock_state::{cache_epoch_path, data_epoch_path, lease_epoch_path, read_epoch, record_epoch};
 use fotela_store::s3::{Access, Client, Patience};
@@ -943,6 +944,20 @@ impl Instance {
     pub fn looked_clear(&self, looked: Looked, limit: u32) -> Result<usize> {
         self.changeable()?;
         Ok(self.index().tx(|conn| index::clear_looked(conn, looked, limit))?)
+    }
+
+    /// Stores the faces matched to people of the library, and removes the matches of the faces `gone`.
+    /// Also while look only, as finding faces goes on then: without them a matched face would be on
+    /// nobody's page and among no questions after the index was built again.
+    pub fn face_matches_put(&self, lib: &LibraryId, gone: &[FaceRef], found: &[index::FaceMatch]) -> Result<()> {
+        self.writable()?;
+        Ok(self.index().tx(|conn| index::put_face_matches(conn, lib, gone, found))?)
+    }
+
+    /// Removes every match stored for the library; how many there were.
+    pub fn face_matches_clear(&self, lib: &LibraryId) -> Result<usize> {
+        self.writable()?;
+        Ok(self.index().tx(|conn| index::clear_face_matches(conn, lib))?)
     }
 
     /// What recovery did while this instance was opened.

@@ -13,9 +13,9 @@ use std::collections::{HashMap, HashSet};
 pub struct Person {
     pub person_id: String,
     pub name: String,
-    /// Faces assigned to them on assets not in the trash.
+    /// Their faces on assets not in the trash, named by someone or matched.
     pub faces: u64,
-    /// Their largest such face; absent when they have none.
+    /// The largest of those someone named; absent when they have none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cover: Option<FaceRef>,
     /// The family member they are (`person.link`); how it is shown is the server's.
@@ -45,6 +45,10 @@ pub struct ShownFace {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub state: FaceState,
+    /// Matched to the person, and theirs until someone says otherwise. Its state is
+    /// [`FaceState::Suggested`], which apps from before know.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub matched: bool,
 }
 
 impl Viewer {
@@ -94,9 +98,11 @@ impl Viewer {
             .into_iter()
             .map(|p| (p.person_id, p.name))
             .collect();
+        let matched = index::matched_on(conn, asset_id)?.into_iter().collect();
         Ok(Some(AssetFaces {
             library,
             recorded,
+            matched,
             names,
         }))
     }
@@ -128,6 +134,8 @@ pub struct AssetFaces {
     pub library: LibraryId,
     /// The decisions about this asset's faces.
     pub recorded: FaceDecisions,
+    /// The person each of its faces is matched to, where no decision says otherwise.
+    pub matched: HashMap<FaceBox, String>,
     /// The names of the library's people, by id.
     pub names: HashMap<String, String>,
 }
@@ -135,18 +143,21 @@ pub struct AssetFaces {
 /// The faces of `asset` to show: each face found on it (`found`, each with
 /// whether it can be seen clearly enough to ask about, [`Params::unclear`];
 /// `None` when it has not been looked at), with the person it was assigned
-/// to, or else the person the latest proposal suggests for it (`suggested`),
+/// to, or else the one it is `matched` to, or else the person the latest
+/// proposal suggests for it (`suggested`) unless that was said not to be them,
 /// or else as unknown. An ignored face is left out, and so is a face nobody
 /// decided about that is not clear (the proposal's own bar): someone far away
 /// in the background is not offered to be named. A face somebody decided
 /// about is always shown. An assignment that lands on no face found is shown
-/// at its recorded box: it still says who is in the photo.
+/// at its recorded box: it still says who is in the photo. So is a match, on a
+/// photo not looked at under the model in use.
 ///
 /// [`Params::unclear`]: super::Params::unclear
 pub fn shown_faces(
     asset: &str,
     found: Option<&[(FaceBox, bool)]>,
     recorded: &FaceDecisions,
+    matched: &HashMap<FaceBox, String>,
     suggested: impl Fn(&FaceBox) -> Option<String>,
     names: &HashMap<String, String>,
 ) -> Vec<ShownFace> {
@@ -179,12 +190,23 @@ pub fn shown_faces(
         .filter(|(_, d)| d.verdict == Verdict::Assign)
         .map(|(f, d)| (f.face_box, d.person_id.as_str()))
         .collect();
+    let rejected: HashSet<(FaceBox, &str)> = attached
+        .decisions
+        .iter()
+        .filter(|(_, d)| d.verdict == Verdict::Reject)
+        .map(|(f, d)| (f.face_box, d.person_id.as_str()))
+        .collect();
     let decided: HashSet<FaceBox> = attached.decisions.iter().map(|(f, _)| f.face_box).collect();
     let named = |person: &str, face_box: FaceBox, state: FaceState| ShownFace {
         face_box,
         person_id: Some(person.to_owned()),
         name: names.get(person).cloned(),
         state,
+        matched: false,
+    };
+    let is_matched = |person: &str, face_box: FaceBox| ShownFace {
+        matched: true,
+        ..named(person, face_box, FaceState::Suggested)
     };
     let mut out = Vec::new();
     for d in &detected {
@@ -194,7 +216,9 @@ pub fn shown_faces(
         }
         if let Some(person) = assigned.get(&b) {
             out.push(named(person, b, FaceState::Assigned));
-        } else if let Some(person) = suggested(&b) {
+        } else if let Some(person) = matched.get(&b) {
+            out.push(is_matched(person, b));
+        } else if let Some(person) = suggested(&b).filter(|p| !rejected.contains(&(b, p.as_str()))) {
             out.push(named(&person, b, FaceState::Suggested));
         } else if clear.contains(&b) || decided.contains(&b) {
             out.push(ShownFace {
@@ -202,8 +226,12 @@ pub fn shown_faces(
                 person_id: None,
                 name: None,
                 state: FaceState::Unknown,
+                matched: false,
             });
         }
+    }
+    if found.is_none() {
+        out.extend(matched.iter().map(|(b, person)| is_matched(person, *b)));
     }
     for d in &attached.unmatched.decisions {
         if d.verdict == Verdict::Assign {
@@ -280,7 +308,7 @@ mod tests {
         };
         let names = HashMap::from([("mum".to_owned(), "Mum".to_owned()), ("dad".to_owned(), "Dad".to_owned())]);
         let suggested = |b: &FaceBox| (*b == bx(2000)).then(|| "mum".to_owned());
-        let shown = shown_faces("a", Some(&found), &recorded, suggested, &names);
+        let shown = shown_faces("a", Some(&found), &recorded, &HashMap::new(), suggested, &names);
         let states: Vec<(u16, Option<&str>, FaceState)> = shown
             .iter()
             .map(|f| (<[u16; 4]>::from(f.face_box)[0], f.name.as_deref(), f.state))
@@ -292,6 +320,37 @@ mod tests {
                 (2000, Some("Mum"), FaceState::Suggested),
                 (4000, Some("Dad"), FaceState::Assigned),
             ]
+        );
+    }
+
+    #[test]
+    fn a_matched_face_says_so_in_a_state_apps_from_before_know_and_a_person_said_no_to_is_not_suggested() {
+        let recorded = FaceDecisions {
+            decisions: vec![decision(bx(2000), "dad", Verdict::Reject)],
+            ..FaceDecisions::default()
+        };
+        let matched = HashMap::from([(bx(0), "mum".to_owned())]);
+        let found = [(bx(0), true), (bx(2000), true)];
+        let shown = shown_faces(
+            "a",
+            Some(&found),
+            &recorded,
+            &matched,
+            |_| Some("dad".to_owned()),
+            &HashMap::new(),
+        );
+        let said: Vec<_> = shown.iter().map(|f| (f.person_id.as_deref(), f.state, f.matched)).collect();
+        assert_eq!(
+            said,
+            [(Some("mum"), FaceState::Suggested, true), (None, FaceState::Unknown, false)]
+        );
+        // Not looked at under the model in use: it is still her.
+        let shown = shown_faces("a", None, &recorded, &matched, |_| None, &HashMap::new());
+        assert_eq!((shown.len(), shown[0].matched), (1, true));
+        let json = serde_json::to_value(&shown[0]).unwrap();
+        assert_eq!(
+            (json["state"].as_str(), json["matched"].as_bool()),
+            (Some("suggested"), Some(true))
         );
     }
 
@@ -321,7 +380,7 @@ mod tests {
             ignored: Vec::new(),
             skipped: Vec::new(),
         };
-        let shown = shown_faces("a", None, &recorded, |_| None, &HashMap::new());
+        let shown = shown_faces("a", None, &recorded, &HashMap::new(), |_| None, &HashMap::new());
         assert_eq!(shown.len(), 1);
         assert_eq!((shown[0].face_box, shown[0].state), (bx(0), FaceState::Assigned));
         assert_eq!(shown[0].person_id.as_deref(), Some("mum"));

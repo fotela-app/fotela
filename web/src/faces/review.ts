@@ -5,13 +5,13 @@ import type { FaceQueue } from "../api/shapes";
 import { faceKey, type Answer, type Face } from "./answers";
 
 /**
- * The lists of questions, each a tab: "Is this …?", "Who is this?" about a group of many photos, and about a group of
- * a few (mostly strangers); and the questions skipped, of either kind, asked apart. Each question carries the list it is
+ * The lists of questions, each a tab: "Who is this?" about a group of many photos, and about a group of a few (mostly
+ * strangers); and the questions skipped, asked apart: "Is this …?" about a face that matches a person, and groups. Each question carries the list it is
  * in.
  */
-export type Kind = "suggestions" | "groups" | "few" | "skipped";
+export type Kind = "groups" | "few" | "skipped";
 /** "Is this Mum?" about `face`, and the faces near-identical to it (`alike`) that the same answer answers. */
-export type Suggestion = { kind: "suggestion"; mode: "suggestions" | "skipped"; key: string; person_id: string; name: string; face: Face; alike: Face[] };
+export type Suggestion = { kind: "suggestion"; mode: "skipped"; key: string; person_id: string; name: string; face: Face; alike: Face[] };
 export type Group = { kind: "group"; mode: "groups" | "few" | "skipped"; key: string; group_id: string; faces: Face[]; size: number };
 export type Question = Suggestion | Group;
 export type Unmatched = { key: string; person_id: string; verdict: string; face: Face };
@@ -21,7 +21,7 @@ export type Mode = Kind | "unmatched";
 
 const faceMark = (face: Face) => `f:${faceKey(face)}`;
 // A question's key names its list too: a face skipped in one list is asked in another, as another question.
-const suggestionKey = (mode: Suggestion["mode"], face: Face) => `${mode}|${faceMark(face)}`;
+const suggestionKey = (face: Face) => `skipped|${faceMark(face)}`;
 const groupKey = (mode: Group["mode"], id: string) => `${mode}|g:${id}`;
 
 /** Whether a question is still to be answered here: neither it nor (for a suggestion) its face was answered. */
@@ -65,17 +65,15 @@ export function questionsOf(queue: FaceQueue | undefined, mode: Kind, hidden: Re
   const mine = back.filter((one) => one.mode === mode);
   const elsewhere = back.filter((one) => one.mode !== mode && isOpen(one, hidden)).flatMap(facesOf).map(faceMark);
   const listedHidden = elsewhere.length === 0 ? hidden : new Set([...hidden, ...elsewhere]);
-  if (mode === "suggestions") return suggestionsOf(queue?.suggestions, mode, hidden, listedHidden, mine);
   if (mode !== "skipped") return groupsOf(queue?.[mode], mode, hidden, listedHidden, mine);
   return [
-    ...suggestionsOf(queue?.skipped.suggestions, mode, hidden, listedHidden, mine),
+    ...suggestionsOf(queue?.skipped.suggestions, hidden, listedHidden, mine),
     ...groupsOf(queue?.skipped.groups, mode, hidden, listedHidden, mine),
   ];
 }
 
 function suggestionsOf(
   listed: FaceQueue["suggestions"] | undefined,
-  mode: Suggestion["mode"],
   hidden: ReadonlySet<string>,
   listedHidden: ReadonlySet<string>,
   back: readonly Question[],
@@ -84,9 +82,9 @@ function suggestionsOf(
   const fresh = (listed ?? []).flatMap((person) =>
     person.faces.flatMap((one) => {
       const face = { asset: one.asset, box: one.box };
-      const key = suggestionKey(mode, face);
+      const key = suggestionKey(face);
       const alike = one.alike.filter((other) => !listedHidden.has(faceMark(other)));
-      return listedHidden.has(key) || listedHidden.has(faceMark(face)) ? [] : [{ kind: "suggestion" as const, mode, key, person_id: person.person_id, name: person.name, face, alike }];
+      return listedHidden.has(key) || listedHidden.has(faceMark(face)) ? [] : [{ kind: "suggestion" as const, mode: "skipped" as const, key, person_id: person.person_id, name: person.name, face, alike }];
     }),
   );
   return withBack(again, fresh);

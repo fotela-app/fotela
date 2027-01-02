@@ -64,7 +64,7 @@ binary_id(/^fotela-(media|worker)($|::)/)
 # then single tests of files whose others look at something that is the same in
 # both kinds (config.toml, sockets, permissions, restic's own folder). Left out as
 # well are files whose tests choose the kind themselves or have no data directory
-# (`encrypted`, `encrypted_backup`, `lease`, `cache`, `faces` but for one test): the
+# (`encrypted`, `encrypted_backup`, `lease`, `cache`, `faces` but for two tests): the
 # first run did those already. A new file or test that reads or writes the data directory in a way
 # of its own belongs here; one of a named file that cannot hold there is named
 # among the exceptions. The tests of the backup need restic, as everywhere
@@ -84,6 +84,7 @@ default-filter = """
       | test(=backup_routes::a_folder_is_set_a_backup_made_and_shown_and_the_backup_password_is_in_no_answer_and_no_output)
       | test(=backup_routes::setting_the_same_folder_again_keeps_its_password_and_another_folder_never_gets_it)
       | test(=faces::a_downloaded_model_is_used_after_a_restart_by_the_server_and_the_command_line_and_deleting_it_keeps_names)
+      | test(=faces::matches_are_there_at_once_after_a_restart_come_back_in_a_rebuilt_index_and_go_with_their_person)
       | test(=guest_door::with_a_share_address_the_guest_flow_works_there_and_the_collect_routes_name_the_share_origin)
       | test(=listen_setting::listen_set_saves_where_serve_listens_from_its_next_start_and_show_says_so)
       | test(=moving_routes::an_import_cut_short_by_a_restart_goes_on_by_itself_and_brings_each_photo_once)

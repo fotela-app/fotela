@@ -19,10 +19,12 @@ public-domain photographs. SFace, the default, must pass for faces to be offered
 is offered as well when its file is there and it passes. `FOTELA_TEST_FACES=included=works` makes
 the face tests fail when the helper or either model is missing.
 
-Recognition proposes and a person decides (OpenSpec `face-clustering`). What a person decides
-(who a face is, that a face is not one, a person's name) is in the journal; what the detector found
-is a cache under `derived/`, made again when it is gone; the proposal of who may be who is in
-memory only. Below: the helper, the faces kept for each photo, the worker in `serve`, the routes
+A person makes and names people, by answering "Who is this?" (OpenSpec `face-clustering`); which
+other photos they are in is [matched without asking](#matches), and a wrong one is taken out on
+their page (OpenSpec `recognise-without-asking`, 2027-01-01; before, every match was a question,
+"Is this …?"). What a person decides (who a face is or is not, that a face is not one, a person's
+name) is in the journal; what the detector found is a cache under `derived/`, made again when it is
+gone; the matches are a cache in the index; the rest of the proposal is in memory only. Below: the helper, the faces kept for each photo, the worker in `serve`, the routes
 and `fotela faces`. Grouping faces and the decisions' rules are in `fotela-core/src/faces/`
 (`attach`, `propose`); the index's tables in [the index](index.md); the page in
 [the web page](web-page.md) §32.10.
@@ -154,8 +156,8 @@ lack their faces and keeps what comes back; the rest is the same.
 
 `crates/fotela/src/faces.rs`. One thread, `faces`, neither the writer thread nor a job of the
 administrator's desk, with a read-only connection to the index of its own
-(`Viewer::reader`): it writes nothing but entries under `derived/`, and never the journal or the
-index.
+(`Viewer::reader`): it writes entries under `derived/` and, through the writer thread, the
+[matches](#matches) in the index, and never the journal.
 
 - **The check** runs on that thread once the server answers (about 0.8 s; a second after start
   with a release build). Until it ends, a model counts as available when its files are there.
@@ -227,6 +229,56 @@ index.
   version, and the decisions land on what it finds (`attach`: the box that overlaps a recorded one
   enough, else "unmatched"); the entries of the old version stay until `fotela faces clear`.
 
+## Matches
+
+A face the proposal suggests for a named person counts as theirs, without a question, until
+somebody says otherwise: in their photos and the ids of them, in their count, and in search by
+person. The rule is the proposal's own and was not loosened (`Params::suggest`, 0.50, and
+`suggest_margin`, 0.05 better than for anyone else; one face of a person per photo; never against a
+decision). Why: a group shows at most 24 faces and a name goes to those, so the rest of a group of
+thousands came back one question at a time.
+
+- **Derived, never recorded.** `matches` (`fotela-core/src/faces/matched.rs`) takes them from the
+  proposal, less the faces somebody skipped. They are in the index table `face_match`
+  ([the index](index.md)), and never in the journal: recorded as `face.assign` they would be
+  references, one wrong match would bring in the next, and nobody could tell them from what a
+  person said. Only faces people named are what others are compared with.
+- **Written by the faces worker** after each proposal (`Library::keep_matches`), before what the
+  routes read is published: only the difference to what is stored, 2,000 at a time, each in a short
+  `Writer::run` closure. A similarity that moved by less than 0.01 is left. A rebuilt index gets its
+  matches back with the first proposal; one that cannot be written is
+  tried again a minute later. They are written while the server is look only too, as finding faces
+  goes on then. With no helper or model nothing is compared, and the matches stored stay. Turning faces off removes the library's.
+- **What is kept though the proposal no longer has it**: the match of a photo not looked at yet
+  under another model, so that nobody leaves a person's page while it is being looked at, and the
+  match of a face with a decision of its own, which counts for nothing meanwhile.
+- **A decision counts at once.** The view `face_person` leaves out a match whose face is somebody's,
+  was said not to be this person's, is ignored or skipped, or whose person has another face on the
+  photo. So an answer needs no new proposal, and one taken back gives the match back at once.
+- **"Not {name}" is `face.reject`**, for a matched and for a named face; `face.clear` would let it
+  match again. Taking it back is `face.clear` for a match and `face.assign` for a named face, which
+  is why a person's photos say which each face is (`person_faces`, `named`).
+- **Only named faces**: a person's cover, a member's picture, the named faces beside similar photos.
+
+**Measured** on a copy of one real library (EdgeFace; 15,582 photos looked at, 7 people, 255 faces
+named), 2027-01-01, with `face_proposal --answers` (below). Of the faces suggested at 0.50 or more
+that had been answered, 159 answers were right and none wrong. Each of the 255 named faces left
+out in turn and compared with the others was suggested for its own person, at 0.50 or more, and
+none for another. 4,751 faces were waiting as questions, 3,696 of them under 0.70. What this does not
+show: the most similar faces had been answered first, so the low ones are hardly among the answers;
+and SFace was not measured. The bar was left where it is.
+
+**A "no" takes out that face and no other** (the user's decision, 2027-01-01). Since 2026-12-07 a
+face more like those refused than like a person's named ones was not suggested for them either, so
+that "no" to one frame of a burst answered the others. For questions that saved work; for matches it
+took away photos nobody had chosen: on the same copy, a "no" to each person's three least sure
+matches took between 0 and 385 others with it. The rule is gone (`suggest.rs`). One thing still
+follows: a face somebody had *named* is what others are compared with, so taking that one out can
+end matches made from it. The page says how many, with Undo.
+
+A release build stored the 4,751 matches within 6 s of
+starting, kept a "no" in 13 ms, and had compared everything again 1 to 2.5 s later.
+
 ## The routes
 
 The contract the page was built from is `openspec/changes/face-clustering/api.md`; the app
@@ -234,12 +286,12 @@ contract ([app contract](../reference/app-contract.md)) lists them for other cli
 
 | Route | Needs | What |
 | --- | --- | --- |
-| `GET /api/v1/libraries/{slug}/faces` | reader | `enabled`, `model` (`sface` without a record), `models` (each `name`, `available`, and `reason`, a sentence, when it is not; `personal_use_only` on EdgeFace), `progress` (`done`, `total`, and `running`: photos are left to look at, or faces were found that the proposal is not made from yet) and `counts`, the queue's own (below: `suggestions`, the questions, a face and those alike it counting once; `groups` of `FEW_FROM` photos or more, `few` smaller groups, `skipped`, the questions about skipped faces, `unmatched`) |
-| `GET /api/v1/libraries/{slug}/people` | reader | The named people, the most faces first, then by name; `cover` is their largest assigned face on a photo not in the trash; `more: false`; `member` for a person linked to a family member (below) |
+| `GET /api/v1/libraries/{slug}/faces` | reader | `enabled`, `model` (`sface` without a record), `models` (each `name`, `available`, and `reason`, a sentence, when it is not; `personal_use_only` on EdgeFace), `progress` (`done`, `total`, and `running`: photos are left to look at, or faces were found that the proposal is not made from yet) and `counts`, the queue's own (below: `suggestions`, always 0 since 2027-01-01, kept for the apps from before; `groups` of `FEW_FROM` photos or more, `few` smaller groups, `skipped`, the questions about skipped faces, `unmatched`) |
+| `GET /api/v1/libraries/{slug}/people` | reader | The named people, the most faces first (named and matched), then by name; `cover` is their largest assigned face on a photo not in the trash; `more: false`; `member` for a person linked to a family member (below) |
 | `GET /api/v1/members/{member_id}/picture?size=160` | session | The face a family member shows as their picture, a square JPEG, `size` 96 to 320 (400 outside it), `Cache-Control: private, no-store` (below) |
-| `GET /api/v1/libraries/{slug}/faces/queue?limit=50` | reader | Suggestions person by person, the person with the most faces assigned first, then the one whose best face is most similar (each person's faces the most similar first, `limit` faces in all, each with `alike`, the faces near-identical to it that the same answer answers); groups of `FEW_FROM` (5) photos or more in `groups`, smaller ones in `few` (each largest first, 24 faces each at most, with `size`, at most `limit` of each); in `skipped`, `suggestions` and `groups` of the same shapes made of the faces skipped (below); the unmatched decisions; `counts` of the whole lists, made with them (`Questions` in `faces.rs`), which `GET …/faces` answers too; and `current`, false while the proposal was made from other decisions than those recorded now (a new one is coming; true when the model cannot be used). A face decided since the proposal was made (assigned, ignored, or rejected for the person suggested) is left out at once, of the lists and of the counts, and the faces alike a face decided since that are still open are asked about one by one |
-| `GET /api/v1/libraries/{slug}/assets?person=` and `…/assets/ids?person=` | reader | A person's photos, as `?album=` |
-| `GET /api/v1/assets/{asset_id}` | reader or shown | `faces` when the library has them on and the caller is not answered through an album grant: each face found, assigned (a decision), suggested (the latest proposal) or unknown; ignored faces, and faces nobody decided about that are not clear (`Params::unclear`, the proposal's own bar), are left out, so a face too small to ask about cannot be named from the detail either; an assignment that lands on no face found is shown at its recorded box |
+| `GET /api/v1/libraries/{slug}/faces/queue?limit=50` | reader | `suggestions`, always empty since 2027-01-01 (a face that matches is the person's); groups of `FEW_FROM` (5) photos or more in `groups`, smaller ones in `few` (each largest first, 24 faces each at most, with `size`, at most `limit` of each); in `skipped`, the questions about the faces skipped (below): `suggestions`, those that match a person, person by person, the person with the most photos first, then the one whose best face is most similar (each person's faces the most similar first, `limit` faces in all, each with `alike`, the faces near-identical to it that the same answer answers), and `groups`; the unmatched decisions; `counts` of the whole lists, made with them (`Questions` in `faces.rs`), which `GET …/faces` answers too; and `current`, false while the proposal was made from other decisions than those recorded now (a new one is coming; true when the model cannot be used). A face decided since the proposal was made (assigned, ignored, or rejected for the person suggested) is left out at once, of the lists and of the counts, and the faces alike a face decided since that are still open are asked about one by one |
+| `GET /api/v1/libraries/{slug}/assets?person=` and `…/assets/ids?person=` | reader | A person's photos, as `?album=`, those matched with those named; each item of the first has `person_faces`, their faces on it (`box`, and `named`, false for a match). `order=unsure`, on the first and only with `person`: the matches with the least similarity first, those somebody named last |
+| `GET /api/v1/assets/{asset_id}` | reader or shown | `faces` when the library has them on and the caller is not answered through an album grant: each face found, assigned (a decision), suggested (with `matched: true` when it is theirs without a question, which apps from before show as the question it was; without it, a skipped face the latest proposal suggests, unless it was said not to be them) or unknown; ignored faces, and faces nobody decided about that are not clear (`Params::unclear`, the proposal's own bar), are left out, so a face too small to ask about cannot be named from the detail either; an assignment that lands on no face found is shown at its recorded box |
 | `GET /t/{asset_id}/face?box=x,y,w,h&size=160` | reader | A square JPEG of the face cut from the 1440 thumbnail, half again as large as the box, `size` 96 to 320; cached as `/t/` is |
 | `POST /api/admin/libraries/{slug}/faces` | administrator | `{"enabled"}`: records `faces.enable` where it changes, and `faces.model` first when the library's model is not the server's, through the writer; turning faces on with a model that cannot be used is 400 with a sentence; answers as `GET …/faces` |
 | `GET /api/admin/faces` | administrator | The server's model, every model with what may be done with it, a download, and each library ([below](#the-servers-model)). The three routes after it answer the same |
@@ -261,7 +313,8 @@ asked). The index holds the skipped faces (`face_skipped`); an assignment, a rej
 a face ends its skip. A skipped face takes part in the proposal as any other (a skip says nothing
 about who it is), and lands on a face found under another model as a decision does
 (`Attached::skipped`, carried in `Proposal::skipped`). The queue asks about it apart, in `skipped`:
-a suggestion whose face asked about is skipped (the faces alike with it), and the skipped faces of
+a skipped face that matches a person (the skipped faces alike with it), which is not matched while
+skipped, and the skipped faces of
 a group as a group of their own under the group's id, its other faces asked in `groups` or `few`
 as before; `counts.skipped` counts both. Skipped as recorded now or as recorded under another
 model, through the face its skip landed on. A limit: a decision ends the skip of the box it
@@ -270,15 +323,12 @@ ended by a decision under another about the face it landed on, at another box; t
 asked about again (after a "no", say), is asked among the skipped. The page asks them in a tab of
 their own, after the others ([web page](web-page.md)).
 
-**A "no" counts at once.** The faces rejected for a person that take part (pass the quality
-filter, are not ignored) are compared with each face the way the person's references are (the
-mean of the nearest 3), and a face at least as like them as like the references is not suggested
-for that person, nor counts as their rival (`Person::unlike` in `suggest.rs`). "No" to one frame
-of a burst so answers the others, and "no" to a look-alike relative answers their other photos,
-once the proposal is made again; the page reads the queue again every 400 ms while it is not
+**A "no" is about one face.** It is never suggested for that person again, and nothing follows for
+faces like it ([matches](#matches)). The page reads the queue again every 400 ms while it is not
 `current`.
 
-**Near-identical faces are one question.** A person's suggested faces at `Params::alike` (0.9) or
+**Near-identical faces are one question** (since 2027-01-01 only among the skipped; the numbers are
+from before). A person's suggested faces at `Params::alike` (0.9) or
 more to a more similar one are asked about with it (`alike`, at most `ALIKE_AT_MOST`, 8; at most
 one face per photo, as every suggestion is). On a copy of a real library (905 photos), replaying
 its journal: after 5 records (24 faces named) 112 suggested faces were 58 questions with EdgeFace
@@ -493,13 +543,15 @@ report NOT TESTED.
 
 ## Measuring a proposal on a real library
 
-`cargo run -p fotela-core --example face_proposal -- <data-dir> <slug> <version> [--at <seq>]`
+`cargo run -p fotela-core --example face_proposal -- <data-dir> <slug> <version> [--at <seq>] [--answers]`
 prints, as JSON and in numbers only (no id, name or picture), what the proposal is made of: the
 photos and faces kept under `<version>`, the decisions, how long a proposal takes, the suggestions
 per person, the sizes of the groups, the faces set aside and why, and the faces' shorter sides.
 It reads only what is kept under `derived/`, so no helper runs and no picture is decoded. With
 `--at`, the decisions are those the journal had made by record `<seq>`, to see what was asked at
-that point of a review. It opens the data directory for writing, so run it on a copy (an APFS
+that point of a review. With `--answers` it also prints how the answers compare with what was
+suggested, by band of similarity (each suggested face answered later, right or wrong, and each
+named face left out in turn). It opens the data directory for writing, so run it on a copy (an APFS
 clone, `cp -c -R`, costs nothing). The numbers in this file from "one real library" were measured
 with it.
 
@@ -545,15 +597,17 @@ with it.
   from every face route and no `faces`; a reader cannot change faces and only an administrator
   turns them on, the ops route refusing the two operations; no helper makes every model
   unavailable with a reason, and turning faces on is refused; with the real helper, faces found in
-  the background after the administrator turns them on, one answer suggesting the same person on
-  another photo, skipped (asked among the skipped, still suggested in its detail), the skip taken back
-and skipped again, the answer (sent right after another) ending the skip and leaving the queue and every count at once,
+  the background after the administrator turns them on, one answer giving the same person their
+  other photo ( matched: on her page without a question, least sure first, not her cover; said not to be her and
+taken back), skipped (asked among the skipped, no longer hers, still suggested in its detail), the
+skip taken back and skipped again, the answer (sent right after another) ending the skip and leaving the queue and every count at once,
   in the queue and in `GET …/faces`, and the queue `current` again soon after (on
-  2026-12-07 already at the first request after it), the answer cleared and the face asked in the
-  list of questions, not among the skipped, `?person=`, the people list and a cover's
+  2026-12-07 already at the first request after it), the answer cleared and the face hers as
+  matched, not among the skipped, `?person=`, the people list and a cover's
   crop, the trash, another model (EdgeFace) with the answers landing on its faces, and faces
   turned off; and `fotela faces` status, detect (twice: kept) and clear. `accounts.rs` holds the
-  routes to the table. A downloaded model, with EdgeFace's file where a download puts it and the
+  routes to the table. Matches are there at once after a restart, come back in a rebuilt index and go
+  with their person, also in an encrypted data directory. A downloaded model, with EdgeFace's file where a download puts it and the
   real helper without it: used by `serve` and by `fotela faces` after a restart, refused to be
   deleted while in use, then deleted with the names kept; also in an encrypted data directory.
 - `crates/fotela/src/face_models.rs`: which model is the server's, and, with a stand-in helper

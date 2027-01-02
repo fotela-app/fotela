@@ -480,7 +480,7 @@ fn look_up(
 }
 
 /// Runs `work` on the writer thread. Answered whatever happens, so that the writer goes on.
-fn on_writer<T: Send + 'static>(
+pub(crate) fn on_writer<T: Send + 'static>(
     app: &App,
     work: impl FnOnce(&Instance) -> fotela_core::Result<T> + Send + 'static,
 ) -> Result<T, String> {

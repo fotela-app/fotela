@@ -183,6 +183,38 @@ CREATE TABLE face_skipped (
   PRIMARY KEY (asset_id, x, y, w, h)
 ) STRICT;
 
+-- faces fotela matched to a named person by itself (face_match.rs). A cache like
+-- external_seen: not in the canonical dump, empty after a rebuild, filled in
+-- again by the faces worker, and never what a person said
+CREATE TABLE face_match (
+  asset_id   TEXT NOT NULL,
+  x INTEGER NOT NULL, y INTEGER NOT NULL, w INTEGER NOT NULL, h INTEGER NOT NULL,
+  library_id TEXT NOT NULL,
+  person_id  TEXT NOT NULL,
+  similarity INTEGER NOT NULL,                 -- in millionths
+  PRIMARY KEY (asset_id, x, y, w, h)
+) STRICT;
+CREATE INDEX face_match_person ON face_match (person_id);
+CREATE INDEX face_match_library ON face_match (library_id);
+-- whose each face is: as somebody named it, or as matched where no decision says otherwise (the
+-- face is somebody's, is said not to be theirs, is ignored or skipped, or the person has another
+-- face on the photo)
+CREATE VIEW face_person AS
+  SELECT asset_id, x, y, w, h, person_id, 1 AS named, NULL AS similarity
+  FROM face_decision WHERE verdict = 'assign'
+  UNION ALL
+  SELECT m.asset_id, m.x, m.y, m.w, m.h, m.person_id, 0, m.similarity
+  FROM face_match m
+  WHERE NOT EXISTS (SELECT 1 FROM face_decision d
+                    WHERE d.asset_id = m.asset_id AND d.x = m.x AND d.y = m.y AND d.w = m.w AND d.h = m.h
+                      AND (d.verdict = 'assign' OR d.person_id = m.person_id))
+    AND NOT EXISTS (SELECT 1 FROM face_decision d
+                    WHERE d.asset_id = m.asset_id AND d.person_id = m.person_id AND d.verdict = 'assign')
+    AND NOT EXISTS (SELECT 1 FROM face_ignored i
+                    WHERE i.asset_id = m.asset_id AND i.x = m.x AND i.y = m.y AND i.w = m.w AND i.h = m.h)
+    AND NOT EXISTS (SELECT 1 FROM face_skipped s
+                    WHERE s.asset_id = m.asset_id AND s.x = m.x AND s.y = m.y AND s.w = m.w AND s.h = m.h);
+
 -- photos that were seen together and are all to stay (asset.distinct): one row per decision, known
 -- by its id, as a purged photo leaves its decisions; one of fewer than two photos is gone
 CREATE TABLE distinct_set (

@@ -514,10 +514,9 @@ fn a_face_rejected_for_a_person_is_not_suggested_for_them_and_is_grouped_instead
     assert_eq!(grouped, faces_of(4..8));
 }
 
-/// "No" to one frame of a burst answers the others: they are more like the
-/// face rejected than like mum's references.
+/// Even the other frames of the same burst stay: one photo taken out of a person's is that one.
 #[test]
-fn a_face_near_identical_to_one_rejected_for_a_person_is_not_suggested_for_them() {
+fn a_face_rejected_for_a_person_takes_no_other_face_with_it() {
     let mut rng = Rng(23);
     let mum = centre(&mut rng, 128);
     let aunt = lookalike(&mut rng, &mum, 0.85);
@@ -550,19 +549,8 @@ fn a_face_near_identical_to_one_rejected_for_a_person_is_not_suggested_for_them(
     decisions
         .decisions
         .push(decision(faces[4].face.clone(), "mum", Verdict::Reject));
-    assert_eq!(suggested(&decisions), BTreeSet::from(["B00".to_owned()]));
-
-    // A "no" counts only for a face that takes part: one too small does not.
-    let mut small = faces.clone();
-    small[4].short_side_px = 12;
-    let out = propose(&small, &attach(&small, &decisions), &sface());
-    let asked: BTreeSet<&str> = out
-        .suggestions
-        .iter()
-        .flat_map(|s| s.every_face())
-        .map(|f| f.asset.as_str())
-        .collect();
-    assert_eq!(asked, BTreeSet::from(["B00", "burst1", "burst2"]));
+    let others: BTreeSet<String> = ["B00", "burst1", "burst2"].map(String::from).into();
+    assert_eq!(suggested(&decisions), others);
 }
 
 /// The frames of a burst are one question; the faces of other moments, each
@@ -933,7 +921,7 @@ fn a_far_away_face_is_neither_asked_about_nor_boxed_in_the_viewer_until_somebody
             ignored: Vec::new(),
             skipped: Vec::new(),
         };
-        shown_faces("A00", Some(&found), &mine, |_| None, &names)
+        shown_faces("A00", Some(&found), &mine, &HashMap::new(), |_| None, &names)
             .into_iter()
             .map(|f| (f.face_box, f.state))
             .collect()

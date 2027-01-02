@@ -195,6 +195,12 @@ impl LibraryFaces {
         self.todo.iter()
     }
 
+    /// The assets whose photos have not been looked at yet, those that are out too.
+    pub fn not_looked_at(&self) -> HashSet<&str> {
+        let out = self.out.iter().filter(|o| o.listed).map(|o| &o.candidate);
+        self.todo.iter().chain(out).map(|c| c.asset_id.as_str()).collect()
+    }
+
     /// Takes the photo `hash` turned as `orientation` says, wherever it is in the list: something
     /// came of it elsewhere. As from [`begin`](LibraryFaces::begin), it is out then; `None` when it
     /// is not waiting (any more).

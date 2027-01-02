@@ -13,6 +13,7 @@ mod apply;
 mod brought;
 mod detail;
 mod dump;
+mod face_match;
 mod feed;
 mod file;
 mod place;
@@ -23,6 +24,10 @@ pub use apply::{Applied, apply_record, missing_assets, parse_field_value, prune_
 pub use brought::{Brought, brings, brought_album, brought_on};
 pub use detail::{DetailFile, DetailRow, asset_detail};
 pub use dump::dump;
+pub use face_match::{
+    FaceMatch, PersonFace, UnsureCursor, clear_face_matches, face_matches, has_face_matches, matched_on, person_faces_on,
+    person_unsure_first, put_face_matches,
+};
 pub use feed::{Change, ChangeKind, album, can_continue, changes_after, feed_head, newest_open, open_feed};
 pub use file::{IndexFile, for_sqlite};
 pub use place::{
@@ -50,7 +55,7 @@ use std::path::Path;
 /// Bump on any schema change, and on any change to what a journal record does to the index:
 /// a build that skips a record must not keep an index made by one that applied it. A mismatch
 /// means "rebuild", never "migrate".
-pub const SCHEMA_VERSION: i32 = 22;
+pub const SCHEMA_VERSION: i32 = 23;
 
 /// `asset_field.source` / `asset_tag.source`.
 pub mod source {
@@ -127,6 +132,7 @@ mod replace_tests {
             "asset_landmark",
             "asset_place",
             "external_seen",
+            "face_match",
             "watch_seen",
             "watch_baseline",
         ];

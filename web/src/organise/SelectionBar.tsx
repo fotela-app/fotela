@@ -1,4 +1,5 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useTakenOut } from "../faces/takenOut";
 import { t } from "../i18n";
 import { errorMessage } from "../shell/ErrorText";
 import { useWide } from "../shell/useWide";
@@ -31,6 +32,7 @@ function Action({ label, icon, busy, removal = false, onClick }: { label: string
 function Actions({ scope }: { scope: Scope }) {
   const count = useSelectionCount();
   const batch = useBatch();
+  const { takeOut } = useTakenOut();
   // Read from the store, so the label follows items given for ids already selected (the count unchanged).
   const everyFavourite = useSyncExternalStore(selection.subscribe, () =>
     selection.ids().every((id) => selection.item(id)?.favorite === true),
@@ -71,6 +73,18 @@ function Actions({ scope }: { scope: Scope }) {
          
           removal
           onClick={() => void batch.start("untag", slug, "tag.remove", { tag: scope.tag }, ids())}
+        />
+      ) : null}
+      {scope.person ? (
+        <Action
+          label={t("faces.notThem", { name: scope.person.name })}
+          icon={<CloseIcon size={18} />}
+          busy={busy}
+          removal
+          onClick={() => {
+            takeOut(slug, scope.person!, ids().map((id) => ({ asset: id, faces: selection.item(id)?.person_faces ?? [] })));
+            selection.clear();
+          }}
         />
       ) : null}
       <Action

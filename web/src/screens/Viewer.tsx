@@ -4,6 +4,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { monthQuery, useAsset, useCollection, type CollectionFilter, useFacesOn, useLibraries, useMonth, useMonths, useMoveToTrash, useOp, useRestore, useTimeline } from "../api/queries";
 import { ApiError } from "../api/client";
 import type { AssetFace, Item, TimelinePage } from "../api/shapes";
+import { forgetTakenOut } from "../faces/takenOut";
+import { TakenOutLine } from "../faces/TakenOutLine";
 import { Unsaved } from "../faces/Unsaved";
 import { formatMoment, formatShortDay, t } from "../i18n";
 import { ErrorText } from "../shell/ErrorText";
@@ -318,6 +320,9 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
     setBoxes(boxesShown);
   };
   const [asking, setAsking] = useState<AssetFace | null>(null);
+  // On a person's page what was taken out can be put back once the photo is closed; elsewhere only here.
+  const ofPerson = source.kind === "collection" && "person" in source.filter;
+  useEffect(() => (ofPerson ? undefined : forgetTakenOut), [ofPerson]);
   const favourite = detail?.favorite ?? item?.favorite ?? false;
   // The photo the album dialog was opened for.
   const [choosing, setChoosing] = useState<string | null>(null);
@@ -573,6 +578,7 @@ export function Viewer({ slug, source, assetId }: { slug: string; source: Source
           </output>
         ) : null}
         {trash.isError || restore.isError ? <ErrorText error={trash.error ?? restore.error} /> : null}
+        {facesOn && mayWrite ? <TakenOutLine slug={slug} className="flex flex-wrap items-center justify-center gap-3 text-sm" /> : null}
         {facesOn && !shared ? <Unsaved /> : null}
       </div>
       <div

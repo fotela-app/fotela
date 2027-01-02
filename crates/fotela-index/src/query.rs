@@ -725,8 +725,8 @@ fn filter_of(which: &Collection) -> (&'static str, String) {
         Collection::Favorite => ("a.favorite = 1", String::new()),
         Collection::Undated => ("1", String::new()),
         Collection::Person(id) => (
-            "a.asset_id IN (SELECT asset_id FROM face_decision WHERE verdict = 'assign'
-                            AND person_id = coalesce((SELECT to_id FROM person_alias WHERE from_id = ?4), ?4))",
+            "a.asset_id IN (SELECT asset_id FROM face_person
+                            WHERE person_id = coalesce((SELECT to_id FROM person_alias WHERE from_id = ?4), ?4))",
             id.clone(),
         ),
     }
@@ -845,6 +845,55 @@ pub fn collection_ids(conn: &Connection, lib: &LibraryId, which: &Collection) ->
         out.extend(ids);
     }
     Ok(out)
+}
+
+/// One page of a person's photos by how sure it is that they are theirs: [`crate::person_unsure_first`].
+/// A photo's rank is its match's similarity, and for one somebody named more than any.
+pub(crate) fn person_by_rank(
+    conn: &Connection,
+    lib: &LibraryId,
+    person_id: &str,
+    rank: i64,
+    asset_id: &str,
+    limit: u32,
+) -> Result<Vec<(TimelineRow, crate::UnsureCursor)>> {
+    let sql = with_row_columns(
+        "SELECT {ROW}, f.rank
+         FROM (SELECT asset_id, max(coalesce(similarity, 2000000)) AS rank FROM face_person
+               WHERE person_id = coalesce((SELECT to_id FROM person_alias WHERE from_id = ?4), ?4)
+               GROUP BY asset_id) f
+         JOIN asset a ON a.asset_id = f.asset_id
+         JOIN blob b ON b.asset_id = a.asset_id AND b.role = ?PRIMARY
+         WHERE a.library_id = ?1 AND a.trashed_at IS NULL AND a.waiting = 0
+           AND (f.rank > ?5 OR (f.rank = ?5 AND a.asset_id > ?6))
+         ORDER BY f.rank, a.asset_id
+         LIMIT ?7",
+        2,
+        3,
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let rows = stmt
+        .query_map(
+            params![
+                lib.as_str(),
+                role::PRIMARY,
+                role::LIVE_VIDEO,
+                person_id,
+                rank,
+                asset_id,
+                limit
+            ],
+            |r| {
+                let row = row_of(r)?;
+                let cursor = crate::UnsureCursor {
+                    rank: r.get(ROW_WIDTH)?,
+                    asset_id: row.asset_id.clone(),
+                };
+                Ok((row, cursor))
+            },
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
 }
 
 /// Whether the library has this person, or had one by that id that was merged into one it has.
@@ -1146,7 +1195,7 @@ pub fn tags(conn: &Connection, lib: &LibraryId) -> Result<Vec<TagCount>> {
 pub struct PersonRow {
     pub person_id: String,
     pub name: String,
-    /// Faces assigned to the person on assets not in the trash.
+    /// The person's faces on assets not in the trash, named by someone or matched.
     pub faces: u64,
     /// The family member the person is (`person.link`).
     pub member_id: Option<String>,
@@ -1157,8 +1206,8 @@ pub fn persons(conn: &Connection, lib: &LibraryId) -> Result<Vec<PersonRow>> {
     let mut found = conn
         .prepare_cached(
             "SELECT p.person_id, p.name,
-                    (SELECT count(*) FROM face_decision d JOIN asset a USING (asset_id)
-                     WHERE d.person_id = p.person_id AND d.verdict = 'assign' AND a.trashed_at IS NULL AND a.waiting = 0),
+                    (SELECT count(*) FROM face_person d JOIN asset a USING (asset_id)
+                     WHERE d.person_id = p.person_id AND a.trashed_at IS NULL AND a.waiting = 0),
                     p.member_id
              FROM person p WHERE p.library_id = ?1",
         )?
@@ -1369,7 +1418,7 @@ pub struct FaceDecisions {
     pub skipped: Vec<FaceRef>,
 }
 
-fn face_ref(asset: String, [x, y, w, h]: [i64; 4]) -> Result<FaceRef> {
+pub(crate) fn face_ref(asset: String, [x, y, w, h]: [i64; 4]) -> Result<FaceRef> {
     let part = |v: i64| u16::try_from(v).ok();
     let face_box = match (part(x), part(y), part(w), part(h)) {
         (Some(x), Some(y), Some(w), Some(h)) => FaceBox::new(x, y, w, h),
@@ -1624,8 +1673,8 @@ pub fn search_candidates(conn: &Connection, lib: &LibraryId, filters: &Filters) 
     }
     if let Some(person) = &filters.person {
         sql.push_str(
-            " AND a.asset_id IN (SELECT asset_id FROM face_decision WHERE verdict = 'assign'
-                 AND person_id = coalesce((SELECT to_id FROM person_alias WHERE from_id = :person), :person))",
+            " AND a.asset_id IN (SELECT asset_id FROM face_person
+                 WHERE person_id = coalesce((SELECT to_id FROM person_alias WHERE from_id = :person), :person))",
         );
         values.push((":person", person.clone()));
     }

@@ -82,6 +82,24 @@ function takenBack(answer: Answer): FaceRecord[] {
   }
 }
 
+/** The most faces one operation names (journal.rs, `MAX_FACES`). */
+const MAX_FACES = 1000;
+
+function inOps(op: "face.assign" | "face.reject" | "face.clear", person_id: string, faces: readonly Face[]): FaceRecord[] {
+  const records: FaceRecord[] = [];
+  for (let at = 0; at < faces.length; at += MAX_FACES) records.push(record({ op, args: { person_id, faces: faces.slice(at, at + MAX_FACES) } }));
+  return records;
+}
+
+/** These faces are not this person's. Rejected, never cleared: cleared, they would match again. */
+export const takeOutRecords = (person_id: string, faces: readonly Face[]): FaceRecord[] => inOps("face.reject", person_id, faces);
+
+/** What takes that back: a face someone had `named` is named again, a `matched` one has nothing said about it. */
+export const putBackRecords = (person_id: string, named: readonly Face[], matched: readonly Face[]): FaceRecord[] => [
+  ...inOps("face.assign", person_id, named),
+  ...inOps("face.clear", person_id, matched),
+];
+
 /** A decision that matches no face any more, let go of: the face is neither this person nor not. */
 export const forgetOf = (person_id: string, face: Face): FaceRecord[] => [record({ op: "face.clear", args: { person_id, faces: [face] } })];
 

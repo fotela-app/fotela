@@ -111,6 +111,39 @@ describe("faces in the viewer", () => {
     expect(within(await row()).getByRole("link", { name: /Gran/, hidden: true })).toBeTruthy();
   });
 
+  it("shows a matched face as named, to a reader too, and a writer says it is not them from its box, which can be undone", async () => {
+    world.assetFaces["A1"] = [{ box: box(5), state: "suggested", person_id: "P1", name: "Mum", matched: true }];
+    world.level = "reader";
+    openAt(world, "/people/family/P1/A1");
+    expect(within(await row()).getByRole("link", { name: /Mum/, hidden: true })).toBeTruthy();
+    await boxesOn(true);
+    await waitFor(() => expect(document.querySelectorAll("[data-face]")).toHaveLength(1));
+    expect(document.querySelector("button[data-face]")).toBeNull();
+    cleanup();
+
+    world.level = "owner";
+    openAt(world, "/favorites/family/A1");
+    await row();
+    await boxesOn(true);
+    fireEvent.click(await screen.findByRole("button", { name: "Mum", hidden: true }));
+    fireEvent.click(within(await screen.findByRole("dialog", { name: "Mum", hidden: true })).getByRole("button", { name: "Not Mum", hidden: true }));
+    await waitFor(() => expect(document.querySelector('[data-face="unknown"]')).toBeTruthy());
+    await waitFor(() => expect(world.ops).toHaveLength(1));
+    expect(world.ops[0]).toMatchObject({ op: "face.reject", args: { person_id: "P1", faces: [{ asset: "A1", box: box(5) }] } });
+    fireEvent.click(within(screen.getByText("1 photo is no longer Mum's.").closest("output")!).getByRole("button", { name: "Undo", hidden: true }));
+    await waitFor(() => expect(world.ops).toHaveLength(2));
+    expect(world.ops[1]).toMatchObject({ op: "face.clear", args: { person_id: "P1", faces: [{ asset: "A1", box: box(5) }] } });
+  });
+
+  it("takes a wrong name off a named face from its box", async () => {
+    openAt(world, "/people/family/P1/A1");
+    await row();
+    await boxesOn(true);
+    fireEvent.click(await screen.findByRole("button", { name: "Mum", hidden: true }));
+    fireEvent.click(within(await screen.findByRole("dialog", { name: "Mum", hidden: true })).getByRole("button", { name: "Not Mum", hidden: true }));
+    await waitFor(() => expect(world.ops.map((one) => one.op)).toEqual(["face.reject"]));
+  });
+
   it("draws a box over each face where it is in the photo, and a suggestion's box asks yes or no", async () => {
     openAt(world, "/people/family/P1/A1");
     await row();

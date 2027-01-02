@@ -14,6 +14,8 @@ export type Scope = {
   all?: CollectionFilter;
   /** In an album view: the bar offers "Remove from album". */
   album?: { id: string; title: string };
+  /** On a person's page: the bar offers "Not {name}". */
+  person?: { id: string; name: string };
   /** In a tag view: the bar offers "Remove tag". */
   tag?: string;
   /** The favourites view: the bar always offers Unfavourite. */
