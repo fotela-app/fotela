@@ -13,6 +13,7 @@ export const faces = {
   nameTooLong: "A name can be at most 200 characters.",
   notThem: "Not {name}",
   takenOut: { one: "1 photo is no longer {name}'s.", other: "{count} photos are no longer {name}'s." },
+  othersLeft: { one: "1 more like it left too.", other: "{count} more like it left too." },
   leastSure: "Least sure first",
   rename: "Rename",
   renamePerson: "Rename person",

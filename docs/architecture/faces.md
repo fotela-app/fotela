@@ -268,6 +268,15 @@ none for another. 4,751 faces were waiting as questions, 3,696 of them under 0.7
 show: the most similar faces had been answered first, so the low ones are hardly among the answers;
 and SFace was not measured. The bar was left where it is.
 
+**How many leave with one "no"** was measured on the same copy, 2027-01-01, each answer taken back
+after it. Said of a face named as somebody else (two for each of the 7 people), no other photo left.
+Said of each person's three least sure matches, between 0 and 385 others left: for the two people
+with the most photos (1,701 and 1,462) 62 to 385, and for one of 325 about 200. They are faces more
+like the one refused than like any that was named: the same wrong person, or the right one at
+another age or angle, which the numbers cannot tell. So the page says how many left, with Undo.
+A release build stored the 4,751 matches within 3 s of
+starting, kept a "no" in 13 ms, and had compared everything again 1 to 2.5 s later.
+
 ## The routes
 
 The contract the page was built from is `openspec/changes/face-clustering/api.md`; the app

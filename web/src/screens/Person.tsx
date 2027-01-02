@@ -165,8 +165,8 @@ export function Person({ slug, personId, writer, order }: { slug: string; person
   const op = useOp(slug);
   const wide = useWide();
   const navigate = useNavigate();
-  const takenOut = useTakenOut().last !== null;
-  useComparedAgain(slug, writer && takenOut);
+  const { changed } = useTakenOut();
+  useComparedAgain(slug, writer && changed);
   useEffect(() => forgetTakenOut, [slug, personId]);
   // The person as it was when its removal was asked for: their photos are not read again until the people are shown.
   const [leaving, setLeaving] = useState<NamedPerson | null>(null);

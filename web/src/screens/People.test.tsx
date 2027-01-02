@@ -176,9 +176,20 @@ describe("a person's page", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Not Mum" }));
     await waitFor(() => expect(world.reads.some((one) => one.includes("/faces/queue"))).toBe(true));
     await waitFor(() => expect(shown()).toEqual(["A2"]));
+    expect(screen.queryByText(/like it left too/)).toBeNull();
+    const like = world.photos["P1"]!;
     world.photos["P1"] = [];
+    world.people = world.people.map((one) => (one.person_id === "P1" ? { ...one, faces: one.faces - 249 } : one));
     world.queue = { ...world.queue, current: true };
     await waitFor(() => expect(shown()).toEqual([]), { timeout: 3000 });
+    expect(await screen.findByText(/^1 photo is no longer Mum's\. 248 more like it left too\.$/)).toBeTruthy();
+    // Undone, they come back once the faces are compared again, though the line is gone.
+    world.queue = { ...world.queue, current: false };
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(shown()).toEqual(["A1"]));
+    world.photos["P1"] = [...world.photos["P1"]!, ...like];
+    world.queue = { ...world.queue, current: true };
+    await waitFor(() => expect(shown()).toEqual(["A1", "A2"]), { timeout: 3000 });
   });
 
   it("shows the least sure first when chosen, under no dates, in the address, and in the photo opened from it", async () => {
