@@ -180,7 +180,8 @@ An administrator who forgot their password stops the container and sets a new on
   FUSE mount, which fotela refuses for a data directory. Use a named volume there.
 - **Other folders.** Mount a watched folder, an external library or a Google Photos export, and choose its
   path inside the container on the page, which asks for the first photos after the first login. On the
-  command line it goes to `fotela watch add`, `library create --external` or `fotela migrate --from takeout`. A backup folder is mounted the
+  command line it goes to `fotela watch add`, `library create --external` or `fotela migrate --from takeout`. Immich's photos
+  can be shown the same way: [fotela beside Immich](beside-immich.md). A backup folder is mounted the
   same way for `fotela backup set`.
 - **Commands** run in a container of their own while the server is stopped:
   `docker compose stop`, then `docker compose run --rm fotela <command>`, then `docker compose up -d`.
@@ -397,7 +398,7 @@ lives in the menu bar, starts at login, and stops `fotela serve` when it quits. 
 [the Mac app](../architecture/mac-app.md).
 
 ```sh
-sh scripts/build-mac-app.sh 0.1.0      # on an Apple silicon Mac, from the top of the repository
+sh scripts/build-mac-app.sh 0.2.0      # on an Apple silicon Mac, from the top of the repository
 ```
 
 The script builds the page and the release programs, packs the same folder as the `macos-arm64`

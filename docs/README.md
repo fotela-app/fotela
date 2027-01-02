@@ -76,6 +76,7 @@ write and file a doc is in [AUTHORING.md](AUTHORING.md). Code comments cite "des
 - [originals-in-a-storage.md](guides/originals-in-a-storage.md): keeping an encrypted library's originals in an S3-compatible storage: the check, turning it on, moving a library or a server, trouble.
 - [installing.md](guides/installing.md): installing a release with `install.sh` or the Docker image, upgrading and removing it.
 - [unraid.md](guides/unraid.md): fotela as an app on Unraid: which folder, which address, the first password, what goes wrong.
+- [beside-immich.md](guides/beside-immich.md): looking at Immich's photos in fotela while Immich goes on running: which folders, read only, and what does not come along.
 
 ## Decisions
 
