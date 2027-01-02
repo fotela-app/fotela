@@ -2,11 +2,13 @@
 //! decisions people have made (the face-clustering change, decisions 1, 2, 5,
 //! 6 and 8).
 //!
-//! Recognition proposes and a person decides. Nothing here reads or writes
-//! anything: the caller hands in the detected faces and the decisions from the
-//! index, [`attach`] lands each recorded decision on a face found now, and
-//! [`propose`] returns two kinds of question, "Is this Mum?" (a
-//! [`Suggestion`]) and "Who is this?" (a [`Group`]). Neither ever contradicts a
+//! A person makes and names people; which other photos they are in is matched.
+//! Nothing here reads or writes anything: the caller hands in the detected faces
+//! and the decisions from the index, [`attach`] lands each recorded decision on a
+//! face found now, and [`propose`] returns the faces that match a named person (a
+//! [`Suggestion`]), which count as theirs without being asked about until someone
+//! says otherwise ([`matches`]), and the questions "Who is this?" (a [`Group`]).
+//! Only faces people named are what others are compared with. Neither ever contradicts a
 //! decision: two faces of one asset are two people, a face rejected for a
 //! person is never suggested for them, and an assigned face is never asked
 //! about again. The same input gives the same proposal, whatever its order.
@@ -14,6 +16,7 @@
 mod attach;
 mod cluster;
 mod library;
+mod matched;
 mod propose;
 mod shown;
 mod suggest;
@@ -21,11 +24,12 @@ mod vectors;
 
 pub use attach::{Attached, attach};
 pub use library::{LibraryFaces, Looked, candidates};
+pub use matched::{Difference, difference, matches};
 pub use propose::propose;
 pub use shown::{AssetFaces, FaceState, Person, ShownFace, face_jpeg, shown_faces};
 
 /// The helper and its models, for those above this crate.
-pub use fotela_index::{FaceDecision, FaceDecisions, FaceSettings, Verdict};
+pub use fotela_index::{FaceDecision, FaceDecisions, FaceMatch, FaceSettings, PersonFace, Verdict};
 pub use fotela_media::faces::{
     DESCRIBE_SIDE, DIR_ENV, FaceEngine, FaceHelper, FaceModel, Found, PhotoFaces, found_in, helper_in, model_of_version,
     this_helper,

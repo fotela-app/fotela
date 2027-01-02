@@ -187,6 +187,9 @@ fn merge_person(conn: &Connection, from: &str, into: &str) -> Result<()> {
     // No face has a row for both now, and a face `from` assigned was nobody else's.
     conn.prepare_cached("UPDATE face_decision SET person_id = ?2 WHERE person_id = ?1")?
         .execute([from, into])?;
+    // What was matched to either is the survivor's.
+    conn.prepare_cached("UPDATE face_match SET person_id = ?2 WHERE person_id = ?1")?
+        .execute([from, into])?;
     conn.prepare_cached("DELETE FROM person WHERE person_id = ?1")?
         .execute([from])?;
     Ok(())
@@ -820,6 +823,8 @@ fn apply_op(conn: &Connection, lib: &LibraryId, record: &Record, op: &Op, out: &
                     .execute([id])?;
                 conn.prepare_cached("DELETE FROM asset_place WHERE asset_id = ?1")?
                     .execute([id])?;
+                conn.prepare_cached("DELETE FROM face_match WHERE asset_id = ?1")?
+                    .execute([id])?;
                 // In a rebuild the asset was never there, so a decision it leaves with one photo
                 // has to be gone now as it would be then.
                 conn.prepare_cached(
@@ -882,6 +887,8 @@ fn apply_op(conn: &Connection, lib: &LibraryId, record: &Record, op: &Op, out: &
         Op::PersonDelete { person_id } => {
             // Their decisions and the ids merged into them go with them (cascade).
             if let Some(p) = person(person_id, out)? {
+                conn.prepare_cached("DELETE FROM face_match WHERE person_id = ?1")?
+                    .execute([&p])?;
                 conn.prepare_cached("DELETE FROM person WHERE person_id = ?1")?.execute([p])?;
             }
         }

@@ -231,6 +231,7 @@ pub fn run(command: FacesCommand, json: bool, data: Option<PathBuf>) -> Result<b
         }
         FacesCommand::Clear { library } => {
             let removed = viewer.clear_faces(&library)?;
+            inst.face_matches_clear(&viewer.library_id(&library)?)?;
             print(json, &serde_json::json!({ "library": library, "removed": removed }), || {
                 println!("{removed} entries removed; faces are found again")
             });

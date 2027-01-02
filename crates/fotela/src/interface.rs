@@ -166,6 +166,8 @@ pub(crate) struct CollectionQuery {
     person: Option<String>,
     favorite: Option<String>,
     undated: Option<String>,
+    /// `unsure`, of a person's photos: those fotela is least sure of first.
+    order: Option<String>,
     after: Option<String>,
     limit: Option<u32>,
 }
@@ -190,6 +192,11 @@ impl CollectionQuery {
         if given.iter().filter(|g| **g).count() != 1 {
             return Err(bad("give exactly one of album, tag, person, favorite=1, undated=1"));
         }
+        match self.order.as_deref() {
+            None => {}
+            Some("unsure") if self.person.is_some() => {}
+            Some(_) => return Err(bad("order is unsure, and only of a person's photos")),
+        }
         Ok(if let Some(album) = &self.album {
             Collection::Album(album.clone())
         } else if let Some(tag) = &self.tag {
@@ -204,23 +211,41 @@ impl CollectionQuery {
     }
 }
 
-/// `GET /api/v1/libraries/{slug}/assets?album=&tag=&person=&favorite=&undated=&after=&limit=`: a page of one collection.
+/// `GET /api/v1/libraries/{slug}/assets?album=&tag=&person=&favorite=&undated=&order=&after=&limit=`: a page of one collection.
+/// A person's photos each say which faces on them are theirs.
 pub(crate) async fn collection(
     State(app): State<Arc<App>>,
     Path(slug): Path<String>,
     Query(q): Query<CollectionQuery>,
 ) -> Result<Response, Failure> {
     let which = q.which()?;
+    if let Collection::Person(person) = which {
+        let page = blocking(&app, move |v| {
+            v.person_photos(&slug, &person, q.order.is_some(), q.after.as_deref(), q.limit.unwrap_or(200))
+        })
+        .await?;
+        let page = page.ok_or_else(|| Failure(StatusCode::NOT_FOUND, "no such album or person".into()))?;
+        return Ok(a_page(
+            serde_json::json!({ "items": page.items, "more": page.next.is_some() }),
+            page.next,
+        ));
+    }
     let page = blocking(&app, move |v| {
         v.collection(&slug, &which, q.after.as_deref(), q.limit.unwrap_or(200))
     })
     .await?;
     let page = page.ok_or_else(|| Failure(StatusCode::NOT_FOUND, "no such album or person".into()))?;
-    let mut body = serde_json::json!({ "items": page.items, "more": page.next.is_some() });
-    if let Some(next) = page.next {
+    Ok(a_page(
+        serde_json::json!({ "items": page.items, "more": page.next.is_some() }),
+        page.next,
+    ))
+}
+
+fn a_page(mut body: serde_json::Value, next: Option<String>) -> Response {
+    if let Some(next) = next {
         body["next"] = next.into();
     }
-    Ok(([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response())
+    ([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
 }
 
 /// `GET /api/v1/libraries/{slug}/assets/ids?<the same filter>`: every id of one collection.
@@ -230,6 +255,9 @@ pub(crate) async fn collection_ids(
     Query(q): Query<CollectionQuery>,
 ) -> Result<Response, Failure> {
     let which = q.which()?;
+    if q.order.is_some() {
+        return Err(Failure(StatusCode::BAD_REQUEST, "ids come in one order".into()));
+    }
     let ids = blocking(&app, move |v| v.collection_ids(&slug, &which)).await?;
     let ids = ids.ok_or_else(|| Failure(StatusCode::NOT_FOUND, "no such album or person".into()))?;
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(serde_json::json!({ "ids": ids }))).into_response())

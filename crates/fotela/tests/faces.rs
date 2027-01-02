@@ -370,7 +370,7 @@ fn faces_of(server: &Server, cookie: &str, asset: &str) -> Vec<Value> {
 }
 
 #[test]
-fn faces_are_found_in_the_background_and_one_answer_suggests_the_same_person_on_another_photo() {
+fn faces_are_found_in_the_background_and_naming_one_gives_the_person_their_other_photo() {
     let Some(helper) = working_helper() else { return };
     let cli = world();
     let folder = helper_folder();
@@ -421,25 +421,92 @@ fn faces_are_found_in_the_background_and_one_answer_suggests_the_same_person_on_
     assert_eq!(assign.status, 200, "{}", text(&assign));
     assert_eq!(faces_of(&server, &who.owner, &w2004)[0]["state"], "assigned");
 
-    // Her 2018 photograph is suggested, in the queue and in its detail.
-    let queue = wait_for_queue(&server, &who.reader, |q| !q["suggestions"].as_array().unwrap().is_empty());
-    let suggestion = &queue["suggestions"][0];
-    assert_eq!(suggestion["person_id"], person);
-    assert_eq!(suggestion["name"], "Sunita");
-    assert_eq!(suggestion["faces"].as_array().unwrap().len(), 1, "{queue}");
-    let suggested = &suggestion["faces"][0];
-    assert_eq!(suggested["asset"], w2018);
-    assert!(suggested["similarity"].as_f64().unwrap() > 0.5, "{suggested}");
+    // Her 2018 photograph is hers without a question.
+    let hers = |order: &str| {
+        get_ok(
+            &server,
+            &format!("/api/v1/libraries/family/assets?person={person}{order}"),
+            &who.reader,
+        )
+    };
+    let wait_for_hers = |wanted: &[&str]| {
+        let started = Instant::now();
+        loop {
+            let page = hers("");
+            let mut ids: Vec<&str> = page["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| i["id"].as_str().unwrap())
+                .collect();
+            ids.sort();
+            let mut wanted = wanted.to_vec();
+            wanted.sort();
+            if ids == wanted {
+                return page;
+            }
+            assert!(started.elapsed() < Duration::from_secs(20), "{page}");
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    };
+    let page = wait_for_hers(&[&w2004, &w2018]);
+    let theirs = |id: &str| page["items"].as_array().unwrap().iter().find(|i| i["id"] == id).unwrap()["faces"].clone();
+    assert_eq!(theirs(&w2004), json!([{"box": first[0]["box"], "named": true}]));
+    assert_eq!(theirs(&w2018)[0]["named"], false);
+    let suggested = theirs(&w2018)[0].clone();
+    let unsure = hers("&order=unsure");
+    assert_eq!(
+        unsure["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| &i["id"])
+            .collect::<Vec<_>>(),
+        [&json!(w2018), &json!(w2004)],
+        "the one fotela matched comes before the one somebody named"
+    );
+    let first_page = hers("&order=unsure&limit=1");
+    let next = format!("&order=unsure&limit=1&after={}", first_page["next"].as_str().unwrap());
+    assert_eq!(hers(&next)["items"][0]["id"], w2004.as_str());
+    let refused = |query: &str| {
+        server
+            .request(&format!("/api/v1/libraries/family/{query}"), &with(&who.reader))
+            .status
+    };
+    assert_eq!(refused(&format!("assets?person={person}&order=best")), 400);
+    assert_eq!(refused("assets?favorite=1&order=unsure"), 400);
+    assert_eq!(refused(&format!("assets/ids?person={person}&order=unsure")), 400);
+    let queue = wait_for_queue(&server, &who.reader, |q| q["current"] == true);
+    assert_eq!(queue["suggestions"], json!([]), "{queue}");
+    assert_eq!(queue["counts"]["suggestions"], 0);
     let shown = faces_of(&server, &who.reader, &w2018);
     assert_eq!(shown.len(), 1);
     assert_eq!(
-        (&shown[0]["state"], &shown[0]["name"]),
-        (&json!("suggested"), &json!("Sunita"))
+        (&shown[0]["state"], &shown[0]["name"], &shown[0]["matched"]),
+        (&json!("suggested"), &json!("Sunita"), &json!(true))
     );
+    // Named by nobody, it is not the cover.
+    let people = get_ok(&server, "/api/v1/libraries/family/people", &who.reader);
+    assert_eq!(
+        (&people["people"][0]["faces"], &people["people"][0]["cover"]["asset"]),
+        (&json!(2), &json!(w2004))
+    );
+
+    // Not her: gone at once, and still once the faces are compared again; taken back, it is hers again.
+    let it = json!({"person_id": person, "faces": [{"asset": w2018, "box": suggested["box"]}]});
+    assert_eq!(send_op(&server, &who.owner, "face.reject", it.clone()).status, 200);
+    assert_eq!(hers("")["items"].as_array().unwrap().len(), 1);
+    assert_eq!(faces_of(&server, &who.reader, &w2018)[0]["state"], "unknown");
+    wait_for_queue(&server, &who.owner, |q| q["current"] == true);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(hers("")["items"].as_array().unwrap().len(), 1);
+    assert_eq!(send_op(&server, &who.owner, "face.clear", it).status, 200);
+    wait_for_hers(&[&w2004, &w2018]);
+    let queue = wait_for_queue(&server, &who.owner, |q| q["current"] == true);
     assert_eq!(queue["groups"], json!([]), "no three faces of one unknown person");
     assert_eq!(queue["unmatched"], json!([]));
 
-    // Skipped: saved, and asked in the skipped list from then on; still suggested in its detail.
+    // Skipped: saved, asked in the skipped list from then on, and not hers; still suggested in its detail.
     let her_2018 = json!([{"asset": w2018, "box": suggested["box"]}]);
     let skip = |value: bool| send_op(&server, &who.owner, "face.skip", json!({"faces": her_2018, "value": value}));
     assert_eq!(skip(true).status, 200);
@@ -450,11 +517,17 @@ fn faces_are_found_in_the_background_and_one_answer_suggests_the_same_person_on_
         (&queue["counts"]["suggestions"], &queue["counts"]["skipped"]),
         (&json!(0), &json!(1))
     );
-    assert_eq!(faces_of(&server, &who.reader, &w2018)[0]["state"], "suggested");
-    // Taken back, it is asked where it was.
+    let shown = faces_of(&server, &who.reader, &w2018);
+    assert_eq!(
+        (&shown[0]["state"], shown[0].get("matched")),
+        (&json!("suggested"), None),
+        "{shown:?}"
+    );
+    assert_eq!(hers("")["items"].as_array().unwrap().len(), 1);
+    // Taken back, it is hers.
     assert_eq!(skip(false).status, 200);
+    wait_for_hers(&[&w2004, &w2018]);
     let queue = get_ok(&server, "/api/v1/libraries/family/faces/queue", &who.reader);
-    assert_eq!(queue["suggestions"][0]["faces"][0]["asset"], w2018, "{queue}");
     assert_eq!(queue["skipped"], json!({"suggestions": [], "groups": []}));
     assert_eq!(skip(true).status, 200);
 
@@ -484,14 +557,12 @@ fn faces_are_found_in_the_background_and_one_answer_suggests_the_same_person_on_
         std::thread::sleep(Duration::from_millis(10));
     }
     eprintln!("the answer was in the proposal {:?} after it was recorded", started.elapsed());
-    // Its skip ended with the answer: taken back, the face is asked in the list of questions, not
-    // among the skipped (which is why the page skips it again when it takes back an answer given
-    // there).
+    // Its skip ended with the answer: taken back, the face is hers as matched, and not among the
+    // skipped (which is why the page skips it again when it takes back an answer given there).
     let clear = json!({"person_id": person, "faces": her_2018});
     assert_eq!(send_op(&server, &who.owner, "face.clear", clear).status, 200);
-    let queue = wait_for_queue(&server, &who.owner, |q| {
-        q["current"] == true && q["counts"]["suggestions"] == 1
-    });
+    let queue = wait_for_queue(&server, &who.owner, |q| q["current"] == true);
+    wait_for_hers(&[&w2004, &w2018]);
     assert_eq!(queue["counts"]["skipped"], 0, "{queue}");
     let yes = json!({"person_id": person, "faces": her_2018});
     assert_eq!(send_op(&server, &who.owner, "face.assign", yes).status, 200);
@@ -605,9 +676,18 @@ fn faces_are_found_in_the_background_and_one_answer_suggests_the_same_person_on_
         );
         std::thread::sleep(Duration::from_millis(25));
     }
-    // Finding is not done until the questions are made from every face found: her face on it is asked about.
-    let queue = get_ok(&server, "/api/v1/libraries/family/faces/queue", &who.owner);
-    assert_eq!(queue["suggestions"][0]["faces"][0]["asset"], uploaded.as_str(), "{queue}");
+    // Her face on it is hers, as matched.
+    let page = wait_for_hers(&[&w2004, &w2018, &uploaded]);
+    assert_eq!(
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["faces"][0]["named"] == false)
+            .count(),
+        1,
+        "{page}"
+    );
 
     // Off: the detail has no faces, and the names stay.
     let off = server.post(
@@ -616,6 +696,8 @@ fn faces_are_found_in_the_background_and_one_answer_suggests_the_same_person_on_
         &with(&who.admin),
     );
     assert_eq!(off.status, 200, "{}", text(&off));
+    // What fotela matched goes with it; what somebody said stays.
+    wait_for_hers(&[&w2004, &w2018]);
     assert!(
         get_ok(&server, &format!("/api/v1/assets/{w2004}"), &who.owner)
             .get("faces")
@@ -800,7 +882,8 @@ fn a_downloaded_model_is_used_after_a_restart_by_the_server_and_the_command_line
     let people = get_ok(&server, "/api/v1/libraries/family/people", &who.owner);
     assert_eq!(
         (&people["people"][0]["name"], &people["people"][0]["faces"]),
-        (&json!("Sunita"), &json!(1))
+        (&json!("Sunita"), &json!(2)),
+        "the photo somebody named her on, and the one matched to her"
     );
     drop(server);
     let said = String::from_utf8_lossy(&log.finish()).into_owned();

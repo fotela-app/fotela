@@ -933,7 +933,7 @@ fn a_far_away_face_is_neither_asked_about_nor_boxed_in_the_viewer_until_somebody
             ignored: Vec::new(),
             skipped: Vec::new(),
         };
-        shown_faces("A00", Some(&found), &mine, |_| None, &names)
+        shown_faces("A00", Some(&found), &mine, &HashMap::new(), |_| None, &names)
             .into_iter()
             .map(|f| (f.face_box, f.state))
             .collect()
