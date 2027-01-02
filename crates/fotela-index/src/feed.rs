@@ -3,7 +3,7 @@
 //! Every asset and album has a stamp, taken from a counter of its library
 //! each time [`crate::put_sidecar`] or [`crate::apply_record`] touches it, and
 //! an asset when its place names come, change or go ([`crate::put_places`],
-//! [`crate::clear_places`]). Nothing else stamps. The tables are a cache outside the canonical dump: a
+//! [`crate::clear_looked`]). Nothing else stamps. The tables are a cache outside the canonical dump: a
 //! rebuild stamps in another order than live changes did.
 
 use crate::Result;

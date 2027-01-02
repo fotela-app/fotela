@@ -2,7 +2,7 @@
 title: CI and releases
 status: current
 last_reviewed: 2026-12-30
-applies_to: [.github/workflows/ci.yml, .config/nextest.toml, .github/workflows/release.yml, scripts/ci-changes.sh, scripts/ci-tested.sh, scripts/release-tested.sh, scripts/test-shipped.sh, scripts/restic-for-tests.sh, scripts/restic-for-tests.py, scripts/package-release.sh, scripts/check-release.py, scripts/crate-licences.py, scripts/build-mac-app.sh, scripts/mac-update-manifest.py, docker/Dockerfile, scripts/build-search-pack.sh, scripts/search-pack/pins.sh, scripts/build-places.sh, scripts/places/pins.sh, .github/codeql/codeql-config.yml]
+applies_to: [.github/workflows/ci.yml, .config/nextest.toml, .github/workflows/release.yml, scripts/ci-changes.sh, scripts/ci-tested.sh, scripts/release-tested.sh, scripts/test-shipped.sh, scripts/restic-for-tests.sh, scripts/restic-for-tests.py, scripts/package-release.sh, scripts/check-release.py, scripts/crate-licences.py, scripts/build-mac-app.sh, scripts/mac-update-manifest.py, docker/Dockerfile, scripts/build-search-pack.sh, scripts/search-pack/pins.sh, scripts/build-places.sh, scripts/build-landmarks.sh, scripts/places/pins.sh, .github/codeql/codeql-config.yml]
 ---
 
 # CI and releases
@@ -75,6 +75,11 @@ gh release create places-<id> --repo fotela-app/fotela --prerelease --title "Pla
 Then paste the lines the script printed into `known`
 (`crates/fotela-core/src/places.rs`). A release, once published, is not changed: a new file gets a
 new id and a release of its own.
+
+The landmark file goes the same way: `scripts/build-landmarks.sh <dir>`, the tag and the file named
+by its id (`landmarks-<release>.<n>`), and the lines into `known` in
+`crates/fotela-core/src/landmarks.rs`. Put the text of `scripts/places/landmark-notices.txt` in the
+release as a file, because the sources of the sights ask for their notices to go with the data.
 
 ## The face model's release
 

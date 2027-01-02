@@ -1,7 +1,7 @@
 export const places = {
   // Administration → Place names.
   title: "Place names",
-  lead: "A photo with a position can say where it was taken in words: the town, the region and the country. fotela looks it up on this server, in a file of the world's borders. No position is sent anywhere.",
+  lead: "A photo with a position can say where it was taken in words: the town, the region and the country, and the landmark it was taken at. fotela looks it up on this server, in files of the world's borders and landmarks. No position is sent anywhere.",
   offTitle: "Place names are off",
   offDetail: "Turning them on downloads a file of {download} from fotela's releases on GitHub. It takes {size} on the disk.",
   turnOn: "Turn on",
@@ -14,6 +14,7 @@ export const places = {
   turnOff: "Turn off",
   turnOffTitle: "Turn place names off?",
   turnOffAsk: "The file and the names are deleted, which frees {size}. Your photos and their positions stay as they are.",
+  turnOffBothAsk: "The files and the names, landmarks too, are deleted, which frees {size}. Your photos and their positions stay as they are.",
   newer: "Newer borders are available ({download}).",
   update: "Update",
   damaged: "The file of borders is damaged:",
@@ -23,4 +24,19 @@ export const places = {
   credit: "Borders: © {osm}, {overture}. Open Database Licence.",
   creditOsm: "OpenStreetMap contributors",
   creditOverture: "Overture Maps Foundation",
+  creditBoth: "Borders and landmarks: © {osm}, {overture}. Open Database Licence. Sights: Overture Maps Foundation, Foursquare and others. {notices}",
+  creditNotices: "Notices and licences",
+  landmarks: "Landmarks",
+  landmarksFoot: "Parks, museums, monuments, peaks and other well-known places. Shops and restaurants are not named.",
+  landmarksOffer: "Name the landmark too",
+  landmarksOffDetail: "Downloads {download} from fotela's releases on GitHub, and takes {size} on the disk.",
+  landmarksFile: "Landmarks of {release}",
+  landmarksWaiting: {
+    one: "{size} on the disk · 1 photo is still to be looked up",
+    other: "{size} on the disk · {count} photos are still to be looked up",
+  },
+  landmarksNewer: "Newer landmarks are available ({download}).",
+  landmarksDamaged: "The file of landmarks is damaged:",
+  landmarksOffTitle: "Turn landmarks off?",
+  landmarksOffAsk: "The file and the names of landmarks are deleted, which frees {size}. The towns stay as they are.",
 } as const;

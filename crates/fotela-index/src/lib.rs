@@ -30,7 +30,10 @@ pub use face_match::{
 };
 pub use feed::{Change, ChangeKind, album, can_continue, changes_after, feed_head, newest_open, open_feed};
 pub use file::{IndexFile, for_sqlite};
-pub use place::{Placed, Position, clear_places, positions_to_place, positions_to_place_count, put_places};
+pub use place::{
+    Looked, Marked, Placed, Position, clear_looked, has_looked, positions_to_look, positions_to_look_count, put_landmarks,
+    put_places,
+};
 pub use query::{
     AlbumRow, ArrivedPhoto, AssetValues, CollectRow, Collection, CollectionCursor, Expired, FaceCandidate, FaceDecision,
     FaceDecisions, FaceSettings, Filters, GuestAsset, MonthCount, MonthCursor, NamedBlob, NamedFile, PersonRow, PrimaryBlob,
@@ -125,7 +128,14 @@ mod replace_tests {
             .unwrap()
             .collect::<rusqlite::Result<_>>()
             .unwrap();
-        let stay = ["asset_place", "external_seen", "face_match", "watch_seen", "watch_baseline"];
+        let stay = [
+            "asset_landmark",
+            "asset_place",
+            "external_seen",
+            "face_match",
+            "watch_seen",
+            "watch_baseline",
+        ];
         let mut named: Vec<&str> = REBUILT.iter().chain(FED).chain(&stay).copied().collect();
         named.sort_unstable();
         assert_eq!(there, named);

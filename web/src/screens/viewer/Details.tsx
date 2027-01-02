@@ -5,11 +5,11 @@ import { useAlbums, useAsset, useLibraries, useOp, useTags } from "../../api/que
 import type { Asset, AssetFace } from "../../api/shapes";
 import { formatBytes, formatCoordinate, formatDuration, formatMoment, formatOffset, language, t } from "../../i18n";
 import { ErrorText } from "../../shell/ErrorText";
-import { Button, CloseIcon, Disclosure, FileIcon, StarIcon } from "../../ui";
+import { Button, ChevronDownIcon, CloseIcon, FileIcon, StarIcon } from "../../ui";
 import { EditDetails, type EditFocus } from "./EditDetails";
 import { exposureCells, formatName, lens, sizeParts } from "./facts";
 import { chip, chipList, chipTarget, NamedPeople } from "./Faces";
-import { placeParts } from "./place";
+import { placeLines } from "./place";
 
 const Text = ({ children }: { children: ReactNode }) => <span translate="no">{children}</span>;
 
@@ -353,36 +353,60 @@ function Tags({ asset, slug, writer }: { asset: Asset; slug: string; writer: boo
   );
 }
 
+/** Where it was taken, in two short lines; opened, every name and the position. Without names, the position. */
+function Where({ asset }: { asset: Asset }) {
+  if (asset.gps === undefined) return null;
+  const numbers = t("viewer.placeValue", { lat: formatCoordinate(asset.gps.lat), lon: formatCoordinate(asset.gps.lon) });
+  const lines = asset.place === undefined ? undefined : placeLines(asset.place, language);
+  return (
+    <dl className={`${FIELD} m-0`}>
+      <dt className="sr-only">{t("viewer.place")}</dt>
+      <dd className="m-0">
+        {lines === undefined ? (
+          <div className="flex flex-col gap-0.5 px-2.5 py-2">
+            <span data-format className="font-semibold">
+              {numbers}
+            </span>
+            <span className="text-xs text-muted">{t("viewer.placeNumbers")}</span>
+          </div>
+        ) : (
+          <details className="group rounded-[9px] has-[summary:hover]:bg-hover">
+            <summary className="flex cursor-pointer list-none items-center gap-2.5 rounded-[9px] px-2.5 py-2 focus-visible:-outline-offset-2 [&::-webkit-details-marker]:hidden">
+              <span translate="no" className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="font-semibold break-words">{lines.first}</span>
+                {lines.second === "" ? null : <span className="truncate text-xs text-muted group-open:whitespace-normal">{lines.second}</span>}
+              </span>
+              <span className="flex flex-none text-muted transition-transform duration-150 group-open:rotate-180">
+                <ChevronDownIcon size={16} />
+              </span>
+            </summary>
+            <div className="flex flex-col gap-0.5 px-2.5 pb-2 text-xs text-muted">
+              {lines.all === undefined ? null : (
+                <span translate="no" className="break-words">
+                  {lines.all}
+                </span>
+              )}
+              <span data-format>{numbers}</span>
+            </div>
+          </details>
+        )}
+      </dd>
+    </dl>
+  );
+}
+
 function Lines({ asset, library, slug, writer, faces, onEdit }: { asset: Asset; library: string | undefined; slug: string; writer: boolean; faces: readonly AssetFace[]; onEdit(focus: EditFocus): void }) {
   const albums = useAlbums(slug, { enabled: asset.albums.length > 0 });
   const albumNames = asset.albums.flatMap((id) => {
     const title = albums.data?.find((one) => one.album_id === id)?.title;
     return title === undefined ? [] : [{ id, title }];
   });
-  const placeNames = asset.place === undefined ? [] : placeParts(asset.place, language);
-  const numbers = asset.gps === undefined ? null : t("viewer.placeValue", { lat: formatCoordinate(asset.gps.lat), lon: formatCoordinate(asset.gps.lon) });
   return (
     <>
       <Caption asset={asset} writer={writer} onEdit={() => onEdit("title")} />
       <Rating key={`rating ${asset.id}`} asset={asset} slug={slug} writer={writer} />
       <Facts asset={asset} writer={writer} onEdit={() => onEdit("captured")} />
-      {asset.gps !== undefined ? (
-        <dl className={`${FIELD} m-0 flex flex-col gap-0.5 px-2.5 py-2`}>
-          <dt className={LABEL}>{t("viewer.place")}</dt>
-          {placeNames.length > 0 ? (
-            <dd className="m-0">
-              <span translate="no">{placeNames.join(t("viewer.placeJoin"))}</span>
-              <Disclosure summary={t("viewer.placeNumbers")}>
-                <span data-format>{numbers}</span>
-              </Disclosure>
-            </dd>
-          ) : (
-            <dd data-format className="m-0">
-              {numbers}
-            </dd>
-          )}
-        </dl>
-      ) : null}
+      <Where key={`place ${asset.id}`} asset={asset} />
       <NamedPeople slug={slug} asset={asset.id} faces={faces} />
       {albumNames.length > 0 ? (
         <dl className="m-0 flex min-w-0 flex-col gap-1.5">

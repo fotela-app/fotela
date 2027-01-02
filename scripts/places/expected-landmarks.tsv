@@ -1,0 +1,74 @@
+# Public places and a pattern their landmark or sight has to match: city, latitude, longitude, place, pattern (any of its names, upper or lower case).
+paris	48.8584	2.2945	Eiffel Tower	eiffel
+paris	48.8556	2.2986	Champ de Mars	champ.de.mars
+paris	48.8610	2.3358	Louvre (courtyard)	louvre
+paris	48.8530	2.3499	Notre-Dame	notre.dame
+paris	48.8738	2.2950	Arc de Triomphe	triomphe
+paris	48.8867	2.3431	Sacre-Coeur	sacr
+paris	48.8462	2.3372	Luxembourg Garden	luxembourg
+paris	48.8600	2.3266	Musee d'Orsay	orsay
+paris	48.8809	2.3553	Gare du Nord	gare du nord
+london	51.5194	-0.1270	British Museum	british museum
+london	51.5055	-0.0754	Tower Bridge	tower bridge
+london	51.5081	-0.0759	Tower of London	tower of london|white tower
+london	51.5073	-0.1657	Hyde Park	hyde park
+london	51.5080	-0.1281	Trafalgar Square	trafalgar
+london	51.5033	-0.1196	London Eye	london eye
+london	51.4967	-0.1764	Natural History Museum	natural history
+nyc	40.7812	-73.9665	Central Park	central park
+nyc	40.6892	-74.0445	Statue of Liberty	liberty
+nyc	40.7580	-73.9855	Times Square	times sq
+nyc	40.7484	-73.9857	Empire State Building	empire state
+nyc	40.7061	-73.9969	Brooklyn Bridge	brooklyn bridge
+nyc	40.7794	-73.9632	Metropolitan Museum	metropolitan museum
+nyc	40.7527	-73.9772	Grand Central	grand central
+tokyo	35.7148	139.7967	Senso-ji	浅草寺|senso
+tokyo	35.6586	139.7454	Tokyo Tower	東京タワー|tokyo tower
+tokyo	35.7146	139.7732	Ueno Park	上野.*公園|ueno park
+tokyo	35.6852	139.7528	Imperial Palace	皇居|imperial palace|宮
+tokyo	35.6852	139.7100	Shinjuku Gyoen	新宿御苑
+tokyo	35.6764	139.6993	Meiji Shrine	明治神宮
+tokyo	35.7101	139.8107	Skytree	スカイツリー|skytree
+beijing	39.91583	116.39083	Forbidden City	故宫|太和|紫禁|故宮
+beijing	39.88220	116.40660	Temple of Heaven	天坛|祈年
+beijing	39.99750	116.26890	Summer Palace	颐和园|万寿山
+beijing	39.90457	116.39139	Tiananmen Square	天安门
+beijing	39.92444	116.38305	Beihai Park	北海
+beijing	39.99154	116.39048	Bird's Nest	国家体育场|鸟巢
+beijing	39.98972	116.30528	Peking University	北京大学
+shanghai	31.24167	121.49472	Oriental Pearl	东方明珠
+shanghai	31.22917	121.48750	Yu Garden	豫园
+shanghai	31.23090	121.47030	People's Square/Park	人民
+shanghai	31.23028	121.47056	Shanghai Museum	上海博物馆
+rome	41.8902	12.4922	Colosseum	colosseo|anfiteatro
+rome	41.9009	12.4833	Trevi Fountain	trevi
+rome	41.9022	12.4539	St Peter's Basilica	san pietro
+rome	41.8986	12.4769	Pantheon	pantheon
+rome	41.8925	12.4853	Roman Forum	foro romano|fori
+rome	41.9060	12.4828	Spanish Steps	spagna|trinit
+sydney	-33.8568	151.2153	Opera House	opera house
+sydney	-33.8523	151.2108	Harbour Bridge	harbour bridge
+sydney	-33.8915	151.2767	Bondi Beach	bondi beach
+sydney	-33.8642	151.2166	Royal Botanic Garden	botanic
+sydney	-33.8433	151.2411	Taronga Zoo	taronga
+sf	37.8199	-122.4783	Golden Gate Bridge	golden gate bridge
+sf	37.8267	-122.4230	Alcatraz	alcatraz
+sf	37.7694	-122.4862	Golden Gate Park	golden gate park
+sf	37.8087	-122.4098	Pier 39	pier 39
+yosemite	37.7460	-119.5332	Half Dome	half dome
+yosemite	37.7308	-119.5737	Glacier Point	glacier point
+yosemite	37.7456	-119.5936	Yosemite Valley	yosemite
+singapore	1.2816	103.8636	Gardens by the Bay	gardens by the bay|supertree
+singapore	1.2834	103.8607	Marina Bay Sands	marina bay sands
+singapore	1.3554	103.9867	Changi Airport	changi airport
+singapore	1.3138	103.8159	Botanic Gardens	botanic
+orlando	28.4177	-81.5812	Magic Kingdom	magic kingdom
+orlando	28.3747	-81.5494	Epcot	epcot
+orlando	28.4744	-81.4678	Universal Studios	universal
+kyoto	35.0394	135.7292	Kinkaku-ji	金閣|鹿苑
+kyoto	34.9671	135.7727	Fushimi Inari	伏見稲荷
+kyoto	34.9949	135.7850	Kiyomizu-dera	清水寺
+kyoto	35.0142	135.7482	Nijo Castle	二条城
+kyoto	34.9858	135.7588	Kyoto Station	京都駅
+agra	27.1731	78.0421	Taj Mahal (gardens)	taj
+huangshan	30.1320	118.1660	Huangshan	黄山

@@ -8,9 +8,10 @@
 //!       time a full index rebuild
 //!   cargo run --release -p fotela-core --example bench -- places <border file> <points> <assets>
 //!       import <assets> synthetic photos taken at the points (latitude and longitude, tab-separated,
-//!       a line each), then time looking them up and removing what was found, as `serve` does it
+//!       a line each), then time looking them up and removing what was found, as `serve` does it;
+//!       `landmarks <landmark file> <points> <assets>` is the same with that file
 
-use fotela_core::{Borders, Env, Instance, Tuning, Viewer};
+use fotela_core::{Borders, Env, Instance, Landmarks, Looked, Position, Tuning, Viewer};
 use fotela_media::testkit::{JpegSpec, jpeg};
 use fotela_protocol::Op;
 use std::path::Path;
@@ -143,15 +144,89 @@ fn main() {
             drop(inst);
             std::fs::remove_dir_all(&dir).unwrap();
         }
-        Some("places") => places(Path::new(&args[1]), Path::new(&args[2]), args[3].parse().unwrap()),
-        _ => eprintln!("usage: bench synth <dir> <count> | rebuild <assets> <ops> | places <border file> <points> <assets>"),
+        Some(kind @ ("places" | "landmarks")) => {
+            let looked = if kind == "places" { Looked::Places } else { Looked::Landmarks };
+            places(looked, Path::new(&args[1]), Path::new(&args[2]), args[3].parse().unwrap())
+        }
+        _ => eprintln!(
+            "usage: bench synth <dir> <count> | rebuild <assets> <ops> | places <border file> <points> <assets> | landmarks <landmark file> <points> <assets>"
+        ),
     }
 }
 
 /// Photos in one page of the worker in `serve`.
 const PAGE: u32 = 300;
 
-fn places(file: &Path, points: &Path, assets: u32) {
+/// How long the lookups of one page took, in all and the slowest, and storing them, and how many have a name.
+struct Timed {
+    finding: f64,
+    slowest: f64,
+    storing: f64,
+    named: u32,
+}
+
+fn page_of<T>(
+    page: Vec<Position>,
+    find: impl Fn(&Position) -> T,
+    has_name: impl Fn(&T) -> bool,
+    put: impl FnOnce(&[(Position, T)]),
+) -> Timed {
+    let (mut finding, mut slowest, mut named) = (0.0f64, 0.0f64, 0);
+    let mut found = Vec::new();
+    for position in page {
+        let t = Instant::now();
+        let one = find(&position);
+        let secs = t.elapsed().as_secs_f64();
+        finding += secs;
+        slowest = slowest.max(secs);
+        named += u32::from(has_name(&one));
+        found.push((position, one));
+    }
+    let t = Instant::now();
+    put(&found);
+    Timed {
+        finding,
+        slowest,
+        storing: t.elapsed().as_secs_f64(),
+        named,
+    }
+}
+
+/// Looks a page up in an open file, and stores it.
+type LookUp = Box<dyn Fn(&Instance, Vec<Position>) -> Timed>;
+
+fn opened(looked: Looked, file: &Path) -> (String, LookUp) {
+    match looked {
+        Looked::Places => {
+            let borders = Borders::open(file).unwrap();
+            let id = borders.id().to_owned();
+            let look = move |inst: &Instance, page: Vec<Position>| {
+                page_of(
+                    page,
+                    |p| borders.find(p.lat, p.lon).unwrap(),
+                    |placed| placed.town.is_some(),
+                    |found| inst.places_put(found).unwrap(),
+                )
+            };
+            (id, Box::new(look))
+        }
+        Looked::Landmarks => {
+            let landmarks = Landmarks::open(file).unwrap();
+            let id = landmarks.id().to_owned();
+            let look = move |inst: &Instance, page: Vec<Position>| {
+                page_of(
+                    page,
+                    |p| landmarks.find(p.lat, p.lon).unwrap(),
+                    |marked| marked.landmark.is_some() || marked.sight.is_some(),
+                    |found| inst.landmarks_put(found).unwrap(),
+                )
+            };
+            (id, Box::new(look))
+        }
+    }
+}
+
+fn places(looked: Looked, file: &Path, points: &Path, assets: u32) {
     let points: Vec<(f64, f64)> = std::fs::read_to_string(points)
         .unwrap()
         .lines()
@@ -186,40 +261,31 @@ fn places(file: &Path, points: &Path, assets: u32) {
     let viewer = Viewer::beside(&inst).unwrap();
     let reader = viewer.reader().unwrap();
     let t = Instant::now();
-    let borders = Borders::open(file).unwrap();
-    println!("opened the border file in {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
+    let (id, look_up) = opened(looked, file);
+    println!("opened the file in {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
     let (mut finding, mut slowest, mut storing, mut longest) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
     let (mut after, mut done, mut named) = (String::new(), 0u32, 0u32);
     loop {
-        let page = reader.positions_to_place(borders.id(), &after, PAGE).unwrap();
+        let page = reader.positions_to_look(looked, &id, &after, PAGE).unwrap();
         let Some(last) = page.last() else { break };
         after = last.asset_id.clone();
-        let mut found = Vec::new();
-        for position in page {
-            let t = Instant::now();
-            let placed = borders.find(position.lat, position.lon).unwrap();
-            let secs = t.elapsed().as_secs_f64();
-            finding += secs;
-            slowest = slowest.max(secs);
-            named += u32::from(placed.town.is_some());
-            found.push((position, placed));
-        }
-        done += found.len() as u32;
-        let t = Instant::now();
-        inst.places_put(&found).unwrap();
-        let secs = t.elapsed().as_secs_f64();
-        storing += secs;
-        longest = longest.max(secs);
+        done += page.len() as u32;
+        let timed = look_up(&inst, page);
+        finding += timed.finding;
+        slowest = slowest.max(timed.slowest);
+        storing += timed.storing;
+        longest = longest.max(timed.storing);
+        named += timed.named;
     }
     println!(
-        "looked up {done} positions ({named} in a town) in {finding:.1} s, the slowest {:.1} ms; stored them in {storing:.1} s, the longest page {:.1} ms",
+        "looked up {done} positions ({named} with a name) in {finding:.1} s, the slowest {:.1} ms; stored them in {storing:.1} s, the longest page {:.1} ms",
         slowest * 1e3,
         longest * 1e3
     );
     let (mut removing, mut longest, mut removed) = (0.0f64, 0.0f64, 0);
     loop {
         let t = Instant::now();
-        let some = inst.places_clear(PAGE).unwrap();
+        let some = inst.looked_clear(looked, PAGE).unwrap();
         let secs = t.elapsed().as_secs_f64();
         if some == 0 {
             break;

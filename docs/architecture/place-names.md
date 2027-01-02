@@ -1,8 +1,8 @@
 ---
 title: Place names
 status: current
-last_reviewed: 2026-12-30
-applies_to: [scripts/build-places.sh, scripts/places/, crates/fotela-index/src/place.rs, crates/fotela-store/src/places.rs, crates/fotela-core/src/places.rs, crates/fotela-core/tests/places.rs, crates/fotela-core/tests/fixtures/places/, crates/fotela/src/places.rs, crates/fotela/tests/places_serve.rs, web/src/screens/console/Places.tsx, web/src/screens/viewer/place.ts, web/walk/scenarios/places.ts]
+last_reviewed: 2027-01-01
+applies_to: [scripts/build-places.sh, scripts/build-landmarks.sh, scripts/places/, crates/fotela-index/src/place.rs, crates/fotela-store/src/places.rs, crates/fotela-core/src/places.rs, crates/fotela-core/src/landmarks.rs, crates/fotela-core/tests/places.rs, crates/fotela-core/tests/fixtures/places/, crates/fotela/src/places.rs, crates/fotela/tests/places_serve.rs, web/src/screens/console/Places.tsx, web/src/screens/viewer/place.ts, web/walk/scenarios/places.ts]
 ---
 
 # Place names
@@ -12,6 +12,9 @@ A photo with a position can say where it was taken in words: the town, the regio
 administrative borders, so no position is sent anywhere. The file is published in a release of
 fotela's own, and **nothing is downloaded until an administrator asks** (Administration → Place
 names). Nothing about it is truth: the file and what was found in it are caches.
+
+A second file, of landmarks, can be turned on as well ([Landmarks](#landmarks), OpenSpec
+`landmark-names`): a photo is then also said to be in a park or a museum, or near a monument.
 
 ## The file is the setting
 
@@ -130,39 +133,119 @@ again. The same extract gives the same bytes, and `about.inputs` names it by SHA
 The id is the Overture release's date and a counter. How a file is published is in
 [CI and releases](../guides/ci-and-releases.md#the-border-files-release).
 
+## Landmarks
+
+The landmark file is the border file again with other contents: a file of its own, a release of its
+own, and a switch of its own on the same page. What the sections above say of the download, of the
+update, of a damaged file and of the start holds for it too, with these differences:
+
+- Its files are in `db/places/landmarks/` (`PlacesFolder::landmarks`), and this build knows one
+  (`fotela_core::known_landmarks`): 295 MB to download and 522 MB on the disk, with 2.1 million
+  landmarks and 3.5 million sights.
+- **Landmarks are a part of place names.** They can be turned on only while place names are on, and
+  turning place names off deletes both files. With a landmark file and no border file (its download
+  was interrupted, or it is damaged) no landmark is shown.
+- Either file comes, goes or is replaced without the other being looked up again: what was found in
+  each is in a table of its own.
+
+### The landmark file
+
+A SQLite database with `user_version` 1 and `about.kind` `landmarks`, which the border file does not
+have, so that one is never taken for the other. `scripts/places/landmarks.py` writes it and is the
+reference for the lookup; `fotela_core::Landmarks` (`crates/fotela-core/src/landmarks.rs`) reads it,
+read-only.
+
+| Table | Columns | What it holds |
+| --- | --- | --- |
+| `about` | `key`, `value` | As in the border file, with `kind` and `notices` (the notices of the sights' sources, in full) |
+| `landmark` | `id`, `languages`, `km2`, `scale`, `name`, `en`, `zh`, `outline` | Named parks, protected areas, lakes, buildings, peaks, bridges and so on. `languages`: in how many its name is known. `km2`: its size, or null for a point or a line. `scale`: parts of a degree the outline is in |
+| `box` | `id`, `x0`, `x1`, `y0`, `y1` | An R*Tree of each landmark's bounding box |
+| `sight` | `id`, `x`, `y`, `name`, `en`, `zh` | Single points: museums, monuments, places of worship, viewpoints. `x`, `y` in 1/100000 degree |
+
+An outline is written as in the border file. It is in 1/10000 degree for areas of
+1 km² and more, and in 1/100000 (about 1 m) for smaller ones, buildings, points and lines: a photo
+is often taken a few metres inside a small park, and the rough outline put it outside. A sight's id is the number of its square of 1/100
+degree times 4096, plus a counter, so that the sights near a point are read without an index.
+
+### Which landmark, and which sight
+
+`Landmarks::find` gives the row of a landmark and of a sight, each possibly none.
+
+**The landmark.** How many languages name a thing stands for how well known it is, which is what
+picks Hyde Park and not the flower bed in it.
+
+1. Everything that holds the point counts with its number of languages. Something that does not
+   hold it counts too when it is within 50 m and named in 5 languages or more, for less the farther it is
+   (`languages × (1 − metres / 60)`).
+2. The greatest weight wins when it is 2 or more. Of two that weigh the same, the smaller area wins.
+3. Otherwise it is the smallest named area that holds the point.
+
+**The sight** is the nearest one within 30 m. It is shown with "near", because a position is often
+off by that much.
+
+What is shown leaves out a landmark called as the town, region or country, and a sight called as
+any of the rest, in any language: a sight is often listed under one name only. The town always stays,
+so that an app that does not know landmarks loses nothing.
+
+### What is in it
+
+`scripts/build-landmarks.sh <output-dir>` is a maintainer's step, as `build-places.sh` is. It reads
+Overture's base theme (land use, land, water, infrastructure), its buildings with a name in another
+language, and its places of the kinds in `scripts/places/sights.py`, all of the release in
+`pins.sh`.
+
+- **No shops, restaurants or hotels**, and no list of what else is near (decided by the user on
+  2027-01-01).
+- Islands are left out, and so are areas over 2,000 km², which say no more than the region does;
+  national parks count up to 25,000 km².
+- Only outlines under the ODbL or in the public domain: Overture also has buildings under other
+  licences, and they are not taken.
+
+`scripts/places/corrections.tsv` adds, renames and drops single places by hand. The file is made
+better there, and the next file has it. `scripts/places/expected-landmarks.tsv` holds 73 public
+places with what each is to be called. The build refuses a file that names fewer of them than
+`LANDMARKS_AT_LEAST` in `pins.sh`, so that a new file is never worse than the last. The first file
+names 67 of them, 65 by the landmark alone. Known to be weak: in an ordinary street of a city there
+is often nothing to name, and then the town stands alone as before.
+
 ## What is stored, and when it counts
 
 The index table `asset_place` ([index](index.md)) holds, for each looked-up asset, the position,
 the file's id and the rows found. It never holds names. What is stored counts only while the asset
 still has that position **and** the file named is the one open. So a changed position never shows
-the old place, and a new file never gives a row of the old one.
+the old place, and a new file never gives a row of the old one. `asset_landmark` is the same for
+the landmark file, with the rows of the landmark and the sight.
 
-**The changes feed.** When what was found is stored or removed (`put_places`, `clear_places`), an
+**The changes feed.** When what was found is stored or removed (`put_places`, `put_landmarks`, `clear_looked`), an
 asset that has a name now or had one before is stamped in the same transaction, so that an app that
 follows the feed reads it again. So its names come, change or go there, and a new file stamps it even
 when the names stay the same. A position with no name, before and after, stamps nothing.
 
 ## The worker
 
-A thread of `serve` (`crates/fotela/src/places.rs`). While place names are on it looks up the
+Two threads of `serve` (`crates/fotela/src/places.rs`), one for each file, each with a desk of its
+own (`App::desk`). They are the same code, and what follows is true of both, with
+`Instance::landmarks_put` for landmarks. While place names are on the thread looks up the
 positions that have nothing stored for the open file, 300 at a time, and looks again when the index
 changes. It looks up off the writer thread and stores each page in a short `Writer::run` closure
 (`Instance::places_put`), giving way to requests (`quiet.rs`). An upload's import waits for no
 lookup, only for a page that is being stored. After an error the worker waits a minute.
 
 While place names are off it removes what was stored, also a page at a time
-(`Instance::places_clear`). It does so from what is in the index, so a removal that a restart
+(`Instance::looked_clear`). It does so from what is in the index, so a removal that a restart
 interrupted goes on at the next start.
 
 While the server is [look only](operator-channel.md) it writes nothing.
 
 Measured on 2026-12-30 (release build, a Mac, `cargo run --release -p fotela-core --example bench
--- places <border file> <points> 100000`): 100,000 photos took 114 s on the background thread,
-1.1 ms each. The writer thread was held 7.9 ms at most at a time. Removing them took 0.4 s in all.
+-- places <border file> <points> 100000`; `landmarks` with the landmark file does the same for it): 100,000 photos took 114 s on the background thread,
+1.1 ms each. The writer thread was held 7.9 ms at most at a time. Removing them took 0.4 s in all. Landmarks, measured on
+2027-01-01 at points beside landmarks and sights: 4.0 s for 100,000 photos, 3.6 ms for the slowest
+lookup, and the writer thread held 6.7 ms at most at a time.
 
 ## The routes
 
-All four are an administrator's, from the page. No password is asked again. The three `POST`s take
+All seven are an administrator's, from the page. No password is asked again. The six `POST`s take
 `{}`, are [fixed](fixed-settings.md) by `places`, and are refused while the server is look only.
 
 | Route | What it does |
@@ -170,11 +253,15 @@ All four are an administrator's, from the page. No password is asked again. The 
 | `GET /api/admin/places` | The state |
 | `POST /api/admin/places/on` | Turns place names on, updates the borders, or tries again. With the known file already in use it changes nothing. 409 while a download runs |
 | `POST /api/admin/places/cancel` | Ends a download. What was in use stays |
-| `POST /api/admin/places/off` | Ends a download, deletes the files, and lets the worker remove the names. 500 when a file could not be deleted |
+| `POST /api/admin/places/off` | Ends a download, deletes the files, and lets the worker remove the names; of landmarks too. 500 when a file could not be deleted |
+| `POST /api/admin/places/landmarks/on` | The same as `on` for landmarks. 409 also while place names are off |
+| `POST /api/admin/places/landmarks/cancel` | Ends a download of landmarks |
+| `POST /api/admin/places/landmarks/off` | As `off`, for landmarks alone. The towns stay |
 
 Each answers the state: `on`; `offered` (`id`, `download`, `size`); `update`; `removing`; and, when
 there is one, `download` (`done`, `total`), `failed` (why the last download failed), `damaged`,
-`waiting` (photos still to be looked up) and `file` (`id`, `release`, `size`).
+`waiting` (photos still to be looked up) and `file` (`id`, `release`, `size`). `landmarks` holds the
+same fields for the landmark file.
 
 The page is `web/src/screens/console/Places.tsx` ([the web page](web-page.md) §32.9c).
 
@@ -186,7 +273,7 @@ it is in [the app contract](../reference/app-contract.md).
 
 ## Encrypted data directories
 
-The border file in `db/places/` is kept plain, because it is the same for everybody. What was found
+The files in `db/places/` are kept plain, because they are the same for everybody. What was found
 for each photo is in the index, which is encrypted there.
 
 ## The licence
@@ -195,6 +282,12 @@ The borders are from the Overture Maps Foundation's divisions, under the Open Da
 1.0. The credit is "© OpenStreetMap contributors, Overture Maps Foundation". The file carries it
 (`about.credit`, `about.licence`), and the page shows it.
 
+The landmarks are under the ODbL too, with the same credit. The sights are Overture's places, which
+are under CDLA-Permissive-2.0, Apache-2.0 (Foursquare) and CC0 (accepted by the user on 2027-01-01).
+They are a table of their own and are not joined to the landmarks. The notices they ask for are in
+`scripts/places/landmark-notices.txt`, go into the file (`about.notices`) and belong in the notes of
+its release.
+
 ## Tests
 
 - `crates/fotela-core/tests/fixtures/places/` has small files of countries that do not exist
@@ -202,7 +295,9 @@ The borders are from the Overture Maps Foundation's divisions, under the Open Da
   made by `scripts/places/small.py`. `crates/fotela-core/tests/places.rs` holds the lookup to them.
 - The same file has one test against the published file: set `FOTELA_PLACES_FILE` to it, unpacked,
   and `FOTELA_PLACES_POINTS` to points that `scripts/places/check.py <file> <n> <out>` wrote.
-  Without both it prints NOT TESTED.
+  Without both it prints NOT TESTED. `landmarks.1.db`, `landmarks.2.db` and `landmarks.tsv` are the
+  same for landmarks, with `FOTELA_LANDMARKS_FILE` and `FOTELA_LANDMARKS_POINTS`, the points written by
+  `scripts/places/check_landmarks.py <file> <at least> <n> <out>`.
 - The download is tested in `crates/fotela-store/src/places.rs` against a local HTTPS server, the
   routes and the worker in `crates/fotela/src/places.rs` with a stand-in download, and the real
   `serve` in `crates/fotela/tests/places_serve.rs` with a small file put into `db/places/`. None of

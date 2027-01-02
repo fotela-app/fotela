@@ -5,7 +5,7 @@ use crate::dirlock::{DirLock, LockMode};
 use crate::env::OriginalsChoice;
 use crate::lease::PreviousIndex;
 use crate::rebuild::{self, PurgeFiles};
-use crate::{Env, Error, Placed, Position, Result, io_err};
+use crate::{Env, Error, Looked, Marked, Placed, Position, Result, io_err};
 use fotela_index::{self as index, Index, IndexFile};
 use fotela_protocol::journal::FaceRef;
 use fotela_protocol::{FORMAT_VERSION, InstanceDoc, InstanceId, LibraryDoc, LibraryId, Locator, Mode, Slug};
@@ -923,16 +923,27 @@ impl Instance {
         fotela_store::FaceModelsFolder::in_cache(&self.cache_dir, self.env.tuning.durable)
     }
 
+    /// The landmark files, in a folder of their own within that one.
+    pub fn landmarks_folder(&self) -> fotela_store::PlacesFolder {
+        self.places_folder().landmarks()
+    }
+
     /// Stores what a border file says of these positions.
     pub fn places_put(&self, found: &[(Position, Placed)]) -> Result<()> {
         self.changeable()?;
         Ok(self.index().tx(|conn| index::put_places(conn, found))?)
     }
 
-    /// Removes at most `limit` of what was stored; how many were removed.
-    pub fn places_clear(&self, limit: u32) -> Result<usize> {
+    /// Stores what a landmark file says of these positions.
+    pub fn landmarks_put(&self, found: &[(Position, Marked)]) -> Result<()> {
         self.changeable()?;
-        Ok(self.index().tx(|conn| index::clear_places(conn, limit))?)
+        Ok(self.index().tx(|conn| index::put_landmarks(conn, found))?)
+    }
+
+    /// Removes at most `limit` of what was stored of such a file; how many were removed.
+    pub fn looked_clear(&self, looked: Looked, limit: u32) -> Result<usize> {
+        self.changeable()?;
+        Ok(self.index().tx(|conn| index::clear_looked(conn, looked, limit))?)
     }
 
     /// Stores the faces matched to people of the library, and removes the matches of the faces `gone`.

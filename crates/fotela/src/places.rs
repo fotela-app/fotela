@@ -13,6 +13,11 @@
 //! removes what was stored, so that a removal a restart interrupted goes on.
 //! It writes nothing while the server is look only. No position and no name of
 //! a photo's place is logged.
+//!
+//! Landmarks (the landmark-names change) are the same again with a file, a
+//! desk and a worker of their own, so that either comes and goes without the
+//! other. They are a part of place names: they are turned on only while those
+//! are on, and turning place names off turns both off.
 
 use crate::serve::{App, Failure};
 use axum::Json;
@@ -20,7 +25,10 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use fotela_core::{Borders, IndexReader, InstallError, Instance, PlacesFile, PlacesFolder, PlacesSource, known_places};
+use fotela_core::{
+    Borders, IndexReader, InstallError, Instance, Landmarks, Looked, PlacesFile, PlacesFolder, PlacesSource, Viewer,
+    known_landmarks, known_places,
+};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
@@ -58,8 +66,9 @@ struct Status {
     removing: bool,
 }
 
-/// Place names, between the routes, the download and the worker.
+/// Place names, or landmarks, between the routes, the download and the worker.
 pub(crate) struct PlacesDesk {
+    looked: Looked,
     folder: PlacesFolder,
     /// The file this build knows.
     known: PlacesFile,
@@ -74,17 +83,22 @@ pub(crate) struct PlacesDesk {
 
 impl PlacesDesk {
     /// The files in `folder`, and the one this build knows fetched from its address.
-    pub(crate) fn new(folder: PlacesFolder) -> PlacesDesk {
+    pub(crate) fn new(looked: Looked, folder: PlacesFolder) -> PlacesDesk {
         let fetch: Fetch = Box::new(|folder, file, progress| {
             let source = PlacesSource::system().map_err(InstallError::Failed)?;
             folder.install(file, &source, progress)
         });
-        PlacesDesk::with(folder, known_places(), fetch)
+        let known = match looked {
+            Looked::Places => known_places(),
+            Looked::Landmarks => known_landmarks(),
+        };
+        PlacesDesk::with(looked, folder, known, fetch)
     }
 
     /// The desk that knows `known` and gets it by `fetch`.
-    pub(crate) fn with(folder: PlacesFolder, known: PlacesFile, fetch: Fetch) -> PlacesDesk {
+    pub(crate) fn with(looked: Looked, folder: PlacesFolder, known: PlacesFile, fetch: Fetch) -> PlacesDesk {
         PlacesDesk {
+            looked,
             folder,
             known,
             fetch,
@@ -95,17 +109,55 @@ impl PlacesDesk {
         }
     }
 
+    /// What the log calls it.
+    fn called(&self) -> &'static str {
+        match self.looked {
+            Looked::Places => "places",
+            Looked::Landmarks => "landmarks",
+        }
+    }
+
+    /// The id and the release of the file in use. Copied, and the file let go at once: held on to,
+    /// it could not be closed to be replaced.
+    fn in_use(&self, viewer: &Viewer) -> Option<(String, String)> {
+        match self.looked {
+            Looked::Places => viewer.places().map(|f| (f.id().to_owned(), f.release().to_owned())),
+            Looked::Landmarks => viewer.landmarks().map(|f| (f.id().to_owned(), f.release().to_owned())),
+        }
+    }
+
+    fn uses(&self, viewer: &Viewer, id: &str) -> bool {
+        self.in_use(viewer).is_some_and(|(used, _)| used == id)
+    }
+
+    /// Opens the installed file `id` and uses it from now on, or says why it cannot be used.
+    fn take_up(&self, viewer: &Viewer, id: &str) -> Result<(), String> {
+        let path = self.folder.for_reader(id);
+        match self.looked {
+            Looked::Places => viewer.replace_places(Some(Borders::open(&path)?)),
+            Looked::Landmarks => viewer.replace_landmarks(Some(Landmarks::open(&path)?)),
+        };
+        Ok(())
+    }
+
+    fn let_go(&self, viewer: &Viewer) {
+        match self.looked {
+            Looked::Places => viewer.replace_places(None),
+            Looked::Landmarks => viewer.replace_landmarks(None),
+        };
+    }
+
     /// Takes up what is installed, before the server answers: the known file, or else the last
     /// by name that opens. Nothing here stops the server.
-    pub(crate) fn open(&self, viewer: &fotela_core::Viewer) {
+    pub(crate) fn open(&self, viewer: &Viewer) {
         let _changing = self.changing();
         if let Err(e) = self.folder.tidy() {
-            eprintln!("places: {e}");
+            eprintln!("{}: {e}", self.called());
         }
         let mut ids = match self.folder.installed() {
             Ok(ids) => ids,
             Err(e) => {
-                eprintln!("places: off: the border files cannot be listed: {e}");
+                eprintln!("{}: off: its files cannot be listed: {e}", self.called());
                 return;
             }
         };
@@ -113,9 +165,8 @@ impl PlacesDesk {
         ids.sort_by_key(|id| *id == self.known.id);
         let mut why = None;
         for id in ids.iter().rev() {
-            match Borders::open(&self.folder.for_reader(id)) {
-                Ok(borders) => {
-                    viewer.replace_places(Some(borders));
+            match self.take_up(viewer, id) {
+                Ok(()) => {
                     self.remove_others(id);
                     return;
                 }
@@ -125,7 +176,7 @@ impl PlacesDesk {
             }
         }
         if let Some(why) = why {
-            eprintln!("places: off: the border file cannot be used: {why}");
+            eprintln!("{}: off: the file cannot be used: {why}", self.called());
             self.status().damaged = Some(why);
         }
     }
@@ -156,7 +207,7 @@ impl PlacesDesk {
 
     fn remove(&self, id: &str) {
         if let Err(e) = self.folder.remove(id) {
-            eprintln!("places: a border file could not be deleted: {e}");
+            eprintln!("{}: a file could not be deleted: {e}", self.called());
         }
     }
 
@@ -164,21 +215,26 @@ impl PlacesDesk {
     fn remove_others(&self, keep: &str) {
         match self.folder.installed() {
             Ok(ids) => ids.iter().filter(|id| *id != keep).for_each(|id| self.remove(id)),
-            Err(e) => eprintln!("places: the border files cannot be listed: {e}"),
+            Err(e) => eprintln!("{}: its files cannot be listed: {e}", self.called()),
         }
     }
 }
 
 /// Starts the download of the known file, unless it is the one in use.
-fn start_download(app: &Arc<App>) -> Result<(), Failure> {
-    let desk = &app.places;
+fn start_download(app: &Arc<App>, looked: Looked) -> Result<(), Failure> {
+    let desk = app.desk(looked);
     let cancel = Arc::new(AtomicBool::new(false));
     {
         let mut status = desk.status();
         if status.running.is_some() {
             return Err(Failure(StatusCode::CONFLICT, "a download is under way".into()));
         }
-        if app.viewer.places().is_some_and(|b| b.id() == desk.known.id) {
+        // Asked under this hold: turning place names off lets the borders go first and then ends what
+        // is running here.
+        if looked == Looked::Landmarks && app.viewer.places().is_none() {
+            return Err(Failure(StatusCode::CONFLICT, "place names are off".into()));
+        }
+        if desk.uses(&app.viewer, &desk.known.id) {
             return Ok(());
         }
         status.running = Some(Downloading {
@@ -190,10 +246,10 @@ fn start_download(app: &Arc<App>) -> Result<(), Failure> {
     }
     let on = app.clone();
     let spawned = std::thread::Builder::new()
-        .name("places-download".into())
-        .spawn(move || download(&on, &cancel));
+        .name(format!("{}-download", desk.called()))
+        .spawn(move || download(&on, looked, &cancel));
     if let Err(e) = spawned {
-        eprintln!("places: the download cannot be started: {e}");
+        eprintln!("{}: the download cannot be started: {e}", desk.called());
         let mut status = desk.status();
         status.running = None;
         status.failed = Some("the download could not be started".into());
@@ -202,10 +258,10 @@ fn start_download(app: &Arc<App>) -> Result<(), Failure> {
 }
 
 /// Fetches the known file and puts it in the old one's place.
-fn download(app: &App, cancel: &AtomicBool) {
-    let desk = &app.places;
+fn download(app: &App, looked: Looked, cancel: &AtomicBool) {
+    let desk = app.desk(looked);
     let id = desk.known.id.as_str();
-    eprintln!("places: downloading {id}");
+    eprintln!("{}: downloading {id}", desk.called());
     let fetched = (desk.fetch)(&desk.folder, &desk.known, &mut |done| {
         if let Some(running) = &mut desk.status().running {
             running.done = done;
@@ -216,17 +272,16 @@ fn download(app: &App, cancel: &AtomicBool) {
     let mut installed = false;
     let mut failed = None;
     if cancel.load(Ordering::SeqCst) || fetched == Err(InstallError::Cancelled) {
-        if fetched.is_ok() && app.viewer.places().is_none_or(|b| b.id() != id) {
+        if fetched.is_ok() && !desk.uses(&app.viewer, id) {
             desk.remove(id);
         }
-        eprintln!("places: the download was cancelled");
+        eprintln!("{}: the download was cancelled", desk.called());
     } else {
-        match fetched.map(|()| Borders::open(&desk.folder.for_reader(id))) {
-            Ok(Ok(borders)) => {
-                app.viewer.replace_places(Some(borders));
+        match fetched.map(|()| desk.take_up(&app.viewer, id)) {
+            Ok(Ok(())) => {
                 desk.remove_others(id);
                 installed = true;
-                eprintln!("places: {id} is in use");
+                eprintln!("{}: {id} is in use", desk.called());
             }
             Ok(Err(why)) => {
                 desk.remove(id);
@@ -235,7 +290,7 @@ fn download(app: &App, cancel: &AtomicBool) {
             Err(why) => failed = Some(why.to_string()),
         }
         if let Some(why) = &failed {
-            eprintln!("places: {why}");
+            eprintln!("{}: {why}", desk.called());
         }
     }
     // What the download changed is in place before its progress goes, so that no answer between
@@ -254,55 +309,62 @@ fn download(app: &App, cancel: &AtomicBool) {
     desk.changed();
 }
 
-/// Turns place names off and deletes the files. The state to answer, or none when a file could
-/// not be deleted. Blocks.
-fn turn_off(app: &App) -> Option<Response> {
-    let desk = &app.places;
+/// Turns place names or landmarks off and deletes the files; whether they all could be. Blocks.
+fn turn_off(app: &App, looked: Looked) -> bool {
+    let desk = app.desk(looked);
     if let Some(running) = &desk.status().running {
         running.cancel.store(true, Ordering::SeqCst);
     }
     let _changing = desk.changing();
-    app.viewer.replace_places(None);
+    desk.let_go(&app.viewer);
     let removed = desk
         .folder
         .installed()
         .and_then(|ids| ids.iter().try_for_each(|id| desk.folder.remove(id)));
-    // The answer is made under the same hold, so that the worker cannot clear `removing` first:
-    // it says so, and the page asks again.
-    let mut status = desk.status();
-    status.removing = true;
-    status.waiting = None;
-    status.failed = None;
-    status.damaged = None;
-    let answered = answer_from(app, status);
+    {
+        let mut status = desk.status();
+        status.removing = true;
+        status.waiting = None;
+        status.failed = None;
+        status.damaged = None;
+    }
     desk.changed();
     match removed {
-        Ok(()) => {
-            eprintln!("places: off");
-            Some(answered)
-        }
+        Ok(()) => eprintln!("{}: off", desk.called()),
         Err(e) => {
-            eprintln!("places: the border file could not be deleted: {e}");
-            None
+            eprintln!("{}: a file could not be deleted: {e}", desk.called());
+            return false;
+        }
+    }
+    true
+}
+
+/// Starts the workers.
+pub(crate) fn start(app: &Arc<App>) {
+    for looked in [Looked::Places, Looked::Landmarks] {
+        let called = app.desk(looked).called();
+        let app = app.clone();
+        let spawned = std::thread::Builder::new().name(called.into()).spawn(move || {
+            let mut worker = Worker {
+                looked,
+                reader: None,
+                placed: None,
+            };
+            loop {
+                worker.turn(&app);
+            }
+        });
+        if let Err(e) = spawned {
+            eprintln!("{called}: the worker cannot be started: {e}");
         }
     }
 }
 
-/// Starts the worker.
-pub(crate) fn start(app: Arc<App>) {
-    let spawned = std::thread::Builder::new().name("places".into()).spawn(move || {
-        let mut worker = Worker::default();
-        loop {
-            worker.turn(&app);
-        }
-    });
-    if let Err(e) = spawned {
-        eprintln!("places: the worker cannot be started: {e}");
-    }
-}
+/// Stores what one page of positions was found to be.
+type Store = Box<dyn FnOnce(&Instance) -> fotela_core::Result<()> + Send>;
 
-#[derive(Default)]
 struct Worker {
+    looked: Looked,
     reader: Option<IndexReader>,
     /// The file every position was looked up in at the last pass.
     placed: Option<String>,
@@ -310,7 +372,7 @@ struct Worker {
 
 impl Worker {
     fn turn(&mut self, app: &App) {
-        let desk = &app.places;
+        let desk = app.desk(self.looked);
         if app.look_only.is_on() || app.writer.stopped() {
             desk.wait_wake(AGAIN);
             return;
@@ -320,7 +382,7 @@ impl Worker {
             self.placed = None;
             // Look only began meanwhile: nothing went wrong.
             if !app.look_only.is_on() {
-                eprintln!("places: {why}; trying again in a minute");
+                eprintln!("{}: {why}; trying again in a minute", desk.called());
                 desk.wait_wake(AFTER_AN_ERROR);
             }
         }
@@ -328,21 +390,21 @@ impl Worker {
 
     /// Looks up what is left, or removes what was stored, and then waits.
     fn pass(&mut self, app: &App) -> Result<(), String> {
-        let desk = &app.places;
+        let looked = self.looked;
+        let desk = app.desk(looked);
         let reader = match &mut self.reader {
             Some(reader) => reader,
             None => self.reader.insert(app.viewer.reader().map_err(|e| e.to_string())?),
         };
-        // Only the name: a border file held on to could not be closed to be replaced.
-        let Some(file) = app.viewer.places().map(|b| b.id().to_owned()) else {
+        let Some((file, _)) = desk.in_use(&app.viewer) else {
             self.placed = None;
-            while reader.has_places().map_err(|e| e.to_string())? {
-                if app.viewer.places().is_some() || app.look_only.is_on() {
+            while reader.has_looked(looked).map_err(|e| e.to_string())? {
+                if desk.in_use(&app.viewer).is_some() || app.look_only.is_on() {
                     return Ok(());
                 }
                 // Also said of a removal that a restart interrupted.
                 desk.status().removing = true;
-                on_writer(app, |inst| inst.places_clear(PAGE))?;
+                on_writer(app, move |inst| inst.looked_clear(looked, PAGE))?;
             }
             desk.status().removing = false;
             desk.wait_wake(AGAIN);
@@ -354,30 +416,26 @@ impl Worker {
             return Ok(());
         }
         self.placed = None;
-        let mut waiting = reader.positions_to_place_count(&file).map_err(|e| e.to_string())?;
+        let mut waiting = reader.positions_to_look_count(looked, &file).map_err(|e| e.to_string())?;
         desk.status().waiting = Some(waiting);
         let mut after = String::new();
         loop {
             app.requests.wait_quiet();
-            let Some(borders) = app.viewer.places().filter(|b| b.id() == file) else {
-                return Ok(());
-            };
-            if app.look_only.is_on() {
+            if app.look_only.is_on() || !desk.uses(&app.viewer, &file) {
                 return Ok(());
             }
-            let page = reader.positions_to_place(&file, &after, PAGE).map_err(|e| e.to_string())?;
+            let page = reader
+                .positions_to_look(looked, &file, &after, PAGE)
+                .map_err(|e| e.to_string())?;
             let Some(last) = page.last() else {
                 break;
             };
             after = last.asset_id.clone();
-            let found = page
-                .into_iter()
-                .map(|p| borders.find(p.lat, p.lon).map(|placed| (p, placed)))
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| e.to_string())?;
-            drop(borders);
-            let stored = found.len() as u64;
-            on_writer(app, move |inst| inst.places_put(&found))?;
+            let stored = page.len() as u64;
+            let Some(store) = look_up(&app.viewer, looked, &file, page).map_err(|e| e.to_string())? else {
+                return Ok(());
+            };
+            on_writer(app, store)?;
             waiting = waiting.saturating_sub(stored);
             desk.status().waiting = Some(waiting);
         }
@@ -388,6 +446,37 @@ impl Worker {
         desk.wait_wake(AGAIN);
         Ok(())
     }
+}
+
+/// Looks `page` up in the file `file`; what stores it, or none when that file is no longer in use.
+fn look_up(
+    viewer: &Viewer,
+    looked: Looked,
+    file: &str,
+    page: Vec<fotela_core::Position>,
+) -> Result<Option<Store>, Box<dyn std::error::Error>> {
+    Ok(match looked {
+        Looked::Places => {
+            let Some(borders) = viewer.places().filter(|f| f.id() == file) else {
+                return Ok(None);
+            };
+            let found = page
+                .into_iter()
+                .map(|p| borders.find(p.lat, p.lon).map(|placed| (p, placed)))
+                .collect::<Result<Vec<_>, _>>()?;
+            Some(Box::new(move |inst| inst.places_put(&found)))
+        }
+        Looked::Landmarks => {
+            let Some(landmarks) = viewer.landmarks().filter(|f| f.id() == file) else {
+                return Ok(None);
+            };
+            let found = page
+                .into_iter()
+                .map(|p| landmarks.find(p.lat, p.lon).map(|marked| (p, marked)))
+                .collect::<Result<Vec<_>, _>>()?;
+            Some(Box::new(move |inst| inst.landmarks_put(&found)))
+        }
+    })
 }
 
 /// Runs `work` on the writer thread. Answered whatever happens, so that the writer goes on.
@@ -405,16 +494,18 @@ pub(crate) fn on_writer<T: Send + 'static>(
     done.map_err(|e| e.to_string())?
 }
 
-/// Where place names stand, as the page reads it.
+/// Where place names stand, as the page reads it: the borders, and the landmarks within.
 fn answer(app: &App) -> Response {
-    answer_from(app, app.places.status())
+    let mut body = stand(app, Looked::Places);
+    body["landmarks"] = stand(app, Looked::Landmarks);
+    ([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
 }
 
-/// [`answer`], from a hold of the status already taken, which it lets go.
-fn answer_from(app: &App, status: MutexGuard<'_, Status>) -> Response {
-    let desk = &app.places;
-    // Copied, and the file let go at once: it could not be replaced while held.
-    let file = app.viewer.places().map(|b| (b.id().to_owned(), b.release().to_owned()));
+/// Where one of the two stands.
+fn stand(app: &App, looked: Looked) -> serde_json::Value {
+    let desk = app.desk(looked);
+    let status = desk.status();
+    let file = desk.in_use(&app.viewer);
     let known = &desk.known;
     let mut body = serde_json::json!({
         "on": file.is_some(),
@@ -437,12 +528,12 @@ fn answer_from(app: &App, status: MutexGuard<'_, Status>) -> Response {
     drop(status);
     if let Some((id, release)) = file {
         let size = desk.folder.size(&id).unwrap_or_else(|e| {
-            eprintln!("places: {e}");
+            eprintln!("{}: {e}", desk.called());
             0
         });
         body["file"] = serde_json::json!({ "id": id, "release": release, "size": size });
     }
-    ([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
+    body
 }
 
 fn bad(message: impl Into<String>) -> Failure {
@@ -456,39 +547,77 @@ fn nothing_said(body: &[u8]) -> Result<(), Failure> {
     crate::serve::only_keys(object, &[]).map_err(bad)
 }
 
-/// `GET /api/admin/places`: whether place names are on, the border file, and a download as it
-/// goes.
+/// `GET /api/admin/places`: whether place names and landmarks are on, their files, and a download
+/// as it goes.
 pub(crate) async fn state(State(app): State<Arc<App>>) -> Response {
     answer(&app)
 }
 
+fn turn_on(app: &Arc<App>, looked: Looked, body: &[u8]) -> Result<Response, Failure> {
+    nothing_said(body)?;
+    start_download(app, looked)?;
+    Ok(answer(app))
+}
+
+fn cancel_download(app: &App, looked: Looked, body: &[u8]) -> Result<Response, Failure> {
+    nothing_said(body)?;
+    if let Some(running) = &app.desk(looked).status().running {
+        running.cancel.store(true, Ordering::SeqCst);
+    }
+    Ok(answer(app))
+}
+
+/// Turns these off, in this order.
+async fn turned_off(app: Arc<App>, which: &'static [Looked], body: &[u8]) -> Result<Response, Failure> {
+    nothing_said(body)?;
+    let off = tokio::task::spawn_blocking(move || {
+        // Every one is turned off, whatever became of the one before.
+        let mut deleted = true;
+        for looked in which {
+            deleted &= turn_off(&app, *looked);
+        }
+        (deleted, answer(&app))
+    });
+    match off.await {
+        Ok((true, answered)) => Ok(answered),
+        Ok((false, _)) => Err(Failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "a file could not be deleted; the server's log says why".into(),
+        )),
+        Err(_) => Err(Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into())),
+    }
+}
+
 /// `POST /api/admin/places/on`: turns place names on, updates the borders, or tries again.
 pub(crate) async fn on(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, Failure> {
-    nothing_said(&body)?;
-    start_download(&app)?;
-    Ok(answer(&app))
+    turn_on(&app, Looked::Places, &body)
 }
 
 /// `POST /api/admin/places/cancel`: ends a download; what was in use stays.
 pub(crate) async fn cancel(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, Failure> {
-    nothing_said(&body)?;
-    if let Some(running) = &app.places.status().running {
-        running.cancel.store(true, Ordering::SeqCst);
-    }
-    Ok(answer(&app))
+    cancel_download(&app, Looked::Places, &body)
 }
 
-/// `POST /api/admin/places/off`: deletes the border file; the worker then removes every name.
+/// `POST /api/admin/places/off`: deletes the border file, and the landmarks with it; the workers
+/// then remove every name.
 pub(crate) async fn off(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, Failure> {
-    nothing_said(&body)?;
-    match tokio::task::spawn_blocking(move || turn_off(&app)).await {
-        Ok(Some(answered)) => Ok(answered),
-        Ok(None) => Err(Failure(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "the border file could not be deleted; the server's log says why".into(),
-        )),
-        Err(_) => Err(Failure(StatusCode::INTERNAL_SERVER_ERROR, "the request was abandoned".into())),
-    }
+    turned_off(app, &[Looked::Places, Looked::Landmarks], &body).await
+}
+
+/// `POST /api/admin/places/landmarks/on`: turns landmarks on, updates them, or tries again. 409
+/// while place names are off.
+pub(crate) async fn landmarks_on(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, Failure> {
+    turn_on(&app, Looked::Landmarks, &body)
+}
+
+/// `POST /api/admin/places/landmarks/cancel`: ends a download of them.
+pub(crate) async fn landmarks_cancel(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, Failure> {
+    cancel_download(&app, Looked::Landmarks, &body)
+}
+
+/// `POST /api/admin/places/landmarks/off`: deletes the landmark file; the towns stay.
+pub(crate) async fn landmarks_off(State(app): State<Arc<App>>, body: Bytes) -> Result<Response, Failure> {
+    turned_off(app, &[Looked::Landmarks], &body).await
 }
 
 #[cfg(test)]
@@ -509,6 +638,9 @@ mod tests {
     const ON: &str = "/api/admin/places/on";
     const CANCEL: &str = "/api/admin/places/cancel";
     const OFF: &str = "/api/admin/places/off";
+    const LANDMARKS_ON: &str = "/api/admin/places/landmarks/on";
+    const LANDMARKS_CANCEL: &str = "/api/admin/places/landmarks/cancel";
+    const LANDMARKS_OFF: &str = "/api/admin/places/landmarks/off";
     const REFUSED: &str = "the download failed: the server answered 404";
 
     /// What the stand-in download does.
@@ -521,13 +653,17 @@ mod tests {
     }
 
     fn fixture(n: u32) -> Vec<u8> {
-        let name = format!("../fotela-core/tests/fixtures/places/small.{n}.db");
+        fixture_of("small", n)
+    }
+
+    fn fixture_of(kind: &str, n: u32) -> Vec<u8> {
+        let name = format!("../fotela-core/tests/fixtures/places/{kind}.{n}.db");
         std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(name)).unwrap()
     }
 
-    /// The fixture `small.n` as it would be published, and its gzipped bytes.
-    fn published(n: u32) -> (PlacesFile, Vec<u8>) {
-        let bytes = fixture(n);
+    /// The fixture `<kind>.n` as it would be published, and its gzipped bytes.
+    fn published(kind: &str, n: u32) -> (PlacesFile, Vec<u8>) {
+        let bytes = fixture_of(kind, n);
         let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
         encoder.write_all(&bytes).unwrap();
         let gz = encoder.finish().unwrap();
@@ -537,7 +673,7 @@ mod tests {
             .map(|b| format!("{b:02x}"))
             .collect();
         let file = PlacesFile {
-            id: format!("small.{n}"),
+            id: format!("{kind}.{n}"),
             url: String::new(),
             size: gz.len() as u64,
             sha256,
@@ -558,26 +694,29 @@ mod tests {
 
     impl Places {
         fn knowing(n: u32) -> Places {
-            let (file, gz) = published(n);
-            let size = file.size;
             let plan = Arc::new(Mutex::new(Plan::Give));
             let fetched = Arc::new(AtomicUsize::new(0));
-            let (planned, counted) = (plan.clone(), fetched.clone());
-            let fetch: Fetch = Box::new(move |folder, file, progress| {
-                counted.fetch_add(1, Ordering::SeqCst);
-                loop {
-                    let now = *planned.lock().unwrap();
-                    match now {
-                        Plan::Give => return folder.install_from(file, &mut gz.as_slice(), progress),
-                        Plan::Fail => return Err(InstallError::Failed(REFUSED.into())),
-                        Plan::Hold if !progress(file.size / 2) => return Err(InstallError::Cancelled),
-                        Plan::Hold => std::thread::sleep(Duration::from_millis(10)),
+            let known = ["small", "landmarks"].map(|kind| {
+                let (file, gz) = published(kind, n);
+                let (planned, counted) = (plan.clone(), fetched.clone());
+                let fetch: Fetch = Box::new(move |folder, file, progress| {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    loop {
+                        let now = *planned.lock().unwrap();
+                        match now {
+                            Plan::Give => return folder.install_from(file, &mut gz.as_slice(), progress),
+                            Plan::Fail => return Err(InstallError::Failed(REFUSED.into())),
+                            Plan::Hold if !progress(file.size / 2) => return Err(InstallError::Cancelled),
+                            Plan::Hold => std::thread::sleep(Duration::from_millis(10)),
+                        }
                     }
-                }
+                });
+                (file, fetch)
             });
+            let size = known[0].0.size;
             let accounts = vec![(1, Role::Administrator, vec![]), (2, Role::Member, vec![])];
-            let lib = Library::placing(accounts, file, fetch);
-            start(lib.app.clone());
+            let lib = Library::placing(accounts, known);
+            start(&lib.app);
             let token = lib.session(1);
             Places {
                 lib,
@@ -613,6 +752,36 @@ mod tests {
             let (status, state) = self.lib.get(STATE, &self.token);
             assert_eq!(status, 200, "{state}");
             state
+        }
+
+        /// The names of the photo's place, in English where there are, or null.
+        fn called(&self, asset: &str) -> [Value; 3] {
+            let (status, detail) = self.lib.get(&format!("/api/v1/assets/{asset}"), &self.token);
+            assert_eq!(status, 200, "{detail}");
+            ["near", "landmark", "town"].map(|part| {
+                let name = &detail["place"][part];
+                name.get("en").unwrap_or(&name["name"]).clone()
+            })
+        }
+
+        #[track_caller]
+        fn comes_to(&self, asset: &str, names: [Value; 3]) {
+            let began = Instant::now();
+            while self.called(asset) != names {
+                assert!(began.elapsed() < Duration::from_secs(30), "{:?}", self.called(asset));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        fn landmark_files(&self) -> Vec<String> {
+            self.lib.app.landmarks.folder.installed().unwrap()
+        }
+
+        /// Landmarks turned on and looked up.
+        #[track_caller]
+        fn with_landmarks(&self) {
+            self.done(LANDMARKS_ON);
+            self.when(|s| s["landmarks"]["on"] == true && s["landmarks"]["waiting"] == 0);
         }
 
         fn post(&self, path: &str) -> (u16, Value) {
@@ -685,7 +854,7 @@ mod tests {
         }
 
         fn stored(&self) -> bool {
-            self.lib.app.viewer.reader().unwrap().has_places().unwrap()
+            self.lib.app.viewer.reader().unwrap().has_looked(Looked::Places).unwrap()
         }
     }
 
@@ -695,11 +864,18 @@ mod tests {
         places.lib.app.places.open(&places.lib.app.viewer);
         let size = places.size;
         let unpacked = fixture(1).len() as u64;
+        let (landmarks, _) = published("landmarks", 1);
         let off = json!({
             "on": false,
             "offered": { "id": "small.1", "download": size, "size": unpacked },
             "update": false,
             "removing": false,
+            "landmarks": {
+                "on": false,
+                "offered": { "id": "landmarks.1", "download": landmarks.size, "size": landmarks.unpacked },
+                "update": false,
+                "removing": false,
+            },
         });
         assert_eq!(places.state(), off);
         assert_eq!(places.done(CANCEL), off);
@@ -709,7 +885,10 @@ mod tests {
         assert_eq!(status, 403);
         let (status, _) = places.lib.send("POST", ON, &places.token, Some(r#"{"url":"elsewhere"}"#));
         assert_eq!(status, 400);
-        assert_eq!(places.when(|s| s["removing"] == false), off);
+        assert_eq!(
+            places.when(|s| s["removing"] == false && s["landmarks"]["removing"] == false),
+            off
+        );
         assert_eq!(places.fetched.load(Ordering::SeqCst), 0);
         assert!(places.installed().is_empty());
     }
@@ -851,5 +1030,106 @@ mod tests {
         places.done(ON);
         let after = places.ended();
         assert_eq!((&after["on"], after.get("damaged")), (&json!(true), None), "{after}");
+    }
+
+    #[test]
+    fn landmarks_are_turned_on_only_while_place_names_are() {
+        let places = Places::knowing(1);
+        let (status, refused) = places.post(LANDMARKS_ON);
+        assert_eq!((status, &refused["error"]), (409, &json!("place names are off")), "{refused}");
+        assert_eq!(places.fetched.load(Ordering::SeqCst), 0);
+
+        places.having(1);
+        let photo = places.photo();
+        places.named(&photo, "Harbour");
+        assert_eq!(places.called(&photo), [Value::Null, Value::Null, json!("Harbour")]);
+        places.with_landmarks();
+        places.comes_to(&photo, [Value::Null, json!("King's Park"), json!("Harbour")]);
+        assert_eq!(places.landmark_files(), ["landmarks.1"]);
+        assert_eq!(places.installed(), ["small.1"], "each lists its own files");
+    }
+
+    #[test]
+    fn landmarks_turned_off_leave_the_towns() {
+        let places = Places::knowing(1);
+        places.having(1);
+        let photo = places.photo();
+        places.with_landmarks();
+        places.comes_to(&photo, [Value::Null, json!("King's Park"), json!("Harbour")]);
+        let after = places.done(LANDMARKS_OFF);
+        assert_eq!(
+            (&after["on"], &after["landmarks"]["on"]),
+            (&json!(true), &json!(false)),
+            "{after}"
+        );
+        assert_eq!(places.called(&photo), [Value::Null, Value::Null, json!("Harbour")]);
+        assert!(places.landmark_files().is_empty());
+        places.when(|s| s["landmarks"]["removing"] == false);
+        let reader = places.lib.app.viewer.reader().unwrap();
+        assert!(!reader.has_looked(Looked::Landmarks).unwrap());
+        assert!(places.stored());
+    }
+
+    #[test]
+    fn turning_place_names_off_turns_landmarks_off_and_ends_their_download() {
+        let places = Places::knowing(1);
+        places.having(1);
+        let photo = places.photo();
+        places.with_landmarks();
+        places.comes_to(&photo, [Value::Null, json!("King's Park"), json!("Harbour")]);
+        let off = places.done(OFF);
+        assert_eq!((&off["on"], &off["landmarks"]["on"]), (&json!(false), &json!(false)), "{off}");
+        assert!(places.landmark_files().is_empty());
+        assert_eq!(places.called(&photo), [Value::Null, Value::Null, Value::Null]);
+
+        places.having(1);
+        places.plan(Plan::Hold);
+        places.done(LANDMARKS_ON);
+        places.done(OFF);
+        let after = places.when(|s| s["landmarks"].get("download").is_none());
+        assert_eq!(
+            (after["landmarks"].get("failed"), &after["landmarks"]["on"]),
+            (None, &json!(false)),
+            "{after}"
+        );
+        assert!(places.landmark_files().is_empty());
+    }
+
+    #[test]
+    fn a_download_of_landmarks_is_cancelled_or_fails_without_the_towns() {
+        let places = Places::knowing(1);
+        places.having(1);
+        for (plan, failed) in [(Plan::Hold, None), (Plan::Fail, Some(json!(REFUSED)))] {
+            places.plan(plan);
+            places.done(LANDMARKS_ON);
+            if plan == Plan::Hold {
+                places.done(LANDMARKS_CANCEL);
+            }
+            let after = places.when(|s| s["landmarks"].get("download").is_none());
+            assert_eq!(after["landmarks"].get("failed"), failed.as_ref(), "{after}");
+            assert_eq!((&after["on"], after.get("failed")), (&json!(true), None), "{after}");
+        }
+    }
+
+    #[test]
+    fn a_damaged_landmark_file_leaves_the_towns() {
+        let places = Places::knowing(1);
+        places.having(1);
+        let photo = places.photo();
+        // A border file is no landmark file, though both are of format 1.
+        for bytes in [b"not a database".to_vec(), fixture(1)] {
+            let path = places.lib.app.landmarks.folder.for_reader("landmarks.1");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+            places.lib.app.landmarks.open(&places.lib.app.viewer);
+            let state = places.state();
+            assert_eq!(
+                (&state["on"], &state["landmarks"]["on"]),
+                (&json!(true), &json!(false)),
+                "{state}"
+            );
+            assert!(state["landmarks"]["damaged"].is_string(), "{state}");
+        }
+        places.named(&photo, "Harbour");
     }
 }

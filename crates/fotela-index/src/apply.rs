@@ -823,6 +823,8 @@ fn apply_op(conn: &Connection, lib: &LibraryId, record: &Record, op: &Op, out: &
                     .execute([id])?;
                 conn.prepare_cached("DELETE FROM asset_place WHERE asset_id = ?1")?
                     .execute([id])?;
+                conn.prepare_cached("DELETE FROM asset_landmark WHERE asset_id = ?1")?
+                    .execute([id])?;
                 conn.prepare_cached("DELETE FROM face_match WHERE asset_id = ?1")?
                     .execute([id])?;
                 // In a rebuild the asset was never there, so a decision it leaves with one photo

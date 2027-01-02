@@ -28,7 +28,7 @@ Without the table nothing is fixed, as on a computer of one's own, except that
 | `backup` | `POST /api/backup/folder`. A backup to the folder that is set still starts |
 | `search` | `POST /api/admin/search/model`, `/packs/remove`, `/download/cancel`, `/helper`. The indexing speed can still be chosen |
 | `faces` | `POST /api/admin/faces/model`, `/download/cancel`, `/models/remove`. Finding faces can still be turned on and off for a library ([faces](faces.md#the-servers-model)) |
-| `places` | `POST /api/admin/places/on`, `/cancel`, `/off`. The state (`GET /api/admin/places`) is still answered, and a file that is there goes on being used ([place names](place-names.md)) |
+| `places` | `POST /api/admin/places/on`, `/cancel`, `/off`, and the same three under `/api/admin/places/landmarks/`. The state (`GET /api/admin/places`) is still answered, and a file that is there goes on being used ([place names](place-names.md)) |
 | `folders` | Everything that names a folder of the server: `GET /api/admin/folders`, `POST /api/admin/folder-dialog`, `/api/admin/watch`, `/watch/change`, `/watch/remove`, `/api/admin/migrate`, `/api/backup/copy`, and `POST /api/admin/libraries` with `external_root` |
 | `libraries` | `POST /api/admin/libraries`, and `POST /api/v1/invitations` with `own_library`, or inviting would be the way around it |
 | `computer` | Nothing. It hides the computer, see below |
