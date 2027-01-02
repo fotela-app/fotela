@@ -32,8 +32,7 @@ person, and backups built in. Your originals sit in an ordinary date tree you ca
 fotela. Nothing is uploaded anywhere, and there is no subscription.
 
 > [!IMPORTANT]
-> fotela is early. 0.1.0 is the first release: use it as an experiment, and keep another copy of
-> every photo you put in it.
+> fotela is early: use it as an experiment, and keep another copy of every photo you put in it.
 
 ## Install
 
@@ -61,14 +60,17 @@ curl -fsSL https://raw.githubusercontent.com/fotela-app/fotela/main/install.sh |
 
 ### On Windows, a NAS or a server, with Docker
 
-Take [`docker/compose.yaml` of 0.1.0](https://github.com/fotela-app/fotela/blob/v0.1.0/docker/compose.yaml) and run, once:
+Take [`docker/compose.yaml`](docker/compose.yaml), set `FOTELA_ORIGIN` in it to the address you will
+open fotela at, and run:
 
 ```sh
-docker compose run --rm fotela init /data
-docker compose run --rm fotela library create photos
-docker compose run --rm -it fotela account create <login> --admin
 docker compose up -d
+docker compose logs fotela
 ```
+
+The log has a link that sets the first password. Open it, then log in as `admin`. On Unraid, fotela is
+[an app with a form](docs/guides/unraid.md). Do you have Immich? Run
+[fotela beside it](docs/guides/beside-immich.md), on the same photos, and nothing of Immich's changes.
 
 Reaching fotela from your phone and other computers, and every other option (another data
 directory, ports, volumes), is in [Installing fotela](docs/guides/installing.md).
@@ -98,10 +100,10 @@ Which way in is for what:
 
 | You have | Use |
 |---|---|
-| A library in Google Photos | Administration, Imports (not in 0.1.0 yet) |
-| Photos on a phone | The fotela app: Settings, Add a phone |
+| A library in Google Photos | Administration, Imports |
+| Photos on a phone | The fotela app: click your name, then Add a phone |
 | A folder that keeps getting photos, from a phone's sync app say | Administration, Imports |
-| Photos in a folder that should stay where they are | Administration, Libraries: an external library |
+| Photos in a folder that should stay where they are, [Immich's](docs/guides/beside-immich.md) too | Administration, Libraries: an external library |
 | Some photos to add once | Upload them on the page, or `fotela import <folder>` where fotela runs |
 
 This is what a library looks like on disk:
@@ -118,12 +120,15 @@ db/index.db                                                     a cache; delete 
 
 | Working now | Still to come |
 |---|---|
-| Photographs and videos from any phone or camera | Phone apps that upload in the background |
+| Photographs and videos from any phone or camera | Going on with an upload after the page was closed |
 | Libraries a family shares, with an account for each person | A link that shows photos to people who have no account |
 | Albums, and a link through which guests add their photos | A map of where pictures were taken |
-| Faces, so you can find a person years later | Backups on a schedule, and to another computer |
-| Search by describing the picture, with a model you choose to download | Bringing a library over from Immich or Apple Photos |
+| Phone apps for iPhone and Android that upload in the background | Backups on a schedule, and to another computer |
+| Faces, so you can find a person years later | Bringing a library over from Immich or Apple Photos |
+| Search by describing the picture, with a model you choose to download | |
 | Moving in from Google Photos with a Takeout export, albums and details included | |
+| Copies and similar shots found, for you to decide which to keep | |
+| The town and the landmark where a photo was taken, looked up on your own computer | |
 | Uploading from the browser, and folders that pick up new pictures on their own | Encryption of the library itself, so a stolen computer is no use to a thief |
 | A bin that keeps what you delete for thirty days | |
 | Backups to a drive you choose, with a password if you want one, and restoring from them | |
