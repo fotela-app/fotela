@@ -2214,7 +2214,8 @@ fn route_paths(cli: &Cli, asset: &str, account_id: &str) -> Vec<(String, String,
 /// with the token is what sets it) and without the operation id and sequence number of a recorded
 /// operation (each of the two requests records its own), and without what anything running beside
 /// changes or is measured anew now and then (the disk's free space, the computer's load and memory,
-/// the size of the caches): the two ways of asking differ by those alone.
+/// the size of the caches, whether the names of places are still being removed after they were
+/// turned off): the two ways of asking differ by those alone.
 fn comparable(reply: &Reply) -> Value {
     fn drop_what_changes(value: &mut Value) {
         match value {
@@ -2232,6 +2233,7 @@ fn comparable(reply: &Reply) -> Value {
                     "index_bytes",
                     "thumbnails_bytes",
                     "uptime_seconds",
+                    "removing",
                 ] {
                     map.remove(key);
                 }
